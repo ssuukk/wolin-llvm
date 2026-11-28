@@ -79,12 +79,11 @@ fun main() {
 
     frame(3, 0, 40, 3, " FRAME ", 1)
     printAt(4, 4, "┌───┬───┐", 1)
-    printAt(4, 18, "╔═══╦═══╗", 1)
     printAt(4, 30, "╭───┬───╮", 1)
 
     frame(6, 0, 40, 3, " BLOCKS ", 3)
-    printAt(7, 4, "▁▂▃▄▅▆▇█", 3)
-    printAt(7, 18, "▏▎▍▌▋▊▉█", 3)
+    printAt(7, 4, "▁▂▃▄", 3)
+    printAt(7, 18, "▏▎▍▌", 3)
     printAt(8, 4, "▖▗▘▝▚▞", 3)
 
     frame(9, 0, 40, 3, " SYMBOLS ", 5)
@@ -103,12 +102,7 @@ fun main() {
     printAt(17, 18, "lowercase abc", 6)
 
     frame(19, 0, 40, 3, " MIXED ", 4)
-    printAt(20, 4, "┌─┐ ╔═╗ ╭─╮", 4)
-    printAt(20, 18, "├─┤ ╠═╣ ├─┤", 4)
-    printAt(20, 30, "└─┘ ╚═╝ ╰─╯", 4)
-
-    while (true) {
-        var i: uword = 0
-        while (i < 40000) { i++ }
-    }
+    printAt(20, 4,  "┌─┐ ╭─╮", 4)
+    printAt(20, 18, "├─┤ ├─┤", 4)
+    printAt(20, 30, "└─┘ ╰─╯", 4)
 }

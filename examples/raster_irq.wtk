@@ -112,17 +112,18 @@ fun openBorder() {
 **********************************************************/
 
 fun main() {
-    var i: ubyte = 0
     maskInterrupts = true // Suspend interrupts during init
-    cia1InterruptControl = CiaInterruptSource.TIMER_A | CiaInterruptSource.TIMER_B | CiaInterruptSource.ALARM | CiaInterruptSource.SERIAL | CiaInterruptSource.FLAG // bit 7 clear, so every source is disabled
+    cia1InterruptControl = CiaInterruptSource.TIMER_A |
+        CiaInterruptSource.TIMER_B |
+        CiaInterruptSource.ALARM |
+        CiaInterruptSource.SERIAL |
+        CiaInterruptSource.FLAG // bit 7 clear, so every source is disabled
 
     //rasterBar()
     openBorder()
 
     maskInterrupts = false
 
-    do {
-        i++
-    } while (true)
+    do { } while (true)
 
 }
