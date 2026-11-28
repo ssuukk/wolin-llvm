@@ -20,7 +20,7 @@ class CiaEnumTest {
             package app
             import c64.cia.CiaControl
             import c64.cia.InterruptMask
-            import c64.cia.InterruptSource
+            import c64.cia.CiaInterruptSource
             import c64.cia.TimerBClock
             import c64.cia.VicBank
             import c64.cia.cia1ControlA
@@ -30,7 +30,7 @@ class CiaEnumTest {
             fun main() {
                 cia1ControlA = CiaControl.START
                 cia1ControlB = TimerBClock.TIMER_A
-                cia1InterruptControl = InterruptMask.SET | InterruptSource.TIMER_B
+                cia1InterruptControl = InterruptMask.SET | CiaInterruptSource.TIMER_B
                 cia2PortA = VicBank.BANK1
                 while (true) {}
             }

@@ -825,7 +825,7 @@ wolinc stdlib/c64/kernal.wtk stdlib/c64/vic.wtk stdlib/c64/sid.wtk stdlib/c64/ci
   and friends. A read fetches the register, a write stores it; the two
   read-only collision registers are declared `val`.
   The file also declares the enums that name the register values:
-  `Color` (the 16 palette values), `SpriteMask` (bit 7-n selects sprite n),
+  `Color` (the 16 palette values), `SpriteMask` (bit n selects sprite n),
   `InterruptSource` and `InterruptFlag` (the IRQEN and IRQST bits),
   `Control1` and `Control2` (the bits of $d011 and $d016).
 - `c64/sid.wtk` (`package c64.sid`) — the SID register map ($d400-$d41f) as
@@ -843,7 +843,7 @@ wolinc stdlib/c64/kernal.wtk stdlib/c64/vic.wtk stdlib/c64/sid.wtk stdlib/c64/ci
   the serial data register, the interrupt control and status register and
   the two control registers). The file also declares the enums that name
   the register values: `CiaControl` (the control register bits), `TimerBClock`
-  (the two-bit clock source field of control register B), `InterruptSource`
+  (the two-bit clock source field of control register B), `CiaInterruptSource`
   (the interrupt sources, whose bit positions are the same for the flags
   and the enables), `InterruptMask` (the fill bit of the mask register),
   `JoystickButton` (the joystick bits, active low) and `VicBank` (the

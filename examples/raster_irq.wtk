@@ -7,8 +7,6 @@ import c64.vic.*
 import c64.cia.*
 
 var interruptRoutineVector: uword^0x314 // this is C64 raster interrupt vector
-var cia1InerruptCtrlReg: ubyte^0xDC0D
-var i: ubyte
 var maskInterrupts: bool^CPU.I
 
 // Sprite 0 pointer ($07F8): block 192 -> data at 192 * 64 = $3000, where
@@ -114,8 +112,9 @@ fun openBorder() {
 **********************************************************/
 
 fun main() {
+    var i: ubyte = 0
     maskInterrupts = true // Suspend interrupts during init
-    cia1InterruptControl = 0x7f // Disable CIA
+    cia1InterruptControl = CiaInterruptSource.TIMER_A | CiaInterruptSource.TIMER_B | CiaInterruptSource.ALARM | CiaInterruptSource.SERIAL | CiaInterruptSource.FLAG // bit 7 clear, so every source is disabled
 
     //rasterBar()
     openBorder()
@@ -124,6 +123,6 @@ fun main() {
 
     do {
         i++
-    } while (i<255)
+    } while (true)
 
 }

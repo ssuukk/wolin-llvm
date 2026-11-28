@@ -177,7 +177,10 @@ enum TimerBClock {
 // The register has two faces: a read gives the flags (and clears them),
 // a write sets or clears the enables. The enable bits and the flag bits
 // are the same positions, so one enum names both.
-enum InterruptSource {
+//
+// The name carries the chip because `c64.vic` has an `InterruptSource`
+// too, and a file that imports both packages cannot rename one of them.
+enum CiaInterruptSource {
     TIMER_A = 0x01,
     TIMER_B = 0x02,
     ALARM = 0x04,
