@@ -8,11 +8,13 @@ import pl.qus.wolin.ast.FixedAddress
 import pl.qus.wolin.ast.FixedArray
 import pl.qus.wolin.ast.GlobalDecl
 import pl.qus.wolin.ast.Program
+import pl.qus.wolin.ast.StructDecl
 import pl.qus.wolin.ast.UnaryOp
 import pl.qus.wolin.ast.VarRef
 import pl.qus.wolin.sema.ConstValue
 import pl.qus.wolin.sema.Symbol
 import pl.qus.wolin.sema.TypeKind
+import pl.qus.wolin.sema.WolinType
 
 /**
  * Emits the per-file global init function, `__wolin_init_file_<mangled>`.
@@ -28,7 +30,11 @@ import pl.qus.wolin.sema.TypeKind
  * could resolve. It is emitted even when it stores nothing, so the driver's
  * call list is uniform across files.
  */
-class GlobalInitEmitter(private val b: IrBuilder) {
+class GlobalInitEmitter(
+    private val b: IrBuilder,
+    private val expr: ExprEmitter,
+    private val structs: List<StructDecl> = emptyList(),
+) {
 
     /** Emits the init function into [b] and returns its name. */
     fun emitFile(program: Program, mangledName: String): String {
@@ -40,6 +46,25 @@ class GlobalInitEmitter(private val b: IrBuilder) {
             if (g.isConst) continue
             if (g.type.kind == TypeKind.TRAIT) {
                 if (g.init != null) storeTrait(g, program, mangledName)
+                continue
+            }
+            // A struct is storage: its field initialisers run at declaration.
+            // The same applies to every element of an array of structs,
+            // whether the storage is a module global or a fixed address.
+            if (g.type.kind == TypeKind.STRUCT) {
+                val decl = structOf(g.type)
+                if (expr.structNeedsInitialisation(decl)) {
+                    val base = storageBase(g, mangledName)
+                    expr.emitStructDefaults(base, decl, volatile = isFixed(g))
+                }
+                continue
+            }
+            if (g.type.kind == TypeKind.ARRAY && g.type.elementType?.kind == TypeKind.STRUCT) {
+                val decl = structOf(g.type.elementType!!)
+                if (expr.structNeedsInitialisation(decl)) {
+                    val base = storageBase(g, mangledName)
+                    expr.emitArrayStructDefaults(base, g.type, volatile = isFixed(g))
+                }
                 continue
             }
             val init = g.init
@@ -63,6 +88,28 @@ class GlobalInitEmitter(private val b: IrBuilder) {
         b.ret(null)
         b.endFunction()
         return fnName
+    }
+
+    /** The storage base of a global struct or struct array. */
+    private fun storageBase(g: GlobalDecl, mangledName: String): IrValue =
+        when (val location = g.location) {
+            is FixedAddress -> b.instr(
+                IrType.Ptr,
+                "inttoptr i64 ${location.address} to i8*",
+            )
+            is FixedArray -> b.instr(
+                IrType.Ptr,
+                "inttoptr i64 ${location.address} to i8*",
+            )
+            else -> IrValue("@\"$mangledName.${g.name}\"", IrType.Ptr)
+        }
+
+    private fun isFixed(g: GlobalDecl): Boolean =
+        g.location is FixedAddress || g.location is FixedArray
+
+    private fun structOf(type: WolinType): StructDecl {
+        val name = type.structName ?: throw error("Struct type $type has no name")
+        return structs.firstOrNull { it.name == name } ?: throw error("Unknown struct $name")
     }
 
     /**

@@ -62,8 +62,8 @@ class ArrayInitTest {
         assertRejected("fun main() { var x: ubyte = [1, 2][0]; while (true) {} }", "Array literal can only initialise a declaration")
     }
 
-    @Test fun `local non-fixed array initialiser is rejected`() {
-        assertRejected("fun main() { var a: ubyte[ubyte] = [1, 2]; while (true) {} }", "local arrays need a fixed address in v1")
+    @Test fun `local array initialiser uses stack storage`() {
+        typeChecker("fun main() { var a: ubyte[ubyte] = [1, 2]; while (true) {} }")
     }
 
     @Test fun `string initialiser on uword element array is rejected`() {

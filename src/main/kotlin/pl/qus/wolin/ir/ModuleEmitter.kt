@@ -148,7 +148,7 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
         // The init function is emitted into the same builder, so it renders
         // with the module; the driver calls it before main, even when it
         // stores nothing.
-        initFnName = GlobalInitEmitter(b).emitFile(program, mangledPrefix)
+        initFnName = GlobalInitEmitter(b, stmt.expr, structs).emitFile(program, mangledPrefix)
 
         usedInterpHelpers = stmt.expr.usedInterpHelpers.toSet()
         usesFloatInterpolation = stmt.expr.usesFloatInterpolation

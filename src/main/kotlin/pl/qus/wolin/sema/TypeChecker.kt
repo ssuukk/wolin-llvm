@@ -59,10 +59,22 @@ class TypeChecker {
         java.util.IdentityHashMap<StructDecl, Boolean>(),
     )
 
+    /** The file that declares each struct, for resolving its field types. */
+    private val structScopes = IdentityHashMap<StructDecl, FileScope>()
+
+    /** The structs visible in each file, for recursive layout preparation. */
+    private val structsByScope = IdentityHashMap<FileScope, MutableMap<String, StructDecl>>()
+    private val enumsByScope = IdentityHashMap<FileScope, MutableMap<String, EnumDecl>>()
+    private val traitsByScope = IdentityHashMap<FileScope, MutableMap<String, TraitDecl>>()
+
     fun check(file: Ast.Program): Ast.Program {
         resolved = IdentityHashMap()
         program = file
         preparedStructs.clear()
+        structScopes.clear()
+        structsByScope.clear()
+        enumsByScope.clear()
+        traitsByScope.clear()
         methodsByStruct.clear()
         methodBindings.clear()
         vtableInfos.clear()
@@ -70,7 +82,25 @@ class TypeChecker {
         // The whole-program view: each file is checked in its own scope, so
         // a name from another package is visible only through an import.
         val scopes = file.files.ifEmpty { listOf(singleFileScope(file)) }
-        scopes.flatMap { it.structs }.forEach { prepareStruct(it) }
+        scopes.forEach { scope ->
+            structsByScope[scope] = visibleStructs(scope, file)
+            enumsByScope[scope] = visibleEnums(scope, file)
+            traitsByScope[scope] = visibleTraits(scope, file)
+            scope.structs.forEach { structScopes[it] = scope }
+        }
+        // A field may name another struct, so the layout of the named struct
+        // is prepared first. The visiting set catches a containment cycle.
+        scopes.forEach { scope ->
+            scope.structs.forEach { decl ->
+                prepareStruct(
+                    decl,
+                    structsByScope.getValue(scope),
+                    enumsByScope.getValue(scope),
+                    traitsByScope.getValue(scope),
+                    mutableSetOf(),
+                )
+            }
+        }
         // Traits and impls must be known before any method call is checked,
         // because a call resolves against the method table, not the AST walk.
         scopes.forEach { prepareTraitsAndImpls(it, scopes, file) }
@@ -209,52 +239,214 @@ class TypeChecker {
 
     /**
      * Computes a struct's packed layout once. Fields are in declaration
-     * order, with no padding: the 6502 has no alignment requirement.
+     * order, with no padding: the 6502 has no alignment requirement. A field
+     * may be a scalar, another struct, or a one-dimensional array of either;
+     * the named struct's layout is prepared first.
      */
-    private fun prepareStruct(decl: StructDecl) {
-        if (!preparedStructs.add(decl)) return
-        if (decl.name in BUILTIN_TYPE_NAMES || decl.name == "CPU") {
-            throw SemaException("Struct name ${decl.name} is reserved")
+    private fun prepareStruct(
+        decl: StructDecl,
+        visible: MutableMap<String, StructDecl>,
+        visibleEnums: MutableMap<String, EnumDecl>,
+        visibleTraits: MutableMap<String, TraitDecl>,
+        visiting: MutableSet<StructDecl>,
+    ) {
+        if (decl in preparedStructs) return
+        if (!visiting.add(decl)) {
+            throw SemaException("Struct ${decl.name} contains itself")
         }
-        if (decl.fields.isEmpty()) {
-            throw SemaException("Struct ${decl.name} must have at least one field")
+        val savedStructs = structTypes
+        val savedEnums = enumTypes
+        val savedTraits = traitTypes
+        structTypes = visible
+        enumTypes = visibleEnums
+        traitTypes = visibleTraits
+        try {
+            if (decl.name in BUILTIN_TYPE_NAMES || decl.name == "CPU") {
+                throw SemaException("Struct name ${decl.name} is reserved")
+            }
+            if (decl.fields.isEmpty()) {
+                throw SemaException("Struct ${decl.name} must have at least one field")
+            }
+            decl.fieldOffsets.clear()
+            val seen = mutableSetOf<String>()
+            var offset = 0
+            for (field in decl.fields) {
+                if (!seen.add(field.name)) {
+                    throw SemaException("Duplicate field ${field.name}", field.line)
+                }
+                if (field.location != null) {
+                    throw SemaException("Struct field ${field.name} cannot have a fixed address", field.line)
+                }
+                if (field.isVal) {
+                    throw SemaException("Struct field ${field.name} must be var", field.line)
+                }
+                val type = field.declaredType
+                    ?: throw SemaException("Struct field ${field.name} must declare a type", field.line)
+                resolveType(type, field.line)
+                prepareFieldType(type, field.name, visiting)
+                if (!isStructFieldType(type)) {
+                    throw SemaException(
+                        "Struct field ${field.name} is not a scalar, struct or array type: $type",
+                        field.line,
+                    )
+                }
+                field.type = type
+                if (type.kind == TypeKind.ARRAY) {
+                    validateArrayType(type, null, "field ${field.name}", field.line)
+                }
+                checkFieldInitialiser(field, type)
+                decl.fieldOffsets[field.name] = offset
+                offset += typeSize(type)
+            }
+            if (offset > 65536) {
+                throw SemaException("Struct ${decl.name} does not fit in the 64 KiB address space")
+            }
+            decl.size = offset
+            preparedStructs.add(decl)
+        } finally {
+            structTypes = savedStructs
+            enumTypes = savedEnums
+            traitTypes = savedTraits
+            visiting.remove(decl)
         }
-        decl.fieldOffsets.clear()
-        val seen = mutableSetOf<String>()
-        var offset = 0
-        for (field in decl.fields) {
-            if (!seen.add(field.name)) {
-                throw SemaException("Duplicate field ${field.name}", field.line)
+    }
+
+    /** Prepares a struct named by a field, with the declaring file's visibility. */
+    private fun prepareFieldType(type: WolinType, fieldName: String, visiting: MutableSet<StructDecl>) {
+        when (type.kind) {
+            TypeKind.STRUCT -> prepareNestedStruct(structDeclOf(type)!!, visiting)
+            TypeKind.ARRAY -> {
+                val element = type.elementType
+                    ?: throw SemaException("Struct field $fieldName has no array element type")
+                if (element.kind != TypeKind.STRUCT) return
+                prepareNestedStruct(structDeclOf(element)!!, visiting)
             }
-            if (field.location != null) {
-                throw SemaException("Struct field ${field.name} cannot have a fixed address", field.line)
-            }
-            if (field.isVal) {
-                throw SemaException("Struct field ${field.name} must be var", field.line)
-            }
-            if (field.init != null) {
-                throw SemaException("Struct field initialisers are not supported", field.line)
-            }
-            val type = field.declaredType
-                ?: throw SemaException("Struct field ${field.name} must declare a type", field.line)
-            if (!isStructFieldType(type)) {
-                throw SemaException("Struct field ${field.name} is not a scalar type: $type", field.line)
-            }
-            field.type = type
-            decl.fieldOffsets[field.name] = offset
-            offset += sizeOf(type)
+            else -> Unit
         }
-        if (offset > 65536) {
-            throw SemaException("Struct ${decl.name} does not fit in the 64 KiB address space")
-        }
-        decl.size = offset
+    }
+
+    private fun prepareNestedStruct(nested: StructDecl, visiting: MutableSet<StructDecl>) {
+        val scope = structScopes[nested]
+        prepareStruct(
+            nested,
+            scope?.let { structsByScope[it] } ?: structTypes,
+            scope?.let { enumsByScope[it] } ?: enumTypes,
+            scope?.let { traitsByScope[it] } ?: traitTypes,
+            visiting,
+        )
     }
 
     private fun isStructFieldType(type: WolinType): Boolean = when (type.kind) {
         TypeKind.UBYTE, TypeKind.BYTE, TypeKind.UWORD, TypeKind.WORD,
+        TypeKind.BOOL, TypeKind.FLOAT, TypeKind.STRING, TypeKind.STRUCT -> true
+        TypeKind.ARRAY -> when (val element = type.elementType) {
+            null -> false
+            else -> element.kind == TypeKind.STRUCT || isScalarFieldType(element)
+        }
+        else -> false
+    }
+
+    private fun isScalarFieldType(type: WolinType): Boolean = when (type.kind) {
+        TypeKind.UBYTE, TypeKind.BYTE, TypeKind.UWORD, TypeKind.WORD,
         TypeKind.BOOL, TypeKind.FLOAT, TypeKind.STRING -> true
         else -> false
     }
+
+    /**
+     * A field initialiser is a literal (optionally negated) or, for an array
+     * field, a list of literals. It is checked here because the layout is
+     * known before any function body; no variable or call can be folded.
+     */
+    private fun checkFieldInitialiser(field: GlobalDecl, type: WolinType) {
+        val init = field.init ?: return
+        when (type.kind) {
+            TypeKind.STRUCT -> throw SemaException(
+                "Struct field ${field.name} of struct type cannot have an initialiser",
+                field.line,
+            )
+            TypeKind.ARRAY -> {
+                val element = type.elementType
+                    ?: throw SemaException("Struct field ${field.name} has no array element type", field.line)
+                if (element.kind == TypeKind.STRUCT) {
+                    throw SemaException(
+                        "Struct array field ${field.name} cannot have an initialiser",
+                        field.line,
+                    )
+                }
+                val length = arrayLength(type)
+                val elements: List<Expr> = when (init) {
+                    is Ast.ArrayLiteral -> init.elements
+                    is StringLit -> {
+                        if (element.kind != TypeKind.UBYTE) {
+                            throw SemaException(
+                                "String initialiser needs a ubyte element type",
+                                field.line,
+                            )
+                        }
+                        if (init.bytes.size + 1 > length) {
+                            throw SemaException(
+                                "String initialiser too long: ${init.bytes.size + 1} for a $length-element array",
+                                field.line,
+                            )
+                        }
+                        init.bytes.map { IntLit(it.toLong(), element) } + IntLit(0, element)
+                    }
+                    else -> throw SemaException(
+                        "Struct array field ${field.name} must be initialised with a list or a string",
+                        field.line,
+                    )
+                }
+                if (elements.size > length) {
+                    throw SemaException(
+                        "Too many array elements: ${elements.size} for a $length-element array",
+                        field.line,
+                    )
+                }
+                elements.forEach { checkFieldLiteral(it, element, field) }
+                field.init = Ast.ArrayLiteral(elements, type)
+            }
+            else -> checkFieldLiteral(init, type, field)
+        }
+    }
+
+    /** Types one literal against [expected], the field's type. */
+    private fun checkFieldLiteral(expr: Expr, expected: WolinType, field: GlobalDecl) {
+        when (expr) {
+            // An integer literal takes an integer field's type; a float
+            // field needs a real literal, because there is no promotion.
+            is IntLit -> expr.type = literalType(expr.value, expected.takeIf { it.isInteger })
+            is CharLit -> expr.type = Types.ubyte
+            is RealLit -> expr.type = Types.float
+            is BoolLit -> expr.type = Types.bool
+            is StringLit -> expr.type = Types.string
+            is UnaryOp -> {
+                if (expr.op != "-" && expr.op != "+") fieldLiteralError(field)
+                when (val operand = expr.operand) {
+                    is IntLit -> {
+                        val value = if (expr.op == "-") -operand.value else operand.value
+                        val type = literalType(value, expected.takeIf { it.isInteger })
+                        operand.type = type
+                        expr.type = type
+                    }
+                    is RealLit -> {
+                        expr.type = Types.float
+                        operand.type = Types.float
+                    }
+                    else -> fieldLiteralError(field)
+                }
+            }
+            else -> fieldLiteralError(field)
+        }
+        if (!sameType(expr.type, expected)) {
+            throw SemaException(
+                "Struct field ${field.name} initialiser has type ${expr.type}, not $expected",
+                field.line,
+            )
+        }
+    }
+
+    private fun fieldLiteralError(field: GlobalDecl): Nothing =
+        throw SemaException("Struct field ${field.name} initialiser must be a literal", field.line)
 
     /**
      * Validates the traits and impls of one file and fills the program-wide
@@ -974,15 +1166,9 @@ class TypeChecker {
                     } else if (ini is Ast.ArrayLiteral) {
                         if (declared == null) throw SemaException("Array literal needs an array type")
                         if (declared?.kind != TypeKind.ARRAY) throw SemaException("${declared} is not an array type")
-                        if (stmt.location !is FixedArray) {
-                            throw SemaException("local arrays need a fixed address in v1")
-                        }
                         stmt.init = checkArrayInit(ini, declared)
                         declared
                     } else if (ini is StringLit && declared?.kind == TypeKind.ARRAY) {
-                        if (stmt.location !is FixedArray) {
-                            throw SemaException("local arrays need a fixed address in v1")
-                        }
                         stmt.init = checkArrayInit(ini, declared)
                         declared
                     } else checkExpr(ini, declared)
@@ -994,8 +1180,15 @@ class TypeChecker {
                     ?: throw SemaException("Variable ${stmt.name} has no type!")
                 stmt.type = type
                 resolveType(type, stmt.line)
-                if (type.kind == TypeKind.ARRAY && stmt.location !is FixedArray) {
-                    throw SemaException("local arrays need a fixed address in v1", stmt.line)
+                if (type.kind == TypeKind.ARRAY &&
+                    stmt.init != null &&
+                    stmt.init !is Ast.ArrayLiteral &&
+                    stmt.init !is StringLit
+                ) {
+                    throw SemaException(
+                        "Array initialiser must be a list or a string",
+                        stmt.line,
+                    )
                 }
                 validateArrayType(type, stmt.location, stmt.name, stmt.line)
                 rejectCpuRegisterVariable(stmt.name, stmt.location, type, stmt.line)
@@ -1543,6 +1736,10 @@ class TypeChecker {
             }
 
             is ArrayAccess -> {
+                val valRoot = valRootOf(target)
+                if (valRoot != null) {
+                    throw SemaException("Cannot assign to val $valRoot")
+                }
                 val arrayType = checkExpr(target.array, null)
                 if (arrayType.kind != TypeKind.ARRAY) {
                     throw SemaException("Cannot assign to a value that is not an array")
@@ -1569,16 +1766,22 @@ class TypeChecker {
                             "Cannot assign to enum entry ${symbol.decl.name}.${target.name}"
                         )
                     }
-                    // A `val` struct is immutable; its fields are its storage.
-                    if (symbol is Symbol.DataSymbol && symbol.isVal) {
-                        throw SemaException("Cannot assign to val ${receiver.name}")
-                    }
+                }
+                // A `val` struct is immutable; its fields are its storage.
+                val valRoot = valRootOf(target)
+                if (valRoot != null) {
+                    throw SemaException("Cannot assign to val $valRoot")
                 }
                 val receiverType = checkExpr(target.receiver, null, allowStruct = true)
                 val owner = structDeclOf(receiverType)
                     ?: throw SemaException("Cannot access member ${target.name} of $receiverType")
                 val field = owner.fields.firstOrNull { it.name == target.name }
                     ?: throw SemaException("Unknown field ${target.name} in ${owner.name}")
+                if (field.type.kind == TypeKind.ARRAY) {
+                    throw SemaException(
+                        "Cannot assign an array field; assign an element instead",
+                    )
+                }
                 target.owner = owner
                 target.type = field.type
                 checkAssignedValue(expr, field.type)
@@ -1601,7 +1804,7 @@ class TypeChecker {
     private fun rejectUpdate(target: Expr, what: String) {
         val name = when (target) {
             is VarRef -> target.name
-            is MemberAccess -> (target.receiver as? VarRef)?.name ?: return
+            is MemberAccess, is ArrayAccess -> valRootOf(target) ?: return
             else -> return
         }
         val symbol = lookup(name) as? Symbol.DataSymbol ?: return
@@ -1609,6 +1812,35 @@ class TypeChecker {
             symbol.constValue != null -> throw SemaException("Cannot $what a constant $name")
             symbol.isVal -> throw SemaException("Cannot $what a val $name")
         }
+    }
+
+    /**
+     * The `val` variable whose struct storage an lvalue writes through, or
+     * null when the write is allowed. A member of a `val` struct is its
+     * storage, so it is immutable; an element of a top-level `val` array is
+     * not, because the array itself is the reference. An element of an array
+     * *field* is storage in the struct, so a `val` root still closes it.
+     */
+    private fun valRootOf(target: Expr): String? {
+        val member = when (target) {
+            is MemberAccess -> target
+            is ArrayAccess -> target.array as? MemberAccess
+            else -> null
+        } ?: return null
+        return valRootOfReceiver(member.receiver)
+    }
+
+    private fun valRootOfReceiver(receiver: Expr): String? = when (receiver) {
+        is MemberAccess -> valRootOfReceiver(receiver.receiver)
+        is ArrayAccess -> {
+            val array = receiver.array
+            if (array is MemberAccess) valRootOfReceiver(array.receiver) else null
+        }
+        is VarRef -> {
+            val symbol = lookup(receiver.name) as? Symbol.DataSymbol
+            receiver.name.takeIf { symbol?.isVal == true }
+        }
+        else -> null
     }
 
     /**

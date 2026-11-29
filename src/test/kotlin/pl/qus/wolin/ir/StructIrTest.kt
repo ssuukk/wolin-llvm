@@ -59,4 +59,77 @@ class StructIrTest {
         assertTrue(out.contains("add i16"), out)
         assertTrue(out.contains("store i16"), out)
     }
+
+    @Test fun `a nested struct field is a chain of GEPs`() {
+        val out = ir(
+            "struct I { var a: ubyte; var b: uword }\n" +
+                "struct O { var i: I; var x: ubyte }\n" +
+                "var o: O\n" +
+                "fun main() { o.i.b = 1; o.x = 2; while (true) {} }"
+        )
+        assertTrue(out.contains("getelementptr i8, ptr @t.o, i16 0"), out)
+        assertTrue(out.contains("getelementptr i8, ptr @t.o, i16 3"), out)
+        assertTrue(out.contains("getelementptr i8, ptr %"), out)
+    }
+
+    @Test fun `an array field is its first-element address`() {
+        val out = ir(
+            "struct P { var xs: ubyte[4] }\n" +
+                "var p: P\n" +
+                "fun main() { p.xs[1] = 7; while (true) {} }"
+        )
+        assertTrue(out.contains("getelementptr i8, ptr @t.p, i16 0"), out)
+        assertTrue(out.contains("getelementptr i8, ptr %"), out)
+        assertTrue(out.contains("store i8 7"), out)
+    }
+
+    @Test fun `a local array of structs is a stack blob`() {
+        val out = ir(
+            "struct P { var x: ubyte; var y: ubyte }\n" +
+                "var ps: P[ubyte, 4]\n" +
+                "fun main() {}"
+        )
+        assertTrue(out.contains("@\"t.ps\" = global [4 x [2 x i8]] zeroinitializer"), out)
+        val local = ir(
+            "struct P { var x: ubyte; var y: ubyte }\n" +
+                "fun main() { var ps: P[ubyte, 4]; ps[1].x = 3; while (true) {} }"
+        )
+        assertTrue(local.contains("alloca [4 x [2 x i8]]"), local)
+        assertTrue(!local.contains("load ptr, ptr"), local)
+    }
+
+    @Test fun `a local scalar array is a stack blob`() {
+        val out = ir("fun main() { var a: ubyte[4] = [1, 2]; while (true) {} }")
+        assertTrue(out.contains("alloca [4 x i8]"), out)
+        assertTrue(out.contains("store i8 1"), out)
+        assertTrue(out.contains("store i8 2"), out)
+    }
+
+    @Test fun `field initialisers are stored in the global init function`() {
+        val out = ir("struct P { var x: ubyte = 7 }\nvar p: P\nfun main() { while (true) {} }")
+        assertTrue(out.contains("define void @__wolin_init_file_t"), out)
+        assertTrue(out.contains("store i8 7"), out)
+    }
+
+    @Test fun `every element of a global struct array gets its defaults`() {
+        val out = ir("struct P { var x: ubyte = 5 }\nvar ps: P[ubyte, 2]\nfun main() { while (true) {} }")
+        assertTrue(out.contains("getelementptr [1 x i8], ptr @\"t.ps\", i16 0"), out)
+        assertTrue(out.contains("getelementptr [1 x i8], ptr @\"t.ps\", i16 1"), out)
+    }
+
+    @Test fun `a local struct declaration applies its field initialisers`() {
+        val out = ir("struct P { var x: ubyte = 7 }\nfun main() { var p: P; while (true) {} }")
+        assertTrue(out.contains("alloca [1 x i8]"), out)
+        assertTrue(out.contains("store i8 7"), out)
+    }
+
+    @Test fun `a fixed-address nested field initialiser is volatile`() {
+        val out = ir(
+            "struct I { var x: ubyte = 1 }\n" +
+                "struct O { var i: I }\n" +
+                "var o: O^0x3000\n" +
+                "fun main() { while (true) {} }"
+        )
+        assertTrue(out.contains("store volatile i8 1"), out)
+    }
 }

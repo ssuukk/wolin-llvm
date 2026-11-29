@@ -32,6 +32,7 @@ import pl.qus.wolin.sema.ConstValue
 import pl.qus.wolin.sema.Symbol
 import pl.qus.wolin.sema.TypeKind
 import pl.qus.wolin.sema.WolinType
+import pl.qus.wolin.sema.arrayLength
 
 /**
  * Where a variable lives.
@@ -671,6 +672,7 @@ class ExprEmitter(
             }
         }
         is ArrayAccess -> structElementPtr(expr)
+        is MemberAccess -> memberAddress(expr)
         is ThisRef -> stmt.thisValue ?: throw error("this outside an impl method")
         else -> throw error("Unsupported struct receiver")
     }
@@ -771,6 +773,7 @@ class ExprEmitter(
     private fun isFixedStorage(expr: Expr): Boolean = when (expr) {
         is VarRef -> stmt.vars.lookup(expr.name) is VarStorage.Fixed
         is ArrayAccess -> isFixedStorage(expr.array)
+        is MemberAccess -> isFixedStorage(expr.receiver)
         // A method is shared by every instance, so it cannot know whether
         // its receiver is a fixed-address struct. Treat `this` as volatile:
         // a hardware field stays a hardware access, at the cost of the
@@ -782,6 +785,12 @@ class ExprEmitter(
     private fun emitMemberAccess(e: MemberAccess): IrValue {
         e.enumValue?.let { return IrValue(it.toString(), IrType.I8) }
         val field = memberField(e)
+        // An array field is inline storage: the field is its first-element
+        // address, not a pointer loaded out of the field.
+        if (field.type.kind == TypeKind.ARRAY) return memberAddress(e)
+        if (field.type.kind == TypeKind.STRUCT) {
+            throw error("A struct value is not first class; access a field")
+        }
         val ty = TypeMapper.ir(field.type)
         val p = memberAddress(e)
         val vol = if (isFixedStorage(e.receiver)) "volatile " else ""
@@ -791,6 +800,115 @@ class ExprEmitter(
     private fun structOf(type: WolinType): StructDecl {
         val name = type.structName ?: throw error("Struct type $type has no name")
         return structs.firstOrNull { it.name == name } ?: throw error("Unknown struct $name")
+    }
+
+    // ---- struct field defaults ---------------------------------------------
+
+    private val structDefaultCache = IdentityHashMap<StructDecl, Boolean>()
+
+    /**
+     * Whether declaring an instance of [decl] must write any field: a field
+     * has an initialiser, or a nested struct or array of structs does.
+     */
+    internal fun structNeedsInitialisation(decl: StructDecl): Boolean =
+        structDefaultCache.getOrPut(decl) {
+            decl.fields.any { field ->
+                field.init != null || when (field.type.kind) {
+                    TypeKind.STRUCT ->
+                        structNeedsInitialisation(structOf(field.type))
+                    TypeKind.ARRAY ->
+                        field.type.elementType?.kind == TypeKind.STRUCT &&
+                            structNeedsInitialisation(structOf(field.type.elementType!!))
+                    else -> false
+                }
+            }
+        }
+
+    /**
+     * Writes every field initialiser of one [decl] instance, recursively,
+     * at the storage [base]. A fixed-address root keeps every store volatile.
+     */
+    internal fun emitStructDefaults(
+        base: IrValue,
+        decl: StructDecl,
+        volatile: Boolean = false,
+    ) {
+        if (!structNeedsInitialisation(decl)) return
+        for (field in decl.fields) {
+            val offset = decl.fieldOffsets[field.name] ?: continue
+            val fieldBase = b.instr(
+                IrType.Ptr,
+                "getelementptr i8, ptr ${base.name}, i16 $offset",
+            )
+            when (field.type.kind) {
+                TypeKind.STRUCT ->
+                    emitStructDefaults(fieldBase, structOf(field.type), volatile)
+                TypeKind.ARRAY ->
+                    emitArrayFieldDefaults(fieldBase, field, volatile)
+                else -> field.init?.let { init ->
+                    storeField(fieldBase, field.type, emit(init), volatile)
+                }
+            }
+        }
+    }
+
+    /** The defaults of one array field, or of every element of an array of structs. */
+    private fun emitArrayFieldDefaults(
+        base: IrValue,
+        field: GlobalDecl,
+        volatile: Boolean,
+    ) {
+        val element = field.type.elementType
+            ?: throw error("Array field ${field.name} has no element type")
+        if (element.kind == TypeKind.STRUCT) {
+            emitArrayStructDefaults(base, field.type, volatile)
+            return
+        }
+        val init = field.init as? ArrayLiteral ?: return
+        init.elements.forEachIndexed { index, expr ->
+            storeArrayElement(base, element, index, emit(expr), volatile)
+        }
+    }
+
+    /** Applies the element struct's defaults to every element of an array. */
+    internal fun emitArrayStructDefaults(
+        base: IrValue,
+        arrayType: WolinType,
+        volatile: Boolean = false,
+    ) {
+        val element = arrayType.elementType ?: return
+        if (element.kind != TypeKind.STRUCT) return
+        val decl = structOf(element)
+        if (!structNeedsInitialisation(decl)) return
+        for (index in 0 until arrayLength(arrayType)) {
+            val elementBase = b.instr(
+                IrType.Ptr,
+                "getelementptr [${decl.size} x i8], ptr ${base.name}, i16 $index",
+            )
+            emitStructDefaults(elementBase, decl, volatile)
+        }
+    }
+
+    private fun storeField(base: IrValue, type: WolinType, value: IrValue, volatile: Boolean) {
+        val ty = TypeMapper.ir(type)
+        val vol = if (volatile) "volatile " else ""
+        b.instr(IrType.Void, "store $vol${ty.llvmName()} ${value.name}, ptr ${base.name}")
+    }
+
+    private fun storeArrayElement(
+        base: IrValue,
+        element: WolinType,
+        index: Int,
+        value: IrValue,
+        volatile: Boolean,
+    ) {
+        val ty = TypeMapper.ir(element)
+        val p = b.instr(
+            IrType.Ptr,
+            "getelementptr ${ty.llvmName()}, ptr ${base.name}, i16 $index",
+        )
+        val vol = if (volatile) "volatile " else ""
+        b.instr(IrType.Void, "store $vol${ty.llvmName()} ${value.name}, ptr ${p.name}")
     }
 
     private fun emitArrayAccess(a: ArrayAccess): IrValue {
@@ -817,10 +935,15 @@ class ExprEmitter(
      * character, so both are used as they are.
      */
     private fun emitArrayBase(array: Expr): IrValue {
-        val slot = (array as? VarRef)?.let { stmt.vars.lookup(it.name) }
+        val ref = array as? VarRef
+        val slot = ref?.let { stmt.vars.lookup(it.name) }
         if (slot is VarStorage.Local) {
-            // The slot holds the pointer, so the GEP runs on the loaded value.
-            return b.instr(IrType.Ptr, "load ptr, ptr ${slot.ptr.name}")
+            // A local array's slot *is* its storage. A local string's slot
+            // holds the pointer, so the GEP runs on the loaded value.
+            if (ref.type.kind == TypeKind.STRING) {
+                return b.instr(IrType.Ptr, "load ptr, ptr ${slot.ptr.name}")
+            }
+            return slot.ptr
         }
         return emit(array)
     }

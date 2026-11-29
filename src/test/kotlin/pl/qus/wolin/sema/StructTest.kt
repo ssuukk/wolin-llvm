@@ -50,12 +50,114 @@ class StructTest {
         assertRejected("struct P { }\nfun main() {}", "must have at least one field")
     }
 
-    @Test fun `an array field is rejected`() {
-        assertRejected("struct P { var a: ubyte[ubyte] }\nfun main() {}", "not a scalar type")
+    @Test fun `an array field is accepted`() {
+        typeChecker("struct P { var a: ubyte[4] }\nfun main() {}")
     }
 
-    @Test fun `a field initialiser is rejected`() {
-        assertRejected("struct P { var x: ubyte = 1 }\nfun main() {}", "field initialisers are not supported")
+    @Test fun `a struct field is accepted and nested member access types`() {
+        typeChecker(
+            "struct Inner { var x: ubyte }\n" +
+                "struct Outer { var inner: Inner; var arr: ubyte[4] }\n" +
+                "var o: Outer\n" +
+                "fun main() { o.inner.x = 1; o.arr[0] = 2; var v: ubyte = o.inner.x; while (true) {} }",
+        )
+    }
+
+    @Test fun `a field initialiser is accepted`() {
+        typeChecker("struct P { var x: ubyte = 1; var y: uword = 300 }\nvar p: P\nfun main() {}")
+    }
+
+    @Test fun `an array field initialiser list is accepted`() {
+        typeChecker("struct P { var xs: ubyte[4] = [1, 2] }\nfun main() {}")
+    }
+
+    @Test fun `an array field string initialiser is accepted`() {
+        typeChecker("struct P { var s: ubyte[4] = \"hi\" }\nfun main() {}")
+    }
+
+    @Test fun `a float field initialiser is a real literal`() {
+        typeChecker("struct P { var f: float = 1.5 }\nfun main() {}")
+        assertRejected(
+            "struct P { var f: float = 1 }\nfun main() {}",
+            "initialiser has type",
+        )
+    }
+
+    @Test fun `a field may name a named enum`() {
+        typeChecker(
+            "enum Status { IDLE, BUSY }\n" +
+                "struct P { var phase: Status = 1 }\n" +
+                "fun main() {}",
+        )
+    }
+
+    @Test fun `a struct field cannot have an initialiser`() {
+        assertRejected(
+            "struct I { var x: ubyte }\nstruct O { var i: I = 1 }\nfun main() {}",
+            "of struct type cannot have an initialiser",
+        )
+    }
+
+    @Test fun `a field initialiser of the wrong type is rejected`() {
+        assertRejected(
+            "struct P { var x: ubyte = 300 }\nfun main() {}",
+            "Value out of range",
+        )
+    }
+
+    @Test fun `a non-literal field initialiser is rejected`() {
+        assertRejected(
+            "var g: ubyte = 1\nstruct P { var x: ubyte = g }\nfun main() {}",
+            "must be a literal",
+        )
+    }
+
+    @Test fun `a recursive struct field is rejected`() {
+        assertRejected(
+            "struct P { var next: P }\nfun main() {}",
+            "contains itself",
+        )
+    }
+
+    @Test fun `an indirect recursive struct field is rejected`() {
+        assertRejected(
+            "struct A { var b: B }\nstruct B { var a: A }\nfun main() {}",
+            "contains itself",
+        )
+    }
+
+    @Test fun `a local array without a fixed address is accepted`() {
+        typeChecker("fun main() { var a: ubyte[4] = [1, 2]; while (true) {} }")
+    }
+
+    @Test fun `a local array of structs without a fixed address is accepted`() {
+        typeChecker(
+            "struct P { var x: ubyte }\n" +
+                "fun main() { var ps: P[ubyte, 4]; ps[1].x = 2; while (true) {} }",
+        )
+    }
+
+    @Test fun `assigning an array field is rejected`() {
+        assertRejected(
+            "struct P { var xs: ubyte[4] }\nstruct Q { var ys: ubyte[4] }\n" +
+                "var p: P\nvar q: Q\nfun main() { p.xs = q.ys }",
+            "Cannot assign an array field",
+        )
+    }
+
+    @Test fun `a nested field of a val struct is rejected`() {
+        assertRejected(
+            "struct Inner { var x: ubyte }\nstruct Outer { var inner: Inner }\n" +
+                "val o: Outer\nfun main() { o.inner.x = 1 }",
+            "Cannot assign to val o",
+        )
+    }
+
+    @Test fun `an array field element of a val struct is rejected`() {
+        assertRejected(
+            "struct P { var xs: ubyte[4] }\nval p: P\nfun main() { p.xs[0] = 1 }",
+            "Cannot assign to val p",
+        )
     }
 
     @Test fun `assigning a struct value is rejected`() {

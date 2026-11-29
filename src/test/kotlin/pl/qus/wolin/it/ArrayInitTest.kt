@@ -31,6 +31,26 @@ class ArrayInitTest {
         assertEquals(4, bytes[3].toInt() and 0xFF)
     }
 
+    @Test fun `a stack array from a list`() {
+        val bytes = runProgram(
+            """
+            fun main() {
+                var a: ubyte[4] = [1, 2, 3, 4]
+                var out: ubyte[ubyte]^0x0400
+                out[0] = a[0]
+                out[1] = a[1]
+                out[2] = a[2]
+                out[3] = a[3]
+                while (true) {}
+            }
+            """
+        )
+        assertEquals(1, bytes[0].toInt() and 0xFF)
+        assertEquals(2, bytes[1].toInt() and 0xFF)
+        assertEquals(3, bytes[2].toInt() and 0xFF)
+        assertEquals(4, bytes[3].toInt() and 0xFF)
+    }
+
     @Test fun `a fixed-address array from a string`() {
         val bytes = runProgram(
             """

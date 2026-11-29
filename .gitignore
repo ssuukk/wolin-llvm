@@ -16,3 +16,4 @@ build/
 *.ll
 !src/test/resources/golden/*.ll
 *.map
+*.elf

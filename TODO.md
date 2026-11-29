@@ -9,8 +9,6 @@ catalogue in `UnsupportedTest`, and a code audit of 2026-11-15.
 
 ## This cycle
 
-- [ ] Struct field initialisers, struct/array fields, local arrays of
-      structs without a fixed address, and nested member access.
 - [ ] Trait returns, trait struct fields, downcasting, generic trait bounds
       (`fun f<T: Shape>(x: T)`), associated types/constants, supertraits, and
       method overloading. Deliberately out of scope for now.

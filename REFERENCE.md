@@ -322,7 +322,7 @@ var v: ubyte = arr[3]
   space; `uword[uword, 40000]` is rejected because two bytes per element do
   not fit.
 - Global arrays without a fixed address are zero-initialised in the data
-  section.
+  section. Local arrays without a fixed address are stack storage.
 
 ### Array initialisers
 
@@ -338,6 +338,7 @@ var empty: ubyte[ubyte] = []                          // explicit zero-fill
 
 fun main() {
     var local: ubyte[ubyte]^0x2000 = [a + 1, 7]       // local fixed address
+    var stack: ubyte[4] = [1, 2, 3, 4]                // local stack storage
     while (true) {}
 }
 ```
@@ -355,10 +356,11 @@ fun main() {
   length or, without one, the index type's domain; longer lists are a compile
   error.
 - **Accepted positions:** global array initialiser (constant elements),
-  global fixed-address array initialiser (constant elements), local
-  fixed-address array initialiser (runtime expressions). Anywhere else —
-  `var x = [1, 2]` with no declared type, `arr = [1, 2]` in assignment
-  position, a call argument — is a compile error.
+  global fixed-address array initialiser (constant elements), and a local
+  array initialiser (runtime expressions, in stack or fixed-address
+  storage). Anywhere else — `var x = [1, 2]` with no declared type,
+  `arr = [1, 2]` in assignment position, a call argument — is a compile
+  error.
 
 ## Structs
 
@@ -389,26 +391,42 @@ fun main() {
 - Fields are in declaration order with **no padding**. The 6502 has no
   alignment requirement; an unaligned `uword` field is a valid unaligned
   load/store.
-- Field types are scalar: `ubyte`, `byte`, `uword`, `word`, `bool`, `float`
-  and `string`. Arrays and other structs are not fields in v1.
-- Fields must be `var`, must declare their type, and may not have an
-  initialiser or a fixed address.
+- Field types are a scalar (`ubyte`, `byte`, `uword`, `word`, `bool`,
+  `float`, `string`), another struct, or a one-dimensional array of a scalar
+  or a struct. Arrays of arrays are not types the grammar can spell.
+- Fields must be `var` and must declare their type; a field cannot have a
+  fixed address. A field may have an **initialiser**: a literal, a negated
+  literal, or, for an array field, a list of those or a string for `ubyte`
+  elements. A variable, call or other expression is rejected; a struct-typed
+  field has no initialiser, and its own field initialisers apply instead.
+- A struct cannot contain itself, directly or through another struct: the
+  layout would have no fixed size.
 - A struct is stored as a byte blob. An array of structs is a contiguous
   `N × sizeof(struct)` blob; element *i* starts at `i × sizeof(struct)`.
-- A global struct/array is zero-initialised. A local struct is stack storage
-  and is uninitialised until written. A fixed-address struct's field access
-  is volatile, like every other fixed-address access.
+- A global struct/array is zero-initialised; its field initialisers are
+  stored by the file's init function. A local struct is stack storage: its
+  field initialisers are stored at the declaration. Fields without an
+  initialiser are uninitialised in a local struct. A fixed-address root makes
+  every default store volatile.
+- Local arrays are stack storage, with or without an explicit count. A
+  struct array is a stack blob, like a global one; a local array of structs
+  does not need a fixed address.
 - A struct can be bound to a trait it implements: `var s: Shape = p` stores
   `p`'s address and the vtable for `(Point, Shape)` in a 4-byte trait cell.
   This is a non-owning reference, not a copy; see *Trait values* below.
-- Local arrays of structs need a fixed address, like other local arrays.
 - Operations: read `p.field`, write `p.field = v`, compound assignment
-  `p.field += v`, increment `p.field++` / `++p.field`; array element fields
-  `points[i].field`. There are no bounds checks.
-- Not supported: constructors, literals, copying, assignment of one struct
-  to another, struct parameters/returns, arrays or structs as fields, and
-  structs inside fixed-address hardware descriptions with per-field
-  addresses.
+  `p.field += v`, increment `p.field++` / `++p.field`; nested access
+  `a.inner.field`, array fields `p.arr[i]`, array element fields
+  `points[i].field`, and combinations such as `a.pts[i].field`. A field of
+  array type is its first-element address; assigning the whole field is
+  rejected — assign an element instead. There are no bounds checks.
+- A field of a `val` struct cannot be assigned, incremented or decremented,
+  including through nested access and array fields. A `val` array's elements
+  stay writable, because the `val` is the reference.
+- Not supported: constructors, struct literals, copying, assignment of one
+  struct to another, struct parameters/returns, struct array list
+  initialisers, and structs inside fixed-address hardware descriptions with
+  per-field addresses.
 
 ## Traits and impls
 
@@ -970,7 +988,7 @@ Errors are `SemaException`s with a message that names the problem:
 | `Too many array elements` (with the length) | a list longer than the explicit length or index domain |
 | `String initialiser needs a ubyte element type` | a string initialiser on a `uword`-element array |
 | `String initialiser too long` (with the length) | a string whose bytes + NUL exceed the explicit length or index domain |
-| `local arrays need a fixed address in v1` | an array initialiser on a local non-fixed array |
+| `Array initialiser must be a list or a string` | a local array initialised from some other expression |
 | `Array length must be at least 1` | an explicit array length is zero |
 | `Array length N exceeds the X index range M` | an explicit length does not fit the index type |
 | `Array X does not fit in the 64 KiB address space` | length × element size, or a fixed base, exceeds 64 KiB |
@@ -989,7 +1007,13 @@ Errors are `SemaException`s with a message that names the problem:
 | `Method X collides with a field of Y` | a method and a field share a name |
 | `this is only available in an impl method` | `this` in a free function or function literal |
 | `impl for X must be in the same file as the struct` | a cross-file inherent/trait impl |
-| `Struct field X is not a scalar type: Y` | an array or struct used as a struct field |
+| `Struct field X is not a scalar, struct or array type: Y` | a trait or other unsupported field type |
+| `Struct X contains itself` | a direct or indirect recursive struct field |
+| `Struct field X initialiser must be a literal` | a variable, call or other expression as a field initialiser |
+| `Struct field X initialiser has type Y, not Z` | a field initialiser that does not match the field type |
+| `Struct field X of struct type cannot have an initialiser` | a struct-typed field with `= …` |
+| `Struct array field X must be initialised with a list or a string` | a non-list, non-string initialiser on an array field |
+| `Cannot assign an array field; assign an element instead` | `p.arr = other` rather than `p.arr[i] = value` |
 | `Unknown label X` | a labelled jump to a name that is not a label of the current function |
 | `Label X already defined` | the same label name declared twice in one function |
 | `Duplicate enum entry X` | two entries of one enum share a name |

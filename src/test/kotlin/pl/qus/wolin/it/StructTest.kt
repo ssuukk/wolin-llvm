@@ -107,6 +107,66 @@ class StructTest {
         assertEquals(42, bytes[0].toInt() and 0xFF)
     }
 
+    @Test fun `global nested struct defaults and array fields run`() {
+        val bytes = runProgram("""
+            struct Inner {
+                var x: ubyte = 3
+            }
+            struct Outer {
+                var inner: Inner
+                var arr: ubyte[4] = [7, 8]
+            }
+            var o: Outer
+            fun main() {
+                o.inner.x = o.inner.x + 1
+                o.arr[0] = o.arr[0] + 1
+                var out: ubyte^0x400 = 0
+                out = o.inner.x + o.arr[0]
+                while (true) {}
+            }
+        """)
+        assertEquals(12, bytes[0].toInt() and 0xFF)
+    }
+
+    @Test fun `a local struct and a local array of structs get their defaults`() {
+        val bytes = runProgram("""
+            struct P {
+                var x: ubyte = 5
+                var y: ubyte
+            }
+            fun main() {
+                var p: P
+                p.x = p.x + 1
+                var ps: P[ubyte, 2]
+                ps[1].x = 2
+                ps[1].y = 3
+                var out: ubyte^0x400 = 0
+                out = p.x + ps[1].x + ps[1].y
+                while (true) {}
+            }
+        """)
+        assertEquals(11, bytes[0].toInt() and 0xFF)
+    }
+
+    @Test fun `an array field of structs is addressed through the field`() {
+        val bytes = runProgram("""
+            struct P {
+                var x: ubyte
+            }
+            struct Line {
+                var pts: P[ubyte, 2]
+            }
+            var l: Line
+            fun main() {
+                l.pts[1].x = 42
+                var out: ubyte^0x400 = 0
+                out = l.pts[1].x
+                while (true) {}
+            }
+        """)
+        assertEquals(42, bytes[0].toInt() and 0xFF)
+    }
+
     @Test fun `field increment and compound assignment reach memory`() {
         val bytes = runProgram("""
             struct P {

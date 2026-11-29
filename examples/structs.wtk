@@ -1,4 +1,5 @@
-// structs.wtk — packed structs, an array of structs, and dynamic traits.
+// structs.wtk — packed structs, field defaults, nested structs, arrays of
+// structs, and dynamic traits.
 //
 // Build:
 //   make examples/structs.prg
@@ -8,6 +9,23 @@ package demo.structs
 import c64.vic.borderColor
 import c64.vic.backgroundColor0
 import wolin.println
+
+// A Point carries default field values. Every Point declaration starts
+// from these values: globals in the init function, locals at the declaration.
+struct Point {
+    var x: ubyte = 1
+    var y: ubyte = 2
+}
+
+// A Sprite nests a Point and has an inline array field. Its field defaults
+// are applied recursively, so a fresh Sprite has pos.x = 1 and colors[0] = 1.
+struct Sprite {
+    var pos: Point
+    var colors: ubyte[3] = [1, 5, 7]
+}
+
+// An array of structs: element i starts at i * sizeof(Point).
+var points: Point[ubyte, 3]
 
 // A trait is a set of method signatures. `borderValue` is required;
 // `backgroundValue` has a default body, copied into each implementor.
@@ -61,6 +79,16 @@ var mono: Mono
 var palette: PaletteColor[ubyte, 4]
 
 fun main() {
+    // A local struct gets its field defaults; a local array of structs lives
+    // on the stack, with no fixed address.
+    var sprite: Sprite
+    var local: Point[ubyte, 3]
+    local[1].x = 42
+    sprite.pos.x = local[1].x
+    sprite.colors[0] = 9
+    points[2].x = sprite.pos.x
+    println("sprite ${sprite.pos.x} ${sprite.pos.y} ${sprite.colors[0]} ${sprite.colors[1]} point=${points[2].x}")
+
     colors[0].set(1, 0)
     colors[1].set(5, 7)
     colors[2].set(7, 13)

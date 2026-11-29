@@ -44,18 +44,40 @@ fun onRasterGoto(line: ubyte, proc: uword) {
     rasterCounter = line
 }
 
-/*********************************************************
-* Raster bar
-**********************************************************/
+fun prepareSprite() {
+    spriteEnable := SpriteMask.SPRITE0
+    spriteXExpansion := SpriteMask.SPRITE0
+    spriteYExpansion := SpriteMask.SPRITE0
+    sprite0X = 100
+    sprite0Y = 30
+    spriteColor0 = Color.BLACK // black, like the source balloon
+    sprite0Pointer = 0xc0 // block 0xC0 -> sprite 0 shape at $3000
+}
 
-interrupt fun backgroundToBlue() {
-    onRasterGoto(140, backgroundToWhite)
-    borderColor = Color.BLUE
-    backgroundColor0 = Color.BLUE
-    interruptStatus = IRQ_MASK // a 1 clears the flag, so write them all
+fun openBorder() {
+    interruptEnable := InterruptSource.RASTER // Enable raster interrupts
+    controlRegister1 .= Control1.RST8 // High bit of raster line cleared, we're only working within single byte ranges
+    onRasterGoto(0xf9, bottomRoutine)
+}
+
+
+// at F9 run bottom routine
+interrupt fun bottomRoutine() {
+    controlRegister1 .= Control1.RSEL // 24 rows
+    onRasterGoto(0xff, topRoutine)
+    interruptStatus = IRQ_MASK // at line ff set to 25 rows
     return@0xea31
 }
 
+// at 255 run border routine
+interrupt fun topRoutine() {
+    controlRegister1 := Control1.RSEL // 25 rows
+    onRasterGoto(140, backgroundToWhite)
+    interruptStatus = IRQ_MASK
+    return@0xea31
+}
+
+// at 140 set background to white
 interrupt fun backgroundToWhite() {
     onRasterGoto(160, backgroundToBlue)
     borderColor = Color.WHITE
@@ -64,47 +86,15 @@ interrupt fun backgroundToWhite() {
     return@0xea31
 }
 
-fun rasterBar() {
+// at 160 set background to blue
+interrupt fun backgroundToBlue() {
+    onRasterGoto(0xf9, bottomRoutine)
     borderColor = Color.BLUE
     backgroundColor0 = Color.BLUE
-    interruptEnable := InterruptSource.RASTER
-    controlRegister1 .= Control1.RST8 // High bit of raster line cleared, we're only working within single byte ranges
-    onRasterGoto(140, backgroundToBlue)
-}
-
-/*********************************************************
-* Open border
-**********************************************************/
-
-interrupt fun topRoutine() {
-    controlRegister1 := Control1.RSEL // 25 rows
-    onRasterGoto(0xf9, bottomRoutine)
-    interruptStatus = IRQ_MASK
+    interruptStatus = IRQ_MASK // a 1 clears the flag, so write them all
     return@0xea31
 }
 
-interrupt fun bottomRoutine() {
-    controlRegister1 .= Control1.RSEL // 24 rows
-    onRasterGoto(0xff, topRoutine)
-    interruptStatus = IRQ_MASK // at line ff set to 25 rows
-    return@0xea31
-}
-
-fun openBorder() {
-    spriteEnable := SpriteMask.SPRITE0
-    spriteXExpansion := SpriteMask.SPRITE0
-    spriteYExpansion := SpriteMask.SPRITE0
-    sprite0X = 100
-    sprite0Y = 30
-    spriteColor0 = Color.BLACK // black, like the source balloon
-    sprite0Pointer = 0xc0 // block 0xC0 -> sprite 0 shape at $3000
-    backgroundColor0 = Color.YELLOW
-    borderColor = Color.BLUE
-
-    interruptEnable := InterruptSource.RASTER // Enable raster interrupts
-    controlRegister1 .= Control1.RST8 // High bit of raster line cleared, we're only working within single byte ranges
-    onRasterGoto(0xf9, bottomRoutine)
-}
 
 /*********************************************************
 * Main function
@@ -118,7 +108,7 @@ fun main() {
         CiaInterruptSource.SERIAL |
         CiaInterruptSource.FLAG // bit 7 clear, so every source is disabled
 
-    //rasterBar()
+    prepareSprite()
     openBorder()
 
     maskInterrupts = false

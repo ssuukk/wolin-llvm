@@ -38,6 +38,7 @@ import pl.qus.wolin.ast.WhenStmt
 import pl.qus.wolin.ast.WhileStmt
 import pl.qus.wolin.sema.TypeKind
 import pl.qus.wolin.sema.WolinType
+import pl.qus.wolin.sema.arrayLength
 import java.util.IdentityHashMap
 
 /**
@@ -133,12 +134,12 @@ class StmtEmitter(
         decls.filter { it.location !is FixedAddress && it.location !is FixedArray && it.location !is CpuRegister }
              .filter { !it.isConst }
              .forEach { local ->
-                 localSlots[local] = if (local.type.kind == TypeKind.STRUCT) {
-                     b.alloca(IrType.Array(IrType.I8, structOf(local.type).size))
-                 } else if (local.type.kind == TypeKind.TRAIT) {
-                     b.alloca(IrType.Array(IrType.I8, 4))
-                 } else {
-                     b.alloca(TypeMapper.ir(local.type))
+                 localSlots[local] = when (local.type.kind) {
+                     TypeKind.STRUCT ->
+                         b.alloca(IrType.Array(IrType.I8, structOf(local.type).size))
+                     TypeKind.TRAIT -> b.alloca(IrType.Array(IrType.I8, 4))
+                     TypeKind.ARRAY -> b.alloca(arraySlotType(local.type))
+                     else -> b.alloca(TypeMapper.ir(local.type))
                  }
              }
 
@@ -254,10 +255,25 @@ class StmtEmitter(
                     expr.emitStoreFixed(loc.address, v, TypeMapper.ir(d.type))
                 }
                 vars.declare(d.name, VarStorage.Fixed(loc.address))
+                if (d.type.kind == TypeKind.STRUCT) {
+                    val decl = structOf(d.type)
+                    if (expr.structNeedsInitialisation(decl)) {
+                        val base = b.instr(IrType.Ptr, "inttoptr i64 ${loc.address} to i8*")
+                        expr.emitStructDefaults(base, decl, volatile = true)
+                    }
+                }
             }
             is FixedArray -> {
                 d.init?.let { init -> emitArrayInit(init, loc.address, d.type) }
                 vars.declare(d.name, VarStorage.Fixed(loc.address))
+                val element = d.type.elementType
+                if (element?.kind == TypeKind.STRUCT) {
+                    val decl = structOf(element)
+                    if (expr.structNeedsInitialisation(decl)) {
+                        val base = b.instr(IrType.Ptr, "inttoptr i64 ${loc.address} to i8*")
+                        expr.emitArrayStructDefaults(base, d.type, volatile = true)
+                    }
+                }
             }
             is CpuRegister -> {
                 d.init?.let { init ->
@@ -267,8 +283,15 @@ class StmtEmitter(
             }
             else -> {
                 val ptr = localSlots[d] ?: throw error("Local ${d.name} has no slot")
+                if (d.type.kind == TypeKind.ARRAY) {
+                    vars.declare(d.name, VarStorage.Local(ptr))
+                    d.init?.let { init -> emitLocalArrayInit(init, ptr, d.type) }
+                    expr.emitArrayStructDefaults(ptr, d.type, volatile = false)
+                    return
+                }
                 if (d.type.kind == TypeKind.STRUCT) {
                     vars.declare(d.name, VarStorage.Local(ptr))
+                    expr.emitStructDefaults(ptr, structOf(d.type), volatile = false)
                     return
                 }
                 if (d.type.kind == TypeKind.TRAIT) {
@@ -295,6 +318,36 @@ class StmtEmitter(
     private fun structOf(type: WolinType): StructDecl {
         val name = type.structName ?: throw error("Struct type $type has no name")
         return structs.firstOrNull { it.name == name } ?: throw error("Unknown struct $name")
+    }
+
+    /** The stack slot type of a local array: one element type repeated by count. */
+    private fun arraySlotType(type: WolinType): IrType {
+        val element = type.elementType ?: throw error("Array $type has no element type")
+        val elementType = when (element.kind) {
+            TypeKind.STRUCT -> IrType.Array(IrType.I8, structOf(element).size)
+            TypeKind.TRAIT -> IrType.Array(IrType.I8, 4)
+            else -> TypeMapper.ir(element)
+        }
+        return IrType.Array(elementType, arrayLength(type))
+    }
+
+    /** Stores a local stack array's list or string initialiser at [base]. */
+    private fun emitLocalArrayInit(init: Expr, base: IrValue, type: WolinType) {
+        val element = type.elementType ?: throw error("Array $type has no element type")
+        val ty = TypeMapper.ir(element)
+        val elements: List<Expr> = when (init) {
+            is ArrayLiteral -> init.elements
+            is StringLit -> init.bytes.map { IntLit(it.toLong(), element) } + IntLit(0, element)
+            else -> throw error("local array initialiser must be a list or a string")
+        }
+        elements.forEachIndexed { index, expression ->
+            val p = b.instr(
+                IrType.Ptr,
+                "getelementptr ${ty.llvmName()}, ptr ${base.name}, i16 $index",
+            )
+            val value = expr.emit(expression)
+            b.instr(IrType.Void, "store ${ty.llvmName()} ${value.name}, ptr ${p.name}")
+        }
     }
 
     private fun emitArrayInit(init: Expr, address: Int, type: WolinType) {

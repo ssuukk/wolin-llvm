@@ -307,7 +307,7 @@ class TraitTest {
         assertRejected(
             "trait Shape { fun area(): uword }\n" +
                 "struct Holder { var s: Shape }",
-            "not a scalar type",
+            "not a scalar, struct or array type",
         )
     }
 }
