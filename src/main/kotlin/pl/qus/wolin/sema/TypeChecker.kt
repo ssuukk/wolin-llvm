@@ -548,6 +548,7 @@ class TypeChecker {
                         Symbol.DataSymbol(
                             global.type, global.location, global.init, global.isVal,
                             other.mangledPrefix, global.enumValue,
+                            global.constValue.takeIf { global.isConst },
                         ),
                     )
                 }
@@ -558,6 +559,7 @@ class TypeChecker {
                 Symbol.DataSymbol(
                     global.type, global.location, global.init, global.isVal,
                     fileScope.mangledPrefix, global.enumValue,
+                    global.constValue.takeIf { global.isConst },
                 ),
             )
         }
@@ -595,6 +597,25 @@ class TypeChecker {
             .forEach { global ->
                 global.constValue?.let { constSoFar[global.name] = it }
             }
+        // An imported constant of another package: its value is known at
+        // build time, so a global initialised from it folds to a literal.
+        fileScope.imports.forEach { import ->
+            val packageName = import.path.removeSuffix(".*").substringBeforeLast('.', "")
+            if (packageName.isEmpty()) return@forEach
+            if (import.path.endsWith(".*")) {
+                program.files.filter { it.packageName == packageName }
+                    .flatMap { it.globals }
+                    .filter { it.isConst }
+                    .forEach { global ->
+                        global.constValue?.let { constSoFar[global.name] = it }
+                    }
+                return@forEach
+            }
+            val imported = import.path.substringAfterLast('.')
+            val symbol = importResolver.resolveGlobal(imported, listOf(import), program)
+            val value = (symbol as? Symbol.DataSymbol)?.constValue
+            if (value != null) constSoFar[imported] = value
+        }
         // The functions this file can name, with the prefix of the file that
         // declares each: a function of another file is emitted under that
         // file's prefix.
@@ -674,6 +695,7 @@ class TypeChecker {
             Symbol.DataSymbol(
                 type, global.location, global.init, global.isVal,
                 enumValue = global.enumValue,
+                constValue = global.constValue.takeIf { global.isConst },
             ),
         )
         val constValue = global.constValue
@@ -777,7 +799,11 @@ class TypeChecker {
         try {
             currentLabels = collectLabels(fn.body)
             fn.params.forEach { param ->
-                functionScope.declare(param.name, Symbol.DataSymbol(param.type, param.location, null))
+                // A parameter is a `val`: reassigning it is not allowed.
+                functionScope.declare(
+                    param.name,
+                    Symbol.DataSymbol(param.type, param.location, null, isVal = true),
+                )
             }
             fn.body.forEach { checkStmt(it) }
         } finally {
@@ -824,7 +850,11 @@ class TypeChecker {
         try {
             currentLabels = collectLabels(fn.body)
             fn.params.forEach { param ->
-                methodScope.declare(param.name, Symbol.DataSymbol(param.type, param.location, null))
+                // A parameter is a `val`: reassigning it is not allowed.
+                methodScope.declare(
+                    param.name,
+                    Symbol.DataSymbol(param.type, param.location, null, isVal = true),
+                )
             }
             fn.body.forEach { checkStmt(it) }
         } finally {
@@ -969,7 +999,13 @@ class TypeChecker {
                 }
                 validateArrayType(type, stmt.location, stmt.name, stmt.line)
                 rejectCpuRegisterVariable(stmt.name, stmt.location, type, stmt.line)
-                scope.declare(stmt.name, Symbol.DataSymbol(type, stmt.location, stmt.init, stmt.isVal))
+                scope.declare(
+                    stmt.name,
+                    Symbol.DataSymbol(
+                        type, stmt.location, stmt.init, stmt.isVal,
+                        constValue = stmt.constValue.takeIf { stmt.isConst },
+                    ),
+                )
             }
 
             is ExprStmt -> checkExpr(stmt.expr, null)
@@ -1393,6 +1429,7 @@ class TypeChecker {
                 if (!type.isInteger) {
                     throw SemaException("Operator ${expr.op} is not defined for $type")
                 }
+                rejectUpdate(expr.operand, if (expr.op == "++") "increment" else "decrement")
                 expr.type = type
             }
 
@@ -1532,6 +1569,10 @@ class TypeChecker {
                             "Cannot assign to enum entry ${symbol.decl.name}.${target.name}"
                         )
                     }
+                    // A `val` struct is immutable; its fields are its storage.
+                    if (symbol is Symbol.DataSymbol && symbol.isVal) {
+                        throw SemaException("Cannot assign to val ${receiver.name}")
+                    }
                 }
                 val receiverType = checkExpr(target.receiver, null, allowStruct = true)
                 val owner = structDeclOf(receiverType)
@@ -1547,6 +1588,27 @@ class TypeChecker {
             else -> throw SemaException("Invalid assignment target")
         }
         return expr.type
+    }
+
+    /**
+     * Rejects `++`/`--` on storage that cannot be updated.
+     *
+     * A `const` has no storage at all, and a `val` — a parameter included,
+     * since a parameter is a `val` — cannot be reassigned. An array element
+     * stays writable when the array is a `val`: the `val` is the reference,
+     * not the elements.
+     */
+    private fun rejectUpdate(target: Expr, what: String) {
+        val name = when (target) {
+            is VarRef -> target.name
+            is MemberAccess -> (target.receiver as? VarRef)?.name ?: return
+            else -> return
+        }
+        val symbol = lookup(name) as? Symbol.DataSymbol ?: return
+        when {
+            symbol.constValue != null -> throw SemaException("Cannot $what a constant $name")
+            symbol.isVal -> throw SemaException("Cannot $what a val $name")
+        }
     }
 
     /**
@@ -1751,7 +1813,11 @@ class TypeChecker {
         val outerReturnType = currentReturnType
         try {
             expr.params.forEachIndexed { index, name ->
-                literalScope.declare(name, Symbol.DataSymbol(paramTypes[index], null, null))
+                // A parameter is a `val`: reassigning it is not allowed.
+                literalScope.declare(
+                    name,
+                    Symbol.DataSymbol(paramTypes[index], null, null, isVal = true),
+                )
             }
             currentReturnType = retType
             expr.body.forEach { checkStmt(it) }
@@ -1913,24 +1979,6 @@ class TypeChecker {
         expected: WolinType,
         allowWidth: Boolean,
     ): WolinType = literalType(expr.value, expected, allowWidth).also { expr.type = it }
-
-    /** The smallest type that holds `value`. */
-    private fun smallestType(value: Long): WolinType = when {
-        value in 0..255 -> Types.ubyte
-        value in 256..65535 -> Types.uword
-        value in -128..-1 -> Types.byte
-        value in -32768..-129 -> Types.word
-        else -> throw SemaException("Value out of range")
-    }
-
-    /** Whether `value` fits into `type`. */
-    private fun fits(value: Long, type: WolinType): Boolean = when (type.kind) {
-        TypeKind.UBYTE -> value in 0..255
-        TypeKind.BYTE -> value in -128..127
-        TypeKind.UWORD -> value in 0..65535
-        TypeKind.WORD -> value in -32768..32767
-        else -> false
-    }
 
     /**
      * Whether [value] fits into the *width* of [type]. A bit mask is a bit

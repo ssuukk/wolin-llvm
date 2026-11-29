@@ -205,6 +205,8 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
         }
         for (g in program.globals) {
             if (g.enumValue != null) continue
+            // A `const` is inlined at every use: it has no storage.
+            if (g.isConst) continue
             val location = g.location
             if (location is FixedAddress || location is FixedArray) {
                 constants += fixedGlobalLine(prefix, g, location)
@@ -274,6 +276,8 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
     private fun emitForeignGlobals(program: Program, prefix: String, constants: MutableList<String>) {
         for (foreign in program.visibleGlobals) {
             if (foreign.decl.enumValue != null) continue
+            // A `const` is inlined at every use: it has no storage.
+            if (foreign.decl.isConst) continue
             if (foreign.decl.location is FixedAddress || foreign.decl.location is FixedArray) continue
             // A CPU flag variable has no storage: it is the register itself.
             if (foreign.decl.location is CpuRegister) continue

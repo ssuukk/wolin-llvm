@@ -105,7 +105,7 @@ class ImportResolver {
                     val global = scope.globals.first { it.name == name }
                     return Symbol.DataSymbol(
                         global.type, global.location, global.init, global.isVal,
-                        scope.mangledPrefix, global.enumValue,
+                        scope.mangledPrefix, global.enumValue, global.constValue.takeIf { global.isConst },
                     )
                 }
                 continue
@@ -122,7 +122,7 @@ class ImportResolver {
                 val global = scope.globals.first { it.name == name }
                 return Symbol.DataSymbol(
                     global.type, global.location, global.init, global.isVal,
-                    scope.mangledPrefix, global.enumValue,
+                    scope.mangledPrefix, global.enumValue, global.constValue.takeIf { global.isConst },
                 )
             }
         }

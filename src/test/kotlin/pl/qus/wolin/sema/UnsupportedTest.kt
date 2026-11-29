@@ -149,4 +149,50 @@ class UnsupportedTest {
     @Test fun `a conversion with a trailing lambda stays rejected`() {
         assertRejected("fun f(b: byte): word { return b.toWord { var q = 7 } }")
     }
+
+    @Test fun `the lateinit property modifier is rejected`() {
+        assertRejected("fun f() { lateinit var x: ubyte }")
+    }
+
+    @Test fun `the visibility property modifiers are rejected`() {
+        assertRejected("fun f() { public val x: ubyte = 1 }")
+        assertRejected("fun f() { private val x: ubyte = 1 }")
+        assertRejected("fun f() { internal val x: ubyte = 1 }")
+        assertRejected("fun f() { protected val x: ubyte = 1 }")
+    }
+
+    @Test fun `the inheritance property modifiers are rejected`() {
+        assertRejected("fun f() { open val x: ubyte = 1 }")
+        assertRejected("fun f() { final val x: ubyte = 1 }")
+        assertRejected("fun f() { abstract val x: ubyte = 1 }")
+    }
+
+    @Test fun `the override property modifier is rejected`() {
+        assertRejected("fun f() { override val x: ubyte = 1 }")
+    }
+
+    @Test fun `the class property modifiers are rejected`() {
+        assertRejected("fun f() { sealed val x: ubyte = 1 }")
+        assertRejected("fun f() { data val x: ubyte = 1 }")
+        assertRejected("fun f() { inner val x: ubyte = 1 }")
+    }
+
+    @Test fun `the variance property modifiers are rejected`() {
+        assertRejected("fun f() { in val x: ubyte = 1 }")
+        assertRejected("fun f() { out val x: ubyte = 1 }")
+    }
+
+    @Test fun `the parameter property modifiers are rejected`() {
+        assertRejected("fun f() { vararg val x: ubyte = 1 }")
+        assertRejected("fun f() { noinline val x: ubyte = 1 }")
+        assertRejected("fun f() { crossinline val x: ubyte = 1 }")
+    }
+
+    @Test fun `the type parameter modifier is rejected`() {
+        assertRejected("fun f() { reified val x: ubyte = 1 }")
+    }
+
+    @Test fun `an annotation on a property is rejected`() {
+        assertRejected("fun f() { @Deprecated val x: ubyte = 1 }")
+    }
 }

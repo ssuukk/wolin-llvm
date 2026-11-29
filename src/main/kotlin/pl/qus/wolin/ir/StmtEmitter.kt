@@ -105,6 +105,8 @@ class StmtEmitter(
         // reference names the file that declares it. These are declared
         // first: the file's own globals shadow them.
         for (foreign in foreignGlobals) {
+            // A `const` has no storage to name: every use is inlined.
+            if (foreign.decl.isConst) continue
             val storage = when (val loc = foreign.decl.location) {
                 is FixedAddress -> VarStorage.Fixed(loc.address)
                 is FixedArray -> VarStorage.Fixed(loc.address)
@@ -114,6 +116,8 @@ class StmtEmitter(
             vars.declare(foreign.decl.name, storage)
         }
         for (g in globals) {
+            // A `const` has no storage to name: every use is inlined.
+            if (g.isConst) continue
             val storage = when (val loc = g.location) {
                 is FixedAddress -> VarStorage.Fixed(loc.address)
                 is FixedArray -> VarStorage.Fixed(loc.address)
@@ -127,6 +131,7 @@ class StmtEmitter(
         val decls = mutableListOf<LocalDecl>()
         collectLocalDecls(fn.body, decls)
         decls.filter { it.location !is FixedAddress && it.location !is FixedArray && it.location !is CpuRegister }
+             .filter { !it.isConst }
              .forEach { local ->
                  localSlots[local] = if (local.type.kind == TypeKind.STRUCT) {
                      b.alloca(IrType.Array(IrType.I8, structOf(local.type).size))
@@ -240,6 +245,8 @@ class StmtEmitter(
     }
 
     private fun emitLocalDecl(d: LocalDecl) {
+        // A `const` is inlined at every use: it has no slot and no store.
+        if (d.isConst) return
         when (val loc = d.location) {
             is FixedAddress -> {
                 d.init?.let { init ->

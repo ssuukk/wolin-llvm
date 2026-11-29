@@ -229,6 +229,8 @@ values), `c64/sid.wtk` (the SID registers and their enums),
   colour, `continue@` retries the loop, `break@` leaves it.
 - `enums.wtk` — simple enums: anonymous `ubyte` constants and a named enum
   whose entries are `Status.ENTRY`, with `Status` as a `ubyte` alias.
+- `constants.wtk` — `const val` constants: the value lives in no memory and
+  is inlined at every use.
 
 ## Tests
 

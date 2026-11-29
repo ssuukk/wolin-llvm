@@ -173,6 +173,11 @@ sealed interface Ast {
          * constant and never stored. Null for ordinary globals.
          */
         val enumValue: Int? = null,
+        /**
+         * A `const` declaration: a compile-time constant. Its value is
+         * inlined at every use and the declaration has no storage.
+         */
+        val isConst: Boolean = false,
     ) : Ast
 
     data class FunDecl(
@@ -274,6 +279,13 @@ sealed interface Ast {
         val declaredType: WolinType? = null,
         /** The source line of the declaration, for error messages. */
         val line: Int? = null,
+        /**
+         * A `const` declaration: a compile-time constant. Its value is
+         * inlined at every use and the declaration has no storage.
+         */
+        val isConst: Boolean = false,
+        /** The folded value of a `const` declaration. */
+        var constValue: ConstValue? = null,
     ) : Stmt
     data class ExprStmt(val expr: Expr) : Stmt
     data class IfStmt(val cond: Expr, val then: List<Stmt>, val otherwise: List<Stmt>) : Stmt

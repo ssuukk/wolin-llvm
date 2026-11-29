@@ -28,6 +28,7 @@ import pl.qus.wolin.ast.UnaryOp
 import pl.qus.wolin.ast.VarRef
 import pl.qus.wolin.ast.WhenEntry
 import pl.qus.wolin.ast.WhenExpr
+import pl.qus.wolin.sema.ConstValue
 import pl.qus.wolin.sema.Symbol
 import pl.qus.wolin.sema.TypeKind
 import pl.qus.wolin.sema.WolinType
@@ -177,8 +178,16 @@ class ExprEmitter(
 
     // ---- literals ---------------------------------------------------------
 
-    private fun emitRealLit(e: RealLit): IrValue {
-        val spelling = e.value.toString()
+    private fun emitRealLit(e: RealLit): IrValue = floatValue(e.value.toString())
+
+    /**
+     * The value of a float constant.
+     *
+     * The LLVM IR has no float literal in an instruction, so the value
+     * lives in a private global that the use site loads. One global per
+     * distinct spelling.
+     */
+    private fun floatValue(spelling: String): IrValue {
         val name = floatConsts[spelling] ?: run {
             val global = "@floatConst_${floatConsts.size}"
             floatConsts[spelling] = global
@@ -186,6 +195,20 @@ class ExprEmitter(
             global
         }
         return b.instr(IrType.Float, "load float, ptr $name")
+    }
+
+    /**
+     * The IR value of a compile-time constant, inlined at the use site.
+     *
+     * An integer or a boolean is spelled inline in the instruction that
+     * uses it; a float needs a private global, because the IR has no
+     * float literal.
+     */
+    private fun constValue(value: ConstValue, type: WolinType): IrValue = when (value) {
+        is ConstValue.IntValue -> IrValue(value.spelling, TypeMapper.ir(value.type))
+        is ConstValue.BoolValue -> IrValue(value.spelling, IrType.I1)
+        is ConstValue.FloatValue -> floatValue(value.spelling)
+        else -> throw error("A constant of type $type has no value")
     }
 
     private fun emitStringLit(e: StringLit): IrValue = stringPtr(e.bytes)
@@ -315,6 +338,11 @@ class ExprEmitter(
         }
         (resolved[e] as? Symbol.DataSymbol)?.enumValue?.let { value ->
             return IrValue(value.toString(), IrType.I8)
+        }
+        // A `const` is a compile-time alias for a literal: the value is
+        // inlined here, and the declaration has no storage to load from.
+        (resolved[e] as? Symbol.DataSymbol)?.constValue?.let { value ->
+            return constValue(value, e.type)
         }
         val ty = TypeMapper.ir(e.type)
         val addressed = e.type.kind == TypeKind.ARRAY || e.type.kind == TypeKind.STRING ||

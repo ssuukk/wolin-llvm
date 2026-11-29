@@ -7,6 +7,106 @@ import pl.qus.wolin.parser.KotlinParser
 /** A declaration's type together with the location it is pinned to, if any. */
 private data class TypeInfo(val type: WolinType, val location: Location?)
 
+/** The type and the folded value of a `const` declaration. */
+private data class ConstInit(val type: WolinType, val value: ConstValue)
+
+/** Whether [type] can hold a compile-time constant. */
+private fun isConstType(type: WolinType): Boolean = when (type.kind) {
+    TypeKind.UBYTE, TypeKind.BYTE, TypeKind.UWORD, TypeKind.WORD,
+    TypeKind.BOOL, TypeKind.FLOAT -> true
+    else -> false
+}
+
+/** The declaration's type does not match the value's kind. */
+private fun constTypeMismatch(line: Int?): Nothing =
+    throw SemaException("A const declaration's type must match its value", line)
+
+/**
+ * The type and the value of a literal, checked against the declared type.
+ *
+ * Null when the expression is not a literal at all. The literal's kind
+ * must match the declared type: an integer literal needs an integer type,
+ * a real literal needs `float`, a boolean literal needs `bool` and a
+ * character literal is always a `ubyte`.
+ */
+private fun literalConst(
+    expr: Expr,
+    declared: WolinType?,
+    line: Int?,
+): Pair<WolinType, ConstValue>? {
+    val signed = expr as? UnaryOp
+    if (signed != null && (signed.op == "-" || signed.op == "+")) {
+        val operand = signed.operand
+        val negative = signed.op == "-"
+        return when (operand) {
+            is IntLit -> {
+                val value = if (negative) -operand.value else operand.value
+                val type = declared ?: smallestType(value)
+                if (!type.isInteger) constTypeMismatch(line)
+                if (!fits(value, type)) throw SemaException("Value out of range", line)
+                type to ConstValue.IntValue(value, type)
+            }
+            is RealLit -> {
+                if (declared != null && declared.kind != TypeKind.FLOAT) constTypeMismatch(line)
+                Types.float to ConstValue.FloatValue(if (negative) -operand.value else operand.value)
+            }
+            else -> null
+        }
+    }
+    return when (expr) {
+        is IntLit -> {
+            val type = declared ?: smallestType(expr.value)
+            if (!type.isInteger) constTypeMismatch(line)
+            if (!fits(expr.value, type)) throw SemaException("Value out of range", line)
+            type to ConstValue.IntValue(expr.value, type)
+        }
+        is CharLit -> {
+            if (declared != null && declared.kind != TypeKind.UBYTE) constTypeMismatch(line)
+            if (!fits(expr.value.toLong(), Types.ubyte)) {
+                throw SemaException("Value out of range", line)
+            }
+            Types.ubyte to ConstValue.IntValue(expr.value.toLong(), Types.ubyte)
+        }
+        is RealLit -> {
+            if (declared != null && declared.kind != TypeKind.FLOAT) constTypeMismatch(line)
+            Types.float to ConstValue.FloatValue(expr.value)
+        }
+        is BoolLit -> {
+            if (declared != null && declared.kind != TypeKind.BOOL) constTypeMismatch(line)
+            Types.bool to ConstValue.BoolValue(expr.value)
+        }
+        else -> null
+    }
+}
+
+/**
+ * The type and the value of a `const` declaration.
+ *
+ * A constant is a compile-time alias for a literal: the value is folded
+ * from the literal, and every use inlines it. The declaration itself has
+ * no storage.
+ */
+private fun constInit(
+    isVal: Boolean,
+    location: Location?,
+    declaredType: WolinType?,
+    init: Expr?,
+    line: Int?,
+): ConstInit {
+    if (!isVal) throw SemaException("A const declaration must be a val", line)
+    if (location != null) {
+        throw SemaException("A const declaration cannot have a fixed address", line)
+    }
+    if (declaredType != null && !isConstType(declaredType)) {
+        throw SemaException("A const declaration must have a scalar type", line)
+    }
+    val expr = init
+        ?: throw SemaException("A const declaration must be initialised with a literal", line)
+    val (type, value) = literalConst(expr, declaredType, line)
+        ?: throw SemaException("A const declaration must be initialised with a literal", line)
+    return ConstInit(type, value)
+}
+
 /**
  * The Kotlin grammar puts jumps and loops in expression position. The builder
  * converts them back into statements and hands them to the caller through this
@@ -88,7 +188,8 @@ class AstBuilder {
         val info = decl.type()?.let { buildType(it) }
         val init = ctx.expression()?.let { buildExpression(it) }
         checkAccessors(ctx)
-        return GlobalDecl(
+        val isConst = checkPropertyModifiers(ctx)
+        val global = GlobalDecl(
             name = decl.simpleIdentifier().text,
             type = info?.type ?: Types.unit,
             init = init,
@@ -96,7 +197,10 @@ class AstBuilder {
             isVal = ctx.VAL() != null,
             declaredType = info?.type,
             line = ctx.start.line,
+            isConst = isConst,
         )
+        if (isConst) checkConstDeclaration(global, ctx.start.line)
+        return global
     }
 
     private fun buildStruct(ctx: KotlinParser.StructDeclarationContext): StructDecl =
@@ -163,7 +267,8 @@ class AstBuilder {
         val info = decl.type()?.let { buildType(it) }
         val init = ctx.expression()?.let { buildExpression(it) }
         checkAccessors(ctx)
-        return LocalDecl(
+        val isConst = checkPropertyModifiers(ctx)
+        val local = LocalDecl(
             name = decl.simpleIdentifier().text,
             type = info?.type ?: Types.unit,
             init = init,
@@ -171,7 +276,10 @@ class AstBuilder {
             location = info?.location,
             declaredType = info?.type,
             line = ctx.start.line,
+            isConst = isConst,
         )
+        if (isConst) checkConstDeclaration(local, ctx.start.line)
+        return local
     }
 
     private fun buildFunction(ctx: KotlinParser.FunctionDeclarationContext): FunDecl {
@@ -237,6 +345,61 @@ class AstBuilder {
     private fun checkAccessors(ctx: KotlinParser.PropertyDeclarationContext) {
         if (ctx.getter() != null || ctx.setter() != null) unsupported("property accessor")
         if (ctx.BY() != null) unsupported("delegated property")
+    }
+
+    /**
+     * The property's modifier list: `const` is supported, everything else
+     * is rejected by name.
+     *
+     * A modifier that is parsed and ignored is a silent acceptance, so the
+     * list is closed: only `const` has a meaning in this language.
+     */
+    private fun checkPropertyModifiers(ctx: KotlinParser.PropertyDeclarationContext): Boolean {
+        val modifiers = ctx.modifierList() ?: return false
+        modifiers.annotations().forEach { unsupported("annotation") }
+        var isConst = false
+        for (modifier in modifiers.modifier()) {
+            val property = modifier.propertyModifier()
+            if (property != null && property.CONST() != null) {
+                isConst = true
+                continue
+            }
+            val kw = modifier.children?.firstOrNull()?.text ?: "property modifier"
+            unsupported("property modifier '$kw'")
+        }
+        return isConst
+    }
+
+    /**
+     * Checks a `const` declaration and fills in its type and value.
+     *
+     * The value is folded from the literal here, in the builder: a constant's
+     * value is fixed by the source text alone, so it is available to every
+     * file whatever the order the files are compiled in.
+     */
+    private fun checkConstDeclaration(global: GlobalDecl, line: Int?) {
+        val init = constInit(
+            isVal = global.isVal,
+            location = global.location,
+            declaredType = global.declaredType,
+            init = global.init,
+            line = line,
+        )
+        global.type = init.type
+        global.constValue = init.value
+    }
+
+    /** Checks a `const` local and fills in its type and value. */
+    private fun checkConstDeclaration(local: LocalDecl, line: Int?) {
+        val init = constInit(
+            isVal = local.isVal,
+            location = local.location,
+            declaredType = local.declaredType,
+            init = local.init,
+            line = line,
+        )
+        local.type = init.type
+        local.constValue = init.value
     }
 
     // ---- statements -------------------------------------------------------

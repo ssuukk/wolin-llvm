@@ -36,6 +36,8 @@ class GlobalInitEmitter(private val b: IrBuilder) {
         b.startFunction(fnName, IrType.Void, emptyList())
         for (g in program.globals) {
             if (g.enumValue != null) continue
+            // A `const` is inlined at every use: it has no storage to fill.
+            if (g.isConst) continue
             if (g.type.kind == TypeKind.TRAIT) {
                 if (g.init != null) storeTrait(g, program, mangledName)
                 continue
@@ -176,7 +178,11 @@ internal fun referencesAnotherEntity(
     e: Expr,
     resolved: Map<VarRef, Symbol>,
 ): Boolean = when (e) {
-    is VarRef -> (resolved[e] as? Symbol.DataSymbol)?.enumValue == null
+    is VarRef -> {
+        val symbol = resolved[e] as? Symbol.DataSymbol
+        // An enum entry and a `const` are both literals, not entities.
+        symbol?.enumValue == null && symbol?.constValue == null
+    }
     is UnaryOp -> referencesAnotherEntity(e.operand, resolved)
     is BinaryOp -> referencesAnotherEntity(e.left, resolved) || referencesAnotherEntity(e.right, resolved)
     is Convert -> referencesAnotherEntity(e.value, resolved)

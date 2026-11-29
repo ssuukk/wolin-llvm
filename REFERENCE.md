@@ -65,6 +65,7 @@ var arr: ubyte[16]            // 16 elements, ubyte index
 var arr: uword[uword, 16]     // 16 elements, uword index
 var arr: ubyte[ubyte]^0x3000  // array at a fixed address
 val x: ubyte = 5              // cannot be assigned to
+const val MAX: ubyte = 5      // compile-time constant: no storage, inlined at every use
 enum { PENDING = 0, RUNNING = 5 }    // anonymous ubyte constants
 enum Status { PENDING, RUNNING = 5 } // named; Status.PENDING, Status is a ubyte alias
 fun f(a: ubyte, b: ubyte): ubyte { return a + b }
@@ -73,7 +74,11 @@ interrupt fun handler() { }   // 6502 interrupt handler: exits with rti, not rts
 fun chrout^0xffd2(c: ubyte^CPU.A)   // fixed-address function: a ROM call (no body)
 ```
 
-- **`val`** cannot be assigned to; "Cannot assign to val x".
+- **`val`** is immutable: it cannot be assigned to, incremented or
+  decremented ("Cannot assign to val x"). A `val` struct's fields are its
+  storage, so they cannot be assigned either; a `val` array's *elements*
+  stay writable, because the `val` is the reference. A parameter is a
+  `val`.
 - **`CPU`** is a reserved namespace: the only valid `CPU.*` names are the
   register locations. `CPU` as a type is an error.
 - A global's initialiser may reference **earlier globals** (their constant
@@ -86,6 +91,44 @@ var a: ubyte = 7
 var b: ubyte = a + 1          // folded to 8 at compile time
 var addr: uword = f           // f's address; computed in the init function
 ```
+
+### Constants
+
+`const val` declares a **compile-time constant**: the value lives in no
+memory and on no stack, and every use of the name is the literal itself.
+
+```kotlin
+const val MAX: ubyte = 5        // file scope
+const val LIMIT = 10            // the type is inferred: ubyte
+const val MASK: uword = 0xFF00  // any integer type
+const val PI: float = 3.14
+const val ON: bool = true
+
+fun f() {
+    const val LOCAL: ubyte = 7  // a local constant: no stack slot
+    var x: ubyte = LOCAL        // inlined: 7
+}
+```
+
+- The initialiser must be a **literal**: an integer, a character, a boolean,
+  a real, or a negated integer or real. A constant expression such as
+  `1 + 1` is not a literal and is rejected.
+- The declared type must be a scalar: `ubyte`, `byte`, `uword`, `word`,
+  `bool` or `float`. A `string`, an array, a struct or a trait has no
+  literal value.
+- The literal's kind must match the type: an integer literal needs an
+  integer type, a character literal is always a `ubyte`, a real literal
+  needs `float`, a boolean literal needs `bool`. The value must fit the
+  type.
+- A constant cannot be assigned to, incremented or decremented.
+- A constant cannot have a fixed address: a fixed address is storage.
+- Visibility follows the global rules: the declaring file, the same-package
+  files, and the imported ones.
+
+Every other property modifier — `lateinit`, `open`, `final`, `override`,
+`abstract`, `private`, `public`, `internal`, `protected`, `sealed`, `data`,
+`inner`, `in`, `out`, `vararg`, `reified` — is rejected by name, as is an
+annotation on a property.
 
 ### Enums
 
@@ -917,7 +960,8 @@ Errors are `SemaException`s with a message that names the problem:
 | `Value out of range` | a literal that does not fit its declared type |
 | `Unknown struct X` / `Unknown variable X` / `Unknown function X` | resolution failure |
 | `X conversion requires an integer, not Y` | a conversion on a non-integer |
-| `Cannot assign to val X` | assignment to a `val` |
+| `Cannot assign to val X` | assignment to a `val`, including a parameter, or to a field of a `val` struct |
+| `Cannot increment a val X` / `Cannot decrement a val X` | `X++` or `X--` on a `val`, a parameter, or a field of a `val` struct |
 | `The else branch of a when must be last` | `else` not in the final position |
 | `when condition type X does not match subject type Y` | subject-form `when` with a mismatched condition |
 | `this when expression may not match any branch` | a `when` expression with no `else` |
@@ -956,6 +1000,14 @@ Errors are `SemaException`s with a message that names the problem:
 | `Unknown enum entry X in Y` | `Y.X` names no entry of enum `Y` |
 | `Enum Y is a type, not a value` | an enum name used where a value is expected |
 | `Cannot assign to enum entry Y.X` | assignment to an enum entry |
+| `A const declaration must be a val` | `const var x = 1` |
+| `A const declaration cannot have a fixed address` | `const val x: ubyte^0xd020 = 5` |
+| `A const declaration must have a scalar type` | a `const` of a `string`, an array, a struct or a trait |
+| `A const declaration must be initialised with a literal` | a `const` with no initialiser, or one that is not a literal |
+| `A const declaration's type must match its value` | an integer literal on a `float`, a boolean literal on an integer type |
+| `Cannot increment a constant X` / `Cannot decrement a constant X` | `X++` or `X--` on a constant |
+| `Unsupported construct: property modifier '<kw>'` | a property modifier other than `const` |
+| `Unsupported construct: annotation` | an annotation on a property |
 
 ## Semantics notes — where v1 differs from the old Wolin
 

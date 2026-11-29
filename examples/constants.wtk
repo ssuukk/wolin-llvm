@@ -1,0 +1,60 @@
+// constants.wtk — `const val`: compile-time constants.
+//
+// A constant's value lives in no memory and on no stack: every use of the
+// name is the literal itself, so a constant costs nothing at runtime.
+//
+// Build:
+//   make examples/constants.prg
+
+package demo.constants
+
+import wolin.println
+import wolin.clearScreen
+import c64.kernal.chrout
+
+// A constant with a declared type.
+const val MAX_COLUMNS: ubyte = 40
+
+// A constant whose type is inferred from the literal: ubyte.
+const val MAX_ROWS = 25
+
+// A constant of any scalar type.
+const val ATTRIBUTE_MASK: uword = 0xFF00
+const val TITLE: bool = true
+
+// A local constant: no stack slot either.
+fun showLimit(limit: ubyte) {
+    const val STEP: ubyte = 10
+    println("  LIMIT=${limit} STEP=${STEP}")
+}
+
+fun main() {
+    clearScreen()
+    chrout(19) // reverse cursor: home the text cursor to row 0, col 0
+
+    println("COMPILE-TIME CONSTANTS ON THE C64")
+    println("")
+    println("A CONSTANT IS INLINED AT EVERY USE:")
+    println("  MAX_COLUMNS=${MAX_COLUMNS} MAX_ROWS=${MAX_ROWS}")
+    println("  ATTRIBUTE_MASK=${ATTRIBUTE_MASK}")
+    if (TITLE) {
+        println("  TITLE IS ON")
+    } else {
+        println("  TITLE IS OFF")
+    }
+    println("")
+
+    showLimit(MAX_COLUMNS)
+
+    // A constant works as a loop limit and in arithmetic.
+    var total: ubyte = 0
+    var row: ubyte = 0
+    while (row < MAX_ROWS) {
+        total += row
+        row++
+    }
+    println("")
+    println("THE SUM OF THE ROWS 0..${MAX_ROWS - 1} IS ${total}")
+
+    while (true) {}
+}

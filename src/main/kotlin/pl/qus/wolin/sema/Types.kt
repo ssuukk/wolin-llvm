@@ -72,6 +72,29 @@ fun sameType(a: WolinType, b: WolinType): Boolean =
         else -> true
     }
 
+/**
+ * The smallest type that holds [value].
+ *
+ * Shared by the checker (which types a literal) and the builder (which
+ * types a `const` initialiser), so both agree on the inferred type.
+ */
+internal fun smallestType(value: Long): WolinType = when {
+    value in 0..255 -> Types.ubyte
+    value in 256..65535 -> Types.uword
+    value in -128..-1 -> Types.byte
+    value in -32768..-129 -> Types.word
+    else -> throw SemaException("Value out of range")
+}
+
+/** Whether [value] fits into [type]. */
+internal fun fits(value: Long, type: WolinType): Boolean = when (type.kind) {
+    TypeKind.UBYTE -> value in 0..255
+    TypeKind.BYTE -> value in -128..127
+    TypeKind.UWORD -> value in 0..65535
+    TypeKind.WORD -> value in -32768..32767
+    else -> false
+}
+
 object Types {
     val ubyte = WolinType(TypeKind.UBYTE)
     val byte = WolinType(TypeKind.BYTE)
