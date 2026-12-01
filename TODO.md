@@ -9,9 +9,29 @@ catalogue in `UnsupportedTest`, and a code audit of 2026-11-15.
 
 ## This cycle
 
-- [ ] Trait returns, trait struct fields, downcasting, generic trait bounds
-      (`fun f<T: Shape>(x: T)`), associated types/constants, supertraits, and
-      method overloading. Deliberately out of scope for now.
+- [ ] **Trait values first-class** — trait returns (`fun f(): Shape`) and
+      trait-typed struct fields. A trait value may already be a local, a
+      global, a parameter, or an array element; it may not yet be returned or
+      stored in a struct field. Needs a decision on the value model: a trait
+      value is the *address* of a 4-byte cell, so a returned cell needs
+      storage that outlives the call.
+- [ ] **Trait hierarchy** — supertraits (`trait S : Base`) and several traits
+      per impl (`impl P : A, B`). Needs grammar work (the trait and impl
+      rules allow no supertype list and one trait only) plus a vtable slot
+      layout and the method obligations an implementor inherits.
+- [ ] **Downcasting** — `as` / `is` on trait values. The grammar already
+      parses both; the analyser rejects them. Needs a runtime type identity;
+      the vtable address is the cheapest one available. Depends on the
+      vtable shape the hierarchy item settles.
+- [ ] **Associated types and constants** — `trait S { type Item }` and
+      `trait S { const val K: ubyte }`. Independent of the items above.
+- [ ] **Method overloading** — several methods with one name on a struct.
+      Needs a mangling change: the symbol is `<file>.<struct>.<method>`, so
+      two overloads collide.
+- [ ] **Generic trait bounds** — `fun <T : Shape> f(x: T)`. The grammar
+      already accepts a bounded type parameter; the analyser has no type
+      parameters at all, so this needs type-parameter scope and
+      monomorphisation. The largest item of the six.
 
 ## Design-level v2 items (spec §3 and §12)
 
