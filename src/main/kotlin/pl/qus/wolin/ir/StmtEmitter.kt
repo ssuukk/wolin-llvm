@@ -79,6 +79,14 @@ class StmtEmitter(
     private val localSlots = IdentityHashMap<LocalDecl, IrValue>()
 
     /**
+     * The trait the function being emitted returns, when it returns one.
+     *
+     * A struct returned as a trait needs the trait's name, to find the
+     * vtable of `(struct, trait)`.
+     */
+    private var currentReturnTrait: String? = null
+
+    /**
      * Prepares the function: records file-scope variables and parameters,
      * allocates a stack slot for every local (all `alloca`s sit at the top of
      * `entry`, in source order), emits the body, and closes off the last
@@ -101,6 +109,7 @@ class StmtEmitter(
         loops.clear()
         localSlots.clear()
         labelBlocks.clear()
+        currentReturnTrait = fn.retType?.takeIf { it.kind == TypeKind.TRAIT }?.traitName
 
         // A global of another file lives under that file's prefix, so the
         // reference names the file that declares it. These are declared
@@ -206,7 +215,19 @@ class StmtEmitter(
             is WhileStmt -> emitWhile(s)
             is WhenStmt -> emitWhen(s)
             is ReturnStmt -> {
-                b.ret(s.value?.let { expr.emit(it) })
+                val value = s.value
+                val ret = when {
+                    value == null -> null
+                    // A struct returned as a trait: its address plus the
+                    // vtable of (struct, trait). A struct is not a value,
+                    // so it cannot be emitted as one.
+                    value.type.kind == TypeKind.STRUCT && currentReturnTrait != null ->
+                        expr.packStructAsTrait(value, currentReturnTrait!!)
+                    // A trait value returned: pack the cell's two pointers.
+                    value.type.kind == TypeKind.TRAIT -> expr.packTraitCell(expr.emit(value))
+                    else -> expr.emit(value)
+                }
+                b.ret(ret)
                 terminated = true
             }
             is ReturnAtStmt -> {

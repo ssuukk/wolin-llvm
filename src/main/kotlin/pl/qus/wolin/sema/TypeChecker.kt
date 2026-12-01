@@ -338,7 +338,7 @@ class TypeChecker {
 
     private fun isStructFieldType(type: WolinType): Boolean = when (type.kind) {
         TypeKind.UBYTE, TypeKind.BYTE, TypeKind.UWORD, TypeKind.WORD,
-        TypeKind.BOOL, TypeKind.FLOAT, TypeKind.STRING, TypeKind.STRUCT -> true
+        TypeKind.BOOL, TypeKind.FLOAT, TypeKind.STRING, TypeKind.STRUCT, TypeKind.TRAIT -> true
         TypeKind.ARRAY -> when (val element = type.elementType) {
             null -> false
             else -> element.kind == TypeKind.STRUCT || isScalarFieldType(element)
@@ -362,6 +362,10 @@ class TypeChecker {
         when (type.kind) {
             TypeKind.STRUCT -> throw SemaException(
                 "Struct field ${field.name} of struct type cannot have an initialiser",
+                field.line,
+            )
+            TypeKind.TRAIT -> throw SemaException(
+                "Struct field ${field.name} of trait type cannot have an initialiser",
                 field.line,
             )
             TypeKind.ARRAY -> {
@@ -563,6 +567,17 @@ class TypeChecker {
                 throw SemaException("Duplicate method ${method.name} in trait ${decl.name}", decl.line)
             }
             checkMethodSignature(method, null)
+            // The return type is resolved by now: `resolveType` inside
+            // `checkMethodSignature` gave it its trait name. A method may
+            // return a trait, but not the trait it belongs to — that would
+            // need a trait value of the trait being returned.
+            val ret = method.retType
+            if (ret?.kind == TypeKind.TRAIT && ret.traitName == decl.name) {
+                throw SemaException(
+                    "Trait ${decl.name} method ${method.name} cannot return its own trait",
+                    decl.line,
+                )
+            }
         }
     }
 
@@ -587,9 +602,6 @@ class TypeChecker {
             resolveType(ret)
             if (ret.kind == TypeKind.STRUCT) {
                 throw SemaException("A struct value is not first class: return type")
-            }
-            if (ret.kind == TypeKind.TRAIT) {
-                throw SemaException("A trait value cannot be returned")
             }
         }
         if (struct != null && method.isAbstract) {
@@ -976,9 +988,6 @@ class TypeChecker {
             if (ret.kind == TypeKind.STRUCT) {
                 throw SemaException("A struct value is not first class: return type")
             }
-            if (ret.kind == TypeKind.TRAIT) {
-                throw SemaException("A trait value cannot be returned")
-            }
         }
         if (fn.fixedAddress != null) checkFixedAddressFunction(fn)
         val outer = scope
@@ -1027,9 +1036,6 @@ class TypeChecker {
             resolveType(ret)
             if (ret.kind == TypeKind.STRUCT) {
                 throw SemaException("A struct value is not first class: return type")
-            }
-            if (ret.kind == TypeKind.TRAIT) {
-                throw SemaException("A trait value cannot be returned")
             }
         }
         val outer = scope
@@ -1232,11 +1238,16 @@ class TypeChecker {
                         throw SemaException("Function $currentFunctionName must return a value")
                     }
                 } else {
-                    val valueType = checkExpr(value, expected)
+                    // A struct that implements the trait is assignable to a
+                    // trait-typed position, so the return needs the struct
+                    // allowed through `checkExpr`.
+                    val valueType = checkExpr(value, expected, allowStruct = true)
                     if (expected == null) {
                         throw SemaException("Unit function $currentFunctionName has no return type")
                     }
-                    if (!sameType(valueType, expected)) {
+                    if (expected.kind == TypeKind.TRAIT && valueType.kind == TypeKind.STRUCT) {
+                        checkTraitAssignable(valueType, expected)
+                    } else if (!sameType(valueType, expected)) {
                         throw SemaException("Attempt reassign $expected $valueType")
                     }
                 }
@@ -1846,11 +1857,23 @@ class TypeChecker {
     /**
      * Checks a value assigned to a trait-typed storage: either another trait
      * value of the same trait, or a struct that implements the trait.
+     *
+     * The value is checked with [target] as the expected type, so a call
+     * whose result type is only known from its context sees the trait.
      */
     private fun checkTraitValue(value: Expr, target: WolinType) {
+        val valueType = checkExpr(value, target, allowStruct = true)
+        checkTraitAssignable(valueType, target)
+    }
+
+    /**
+     * Whether a value of type [valueType] may be stored in a trait-typed
+     * position of type [target]: another value of the same trait, or a
+     * struct that implements the trait.
+     */
+    private fun checkTraitAssignable(valueType: WolinType, target: WolinType) {
         val traitName = target.traitName
             ?: throw SemaException("Trait type has no name")
-        val valueType = checkExpr(value, null, allowStruct = true)
         when (valueType.kind) {
             TypeKind.TRAIT -> {
                 if (valueType.traitName != traitName) {
@@ -2005,6 +2028,15 @@ class TypeChecker {
                 }
                 if (symbol.type.kind != TypeKind.UWORD) {
                     throw SemaException("${callee.name} not function")
+                }
+                // The signature of a function called through a `uword` is
+                // unknown, so its result type is taken from the context. A
+                // trait result cannot be assumed: the callee returns
+                // whatever its real signature says.
+                if (expected?.kind == TypeKind.TRAIT) {
+                    throw SemaException(
+                        "A function called through a uword cannot return a trait value",
+                    )
                 }
                 resolved[callee] = symbol
                 callee.type = symbol.type

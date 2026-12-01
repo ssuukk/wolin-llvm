@@ -584,6 +584,15 @@ class ExprEmitter(
 
             is MemberAccess -> {
                 val field = memberField(target)
+                // A trait field is a cell: the assignment writes the data
+                // pointer and the vtable pointer into it, the same way a
+                // trait local and a trait array element are written.
+                if (a.type.kind == TypeKind.TRAIT) {
+                    check(a.op == "=") { "compound assignment is not defined for a trait value" }
+                    val cell = memberAddress(target)
+                    storeTraitRef(cell, a.type, a.value)
+                    return cell
+                }
                 val ty = TypeMapper.ir(field.type)
                 val p = memberAddress(target)
                 val vol = if (isFixedStorage(target.receiver)) "volatile " else ""
@@ -754,6 +763,67 @@ class ExprEmitter(
         }
     }
 
+    /**
+     * The address of a struct-typed expression.
+     *
+     * A struct is not a value, but a trait return needs its address: the
+     * returned cell holds the struct's address and its vtable.
+     */
+    internal fun structAddress(e: Expr): IrValue = structBase(e)
+
+    /**
+     * Packs a trait cell's two pointers into an `i32`: the data pointer in
+     * the low 16 bits, the vtable pointer in the high 16.
+     *
+     * A trait return cannot be the cell's address — the callee's frame dies
+     * with the call — so the return carries the cell's contents.
+     */
+    internal fun packTraitCell(cell: IrValue): IrValue {
+        val data = b.instr(IrType.Ptr, "load ptr, ptr ${cell.name}")
+        val vtSlot = b.instr(IrType.Ptr, "getelementptr i8, ptr ${cell.name}, i16 2")
+        val vt = b.instr(IrType.Ptr, "load ptr, ptr ${vtSlot.name}")
+        val d16 = b.instr(IrType.I16, "ptrtoint ptr ${data.name} to i16")
+        val v16 = b.instr(IrType.I16, "ptrtoint ptr ${vt.name} to i16")
+        return packPointers(d16, v16)
+    }
+
+    /**
+     * Packs a struct's address and the vtable of `(struct, trait)` into an
+     * `i32`, for a trait return of a struct value.
+     */
+    internal fun packStructAsTrait(e: Expr, traitName: String): IrValue {
+        val structName = e.type.structName
+            ?: error("Struct value has no name")
+        val address = structAddress(e)
+        val symbol = vtableFor(structName, traitName)
+        val d16 = b.instr(IrType.I16, "ptrtoint ptr ${address.name} to i16")
+        val v16 = b.instr(IrType.I16, "ptrtoint ptr @\"$symbol\" to i16")
+        return packPointers(d16, v16)
+    }
+
+    /** Packs two 16-bit values into an `i32`: the first in the low half. */
+    private fun packPointers(low: IrValue, high: IrValue): IrValue {
+        val lo = b.instr(IrType.I32, "zext i16 ${low.name} to i32")
+        val hi = b.instr(IrType.I32, "zext i16 ${high.name} to i32")
+        val sh = b.instr(IrType.I32, "shl i32 ${hi.name}, 16")
+        return b.instr(IrType.I32, "or i32 ${lo.name}, ${sh.name}")
+    }
+
+    /**
+     * Unpacks a packed trait cell into [cell]: the data pointer and the
+     * vtable pointer, 16 bits each.
+     */
+    internal fun unpackTraitCell(value: IrValue, cell: IrValue) {
+        val d16 = b.instr(IrType.I16, "trunc i32 ${value.name} to i16")
+        val hi = b.instr(IrType.I32, "lshr i32 ${value.name}, 16")
+        val v16 = b.instr(IrType.I16, "trunc i32 ${hi.name} to i16")
+        val data = b.instr(IrType.Ptr, "inttoptr i16 ${d16.name} to ptr")
+        val vt = b.instr(IrType.Ptr, "inttoptr i16 ${v16.name} to ptr")
+        b.instr(IrType.Void, "store ptr ${data.name}, ptr ${cell.name}")
+        val slot = b.instr(IrType.Ptr, "getelementptr i8, ptr ${cell.name}, i16 2")
+        b.instr(IrType.Void, "store ptr ${vt.name}, ptr ${slot.name}")
+    }
+
     /** The address of a field inside a struct. */
     private fun memberAddress(e: MemberAccess): IrValue {
         val owner = e.owner ?: throw error("Member access has no owner")
@@ -788,6 +858,10 @@ class ExprEmitter(
         // An array field is inline storage: the field is its first-element
         // address, not a pointer loaded out of the field.
         if (field.type.kind == TypeKind.ARRAY) return memberAddress(e)
+        // A trait field is a 4-byte cell, and a trait value is the cell's
+        // address — not the cell's contents. So the read is the field's
+        // address, like a trait array element's.
+        if (field.type.kind == TypeKind.TRAIT) return memberAddress(e)
         if (field.type.kind == TypeKind.STRUCT) {
             throw error("A struct value is not first class; access a field")
         }
@@ -976,6 +1050,23 @@ class ExprEmitter(
         return b.instr(IrType.Ptr, "inttoptr i64 ${address.name} to i8*")
     }
 
+    /**
+     * Emits a call and returns its result.
+     *
+     * A call whose result is a trait value returns a *packed* cell; the
+     * caller unpacks it into a cell and yields that cell's address, so the
+     * result behaves like any other trait value.
+     */
+    private fun callWithResult(e: Call, target: String, args: List<IrValue>): IrValue {
+        if (e.type.kind == TypeKind.TRAIT) {
+            val cell = b.alloca(IrType.Array(IrType.I8, 4))
+            val packed = b.call(IrType.I32, target, args)
+            unpackTraitCell(packed, cell)
+            return cell
+        }
+        return b.call(TypeMapper.irReturn(e.type), target, args)
+    }
+
     private fun emitCall(e: Call): IrValue {
         if (e.traitSlot >= 0) {
             val member = e.callee as? MemberAccess
@@ -1000,13 +1091,12 @@ class ExprEmitter(
             val member = e.callee as? MemberAccess ?: throw error("Method call without a receiver")
             val self = structBase(member.receiver)
             val args = listOf(self) + e.args.map { emit(it) }
-            return b.call(TypeMapper.ir(e.type), methodSymbol(e.methodPrefix, method), args)
+            return callWithResult(e, methodSymbol(e.methodPrefix, method), args)
         }
         val callee = e.callee as? VarRef ?: throw error("Unsupported call target")
         val args = e.args.map { emit(it) }
-        val retType = TypeMapper.ir(e.type)
         return when (val symbol = resolved[callee]) {
-            is Symbol.FunSymbol -> b.call(retType, "${symbol.prefix}.${symbol.decl.name}", args)
+            is Symbol.FunSymbol -> callWithResult(e, "${symbol.prefix}.${symbol.decl.name}", args)
             // A function-pointer-typed variable holds the pointer itself, so
             // the call goes through it directly.
             is Symbol.DataSymbol -> {
@@ -1016,10 +1106,10 @@ class ExprEmitter(
                         IrType.Ptr,
                         "inttoptr ${address.type.llvmName()} ${address.name} to i8*"
                     )
-                    b.call(retType, pointer.name, args)
+                    callWithResult(e, pointer.name, args)
                 } else {
                     val pointer = emit(callee)
-                    b.call(retType, pointer.name, args)
+                    callWithResult(e, pointer.name, args)
                 }
             }
             // A `uword` holding a function address is called through
@@ -1028,7 +1118,7 @@ class ExprEmitter(
             else -> {
                 val address = emit(callee)
                 val pointer = b.instr(IrType.Ptr, "inttoptr ${address.type.llvmName()} ${address.name} to i8*")
-                b.call(retType, pointer.name, args)
+                callWithResult(e, pointer.name, args)
             }
         }
     }

@@ -295,19 +295,73 @@ class TraitTest {
         )
     }
 
-    @Test fun `a trait return type is rejected`() {
-        assertRejected(
+    @Test fun `a trait return type is accepted`() {
+        typeChecker(
             "trait Shape { fun area(): uword }\n" +
-                "fun make(): Shape { }",
-            "trait value cannot be returned",
+                "fun make(): Shape { }"
         )
     }
 
-    @Test fun `a trait field is rejected`() {
+    @Test fun `a struct may have a trait field`() {
+        typeChecker(
+            "trait Shape { fun area(): uword }\n" +
+                "struct R { var w: ubyte }\n" +
+                "impl R : Shape { fun area(): uword { return 1 } }\n" +
+                "struct Box { var shape: Shape }\n" +
+                "fun main() {}"
+        )
+    }
+
+    @Test fun `a trait field may not have an initialiser`() {
         assertRejected(
             "trait Shape { fun area(): uword }\n" +
-                "struct Holder { var s: Shape }",
-            "not a scalar, struct or array type",
+                "struct R { var w: ubyte }\n" +
+                "impl R : Shape { fun area(): uword { return 1 } }\n" +
+                "struct Box { var shape: Shape = r }\n" +
+                "var r: R\n" +
+                "fun main() {}",
+            "cannot have an initialiser",
+        )
+    }
+
+    @Test fun `a function may return a trait value`() {
+        typeChecker(
+            "trait Shape { fun area(): uword }\n" +
+                "struct R { var w: ubyte }\n" +
+                "impl R : Shape { fun area(): uword { return 1 } }\n" +
+                "var r: R\n" +
+                "fun pick(): Shape { return r }\n" +
+                "fun main() {}"
+        )
+    }
+
+    @Test fun `a function may not return a struct that does not implement the trait`() {
+        assertRejected(
+            "trait Shape { fun area(): uword }\n" +
+                "struct R { var w: ubyte }\n" +
+                "struct Other { var x: ubyte }\n" +
+                "var o: Other\n" +
+                "fun pick(): Shape { return o }\n" +
+                "fun main() {}",
+            "does not implement trait Shape",
+        )
+    }
+
+    @Test fun `a trait method may not return its own trait`() {
+        assertRejected(
+            "trait Shape { fun area(): uword\n fun self(): Shape }\n" +
+                "struct R { var w: ubyte }\n" +
+                "impl R : Shape { fun area(): uword { return 1 }\n fun self(): Shape { return this } }\n" +
+                "fun main() {}",
+            "cannot return its own trait",
+        )
+    }
+
+    @Test fun `a function called through a uword may not return a trait`() {
+        assertRejected(
+            "trait Shape { fun area(): uword }\n" +
+                "fun main() { var addr: uword = 0; var s: Shape = addr(); while (true) {} }",
+            "cannot return a trait value",
         )
     }
 }

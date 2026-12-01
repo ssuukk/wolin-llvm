@@ -24,6 +24,54 @@ class TraitIrTest {
         }
     }
 
+    @Test fun `a trait field read yields the field address`() {
+        val out = ir(
+            "trait Shape { fun area(): uword }\n" +
+                "struct R { var w: ubyte }\n" +
+                "impl R : Shape { fun area(): uword { return 1 } }\n" +
+                "struct Box { var shape: Shape }\n" +
+                "var b: Box\n" +
+                "fun main() { var s: Shape = b.shape; while (true) {} }"
+        )
+        assertTrue(out.contains("getelementptr i8, ptr @t.b, i16 0"), out)
+        // The field's address is the trait value, so the cell's contents are
+        // read from that address directly. A load that reads through another
+        // load would mean the cell's bytes were taken for a pointer.
+        val loaded = Regex("""%(\w+) = load """).findAll(out)
+            .map { it.groupValues[1] }.toSet()
+        val readThrough = Regex("""load \w+, ptr %(\w+)""").findAll(out)
+            .map { it.groupValues[1] }.filter { it in loaded }.toList()
+        assertTrue(readThrough.isEmpty(), "a load reads through a load:\n$out")
+    }
+
+    @Test fun `a trait field assignment writes two pointers`() {
+        val out = ir(
+            "trait Shape { fun area(): uword }\n" +
+                "struct R { var w: ubyte }\n" +
+                "impl R : Shape { fun area(): uword { return 1 } }\n" +
+                "struct Box { var shape: Shape }\n" +
+                "var b: Box\n" +
+                "var r: R\n" +
+                "fun main() { b.shape = r; while (true) {} }"
+        )
+        assertTrue(out.contains("store ptr @t.r, ptr"), out)
+        assertTrue(out.contains("store ptr @\"vt.t.R.Shape\", ptr"), out)
+    }
+
+    @Test fun `a trait return is a packed i32`() {
+        val out = ir(
+            "trait Shape { fun area(): uword }\n" +
+                "struct R { var w: ubyte }\n" +
+                "impl R : Shape { fun area(): uword { return 1 } }\n" +
+                "var r: R\n" +
+                "fun pick(): Shape { return r }\n" +
+                "fun main() { while (true) {} }"
+        )
+        assertTrue(out.contains("define i32 @\"t.pick\"()"), out)
+        assertTrue(out.contains("ret i32"), out)
+    }
+
+
     @Test fun `a method is a function with a receiver pointer`() {
         val out = ir(
             "struct P { var x: ubyte }\n" +
