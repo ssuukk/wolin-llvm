@@ -54,7 +54,7 @@ class LambdaEmitter(
             IrValue("%$param", TypeMapper.ir(paramTypes.getOrElse(index) { Types.unit }))
         }
         val retType = lit.type.retType ?: Types.unit
-        b.startFunction(name, TypeMapper.ir(retType), params)
+        b.startFunction(name, TypeMapper.irReturn(retType), params)
         val fn = pl.qus.wolin.ast.FunDecl(
             name = name,
             params = lit.params.mapIndexed { index, param ->

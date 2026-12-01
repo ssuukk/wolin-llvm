@@ -24,4 +24,18 @@ object TypeMapper {
         TypeKind.STRUCT ->
             throw IllegalArgumentException("Struct $t is addressed as storage, not loaded as a value")
     }
+
+    /**
+     * The IR type of a value *returned* by a function.
+     *
+     * A trait value is the address of a 4-byte cell, so a trait return
+     * cannot be that address: the callee's frame dies with the call. The
+     * return therefore carries the cell's contents — the data pointer and
+     * the vtable pointer, 16 bits each — packed into an `i32`. The call
+     * site unpacks it into a fresh cell and yields that cell's address.
+     *
+     * Every other type maps as [ir] does.
+     */
+    fun irReturn(t: WolinType): IrType =
+        if (t.kind == TypeKind.TRAIT) IrType.I32 else ir(t)
 }

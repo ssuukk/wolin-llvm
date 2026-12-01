@@ -2,12 +2,27 @@ package pl.qus.wolin.ir
 
 import org.junit.jupiter.api.Test
 import pl.qus.wolin.driver.CompilerPipeline
+import pl.qus.wolin.sema.TypeKind
+import pl.qus.wolin.sema.Types
+import pl.qus.wolin.sema.WolinType
+import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /** Methods are functions with a hidden receiver pointer. */
 class TraitIrTest {
 
     private fun ir(src: String): String = CompilerPipeline().compileToIr(src, "t.wtk")
+
+    @Test fun `a trait value is a pointer but a trait return is an i32`() {
+        assertEquals(IrType.Ptr, TypeMapper.ir(WolinType(TypeKind.TRAIT, traitName = "Shape")))
+        assertEquals(IrType.I32, TypeMapper.irReturn(WolinType(TypeKind.TRAIT, traitName = "Shape")))
+    }
+
+    @Test fun `other types map the same in both`() {
+        for (t in listOf(Types.ubyte, Types.uword, Types.string, Types.unit)) {
+            assertEquals(TypeMapper.ir(t), TypeMapper.irReturn(t))
+        }
+    }
 
     @Test fun `a method is a function with a receiver pointer`() {
         val out = ir(

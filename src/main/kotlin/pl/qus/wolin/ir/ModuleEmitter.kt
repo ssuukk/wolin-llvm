@@ -113,7 +113,7 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
                 if (fn.isInterrupt && fn.returnAt.isEmpty()) listOf("interrupt") else emptyList()
             b.startFunction(
                 "$mangledPrefix.${fn.name}",
-                TypeMapper.ir(fn.retType ?: Types.unit),
+                TypeMapper.irReturn(fn.retType ?: Types.unit),
                 params,
                 attributes = attributes,
             )
@@ -131,7 +131,7 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
                 }
                 b.startFunction(
                     methodSymbol(mangledPrefix, fn),
-                    TypeMapper.ir(fn.retType ?: Types.unit),
+                    TypeMapper.irReturn(fn.retType ?: Types.unit),
                     params,
                 )
                 stmt.startFunction(
@@ -318,7 +318,7 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
             foreign["${symbol.prefix}.${symbol.decl.name}"] = symbol.decl
         }
         for ((name, fn) in foreign) {
-            val ret = TypeMapper.ir(fn.retType ?: Types.unit).llvmName()
+            val ret = TypeMapper.irReturn(fn.retType ?: Types.unit).llvmName()
             val params = fn.params.joinToString(", ") { p ->
                 "${TypeMapper.ir(p.type).llvmName()} %${p.name}"
             }
@@ -329,7 +329,7 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
         for (binding in program.methods) {
             if (binding.prefix == prefix || binding.prefix.isEmpty()) continue
             val fn = binding.decl
-            val ret = TypeMapper.ir(fn.retType ?: Types.unit).llvmName()
+            val ret = TypeMapper.irReturn(fn.retType ?: Types.unit).llvmName()
             val params = (listOf("ptr %this") + fn.params.map { p ->
                 "${TypeMapper.ir(p.type).llvmName()} %${p.name}"
             }).joinToString(", ")
@@ -424,7 +424,7 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
         prefix: String,
         constants: MutableList<String>,
     ) {
-        val ret = TypeMapper.ir(fn.retType ?: Types.unit).llvmName()
+        val ret = TypeMapper.irReturn(fn.retType ?: Types.unit).llvmName()
         val args = params.joinToString(", ") { "${it.type.llvmName()} ${it.name}" }
         constants += "declare $ret @\"$prefix.${fn.name}\"($args)"
     }
@@ -456,7 +456,7 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
     ) {
         b.startFunction(
             "$prefix.${fn.name}",
-            TypeMapper.ir(fn.retType ?: Types.unit),
+            TypeMapper.irReturn(fn.retType ?: Types.unit),
             params,
         )
         val args = fn.params.mapIndexed { index, param ->
