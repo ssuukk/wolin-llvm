@@ -378,4 +378,61 @@ class TraitTest {
                 "fun main() {}"
         )
     }
+
+    @Test fun `a fixed-address function may not return a trait`() {
+        assertRejected(
+            "trait Shape { fun area(): uword }\n" +
+                "fun f^0xffde(): Shape\n" +
+                "fun main() {}",
+            "can only return ubyte, uword or bool",
+        )
+    }
+
+    @Test fun `a trait field may not be assigned a struct that does not implement it`() {
+        assertRejected(
+            "trait Shape { fun area(): uword }\n" +
+                "struct R { var w: ubyte }\n" +
+                "impl R : Shape { fun area(): uword { return 1 } }\n" +
+                "struct Other { var x: ubyte }\n" +
+                "struct Box { var shape: Shape }\n" +
+                "var b: Box\n" +
+                "var o: Other\n" +
+                "fun main() { b.shape = o; while (true) {} }",
+            "does not implement trait Shape",
+        )
+    }
+
+    @Test fun `a fixed-address struct may not contain a trait field`() {
+        assertRejected(
+            "trait Shape { fun area(): uword }\n" +
+                "struct Box { var shape: Shape }\n" +
+                "var b: Box^0x3000\n" +
+                "fun main() { while (true) {} }",
+            "may not contain trait field shape",
+        )
+    }
+
+    @Test fun `a global trait initialiser must name a variable`() {
+        assertRejected(
+            "trait Shape { fun area(): uword }\n" +
+                "struct R { var w: ubyte }\n" +
+                "impl R : Shape { fun area(): uword { return 1 } }\n" +
+                "var r: R\n" +
+                "fun pick(): Shape { return r }\n" +
+                "var g: Shape = pick()\n" +
+                "fun main() {}",
+            "must name a variable",
+        )
+    }
+
+    @Test fun `a global trait initialiser may name a struct global`() {
+        typeChecker(
+            "trait Shape { fun area(): uword }\n" +
+                "struct R { var w: ubyte }\n" +
+                "impl R : Shape { fun area(): uword { return 1 } }\n" +
+                "var r: R\n" +
+                "var g: Shape = r\n" +
+                "fun main() {}"
+        )
+    }
 }

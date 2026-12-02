@@ -375,6 +375,76 @@ class TraitTest {
         assertEquals(6, bytes[0].toInt() and 0xFF)
     }
 
+    @Test fun `a struct holds a trait field after another field`() {
+        val bytes = runProgram(
+            """
+            trait Shape { fun area(): uword }
+            struct R { var w: ubyte }
+            impl R : Shape { fun area(): uword { return this.w.toUword() } }
+            struct Box { var tag: ubyte
+                         var shape: Shape }
+            var b: Box
+            var r: R
+            fun main() {
+                r.w = 4
+                b.tag = 7
+                b.shape = r
+                var out: ubyte^0x400 = 0
+                out = (b.shape.area() + b.tag.toUword()).toUbyte()
+                while (true) {}
+            }
+            """
+        )
+        assertEquals(11, bytes[0].toInt() and 0xFF)
+    }
+
+    @Test fun `a struct field takes a trait-returning call`() {
+        val bytes = runProgram(
+            """
+            trait Shape { fun area(): uword }
+            struct R { var w: ubyte }
+            impl R : Shape { fun area(): uword { return this.w.toUword() } }
+            struct Box { var tag: ubyte
+                         var shape: Shape }
+            var b: Box
+            var r: R
+            fun pick(): Shape { return r }
+            fun main() {
+                r.w = 5
+                b.tag = 2
+                b.shape = pick()
+                var out: ubyte^0x400 = 0
+                out = (b.shape.area() * b.tag.toUword()).toUbyte()
+                while (true) {}
+            }
+            """
+        )
+        assertEquals(10, bytes[0].toInt() and 0xFF)
+    }
+
+    @Test fun `an array of structs holds trait values`() {
+        val bytes = runProgram(
+            """
+            trait Shape { fun area(): uword }
+            struct R { var w: ubyte }
+            impl R : Shape { fun area(): uword { return this.w.toUword() } }
+            struct Box { var tag: ubyte
+                         var shape: Shape }
+            var boxes: Box[ubyte, 2]
+            var r: R
+            fun main() {
+                r.w = 6
+                boxes[1].tag = 3
+                boxes[1].shape = r
+                var out: ubyte^0x400 = 0
+                out = (boxes[1].shape.area() + boxes[1].tag.toUword()).toUbyte()
+                while (true) {}
+            }
+            """
+        )
+        assertEquals(9, bytes[0].toInt() and 0xFF)
+    }
+
     @Test fun `a function literal may return a trait value`() {
         val bytes = runProgram(
             """

@@ -68,7 +68,29 @@ class TraitIrTest {
                 "fun main() { while (true) {} }"
         )
         assertTrue(out.contains("define i32 @\"t.pick\"()"), out)
-        assertTrue(out.contains("ret i32"), out)
+        // Pin the body: an unrelated `ret i32` elsewhere must not satisfy it.
+        val body = out.substringAfter("define i32 @\"t.pick\"()").substringBefore("}")
+        assertTrue(body.contains("ret i32"), out)
+    }
+
+    @Test fun `a trait-typed if-expression allocates its branch cells in the entry block`() {
+        val out = ir(
+            "trait Shape { fun area(): uword }\n" +
+                "struct R { var w: ubyte }\n" +
+                "struct Q { var v: ubyte }\n" +
+                "impl R : Shape { fun area(): uword { return 1 } }\n" +
+                "impl Q : Shape { fun area(): uword { return 2 } }\n" +
+                "var r: R\n" +
+                "var q: Q\n" +
+                "fun main() { var s: Shape = if (true) r else q\n while (true) {} }"
+        )
+        val main = out.substringAfter("define void @\"t.main\"()")
+        val entry = main.substringBefore("br ")
+        val body = main.substringAfter("br ")
+        // The local's cell and one per branch, all in the entry block.
+        assertEquals(3, Regex("alloca \\[4 x i8\\]").findAll(entry).count(), out)
+        // No cell is allocated at the branch that fills it.
+        assertEquals(0, Regex("alloca \\[4 x i8\\]").findAll(body).count(), out)
     }
 
     @Test fun `a trait method that returns a trait is called as an i32`() {

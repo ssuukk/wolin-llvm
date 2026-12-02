@@ -876,6 +876,15 @@ class TypeChecker {
         val initType = global.init?.let { ini ->
             if (declared?.kind == TypeKind.TRAIT) {
                 checkTraitValue(ini, declared)
+                // A global's cell is static storage, filled by the file's
+                // init function, which can copy a named variable's pointers
+                // but cannot evaluate an expression.
+                if (ini !is VarRef) {
+                    throw SemaException(
+                        "A global trait initialiser must name a variable",
+                        global.line,
+                    )
+                }
                 declared
             } else if (ini is Ast.ArrayLiteral) {
                 if (declared == null) throw SemaException("Array literal needs an array type")
@@ -896,6 +905,7 @@ class TypeChecker {
         resolveType(type, global.line)
         validateArrayType(type, global.location, global.name, global.line)
         rejectCpuRegisterVariable(global.name, global.location, type, global.line)
+        rejectTraitFieldAtFixedAddress(global.name, global.location, type, global.line)
         if (global.init != null && type.kind != TypeKind.TRAIT) {
             global.constValue = ConstFolder.fold(global.init!!, constSoFar, functionNames)
                 ?: throw SemaException("global initialiser must be a constant expression")
@@ -1163,6 +1173,33 @@ class TypeChecker {
         }
     }
 
+    /**
+     * A fixed-address variable *is* the hardware address: every field is
+     * reached through it. A trait field is a 4-byte cell the compiler
+     * writes, and has no address of its own, so a struct at a fixed address
+     * may not contain one.
+     */
+    private fun rejectTraitFieldAtFixedAddress(
+        name: String,
+        location: Location?,
+        type: WolinType,
+        line: Int?,
+    ) {
+        if (location !is FixedAddress && location !is FixedArray) return
+        val structType = when (type.kind) {
+            TypeKind.STRUCT -> type
+            TypeKind.ARRAY -> type.elementType?.takeIf { it.kind == TypeKind.STRUCT }
+            else -> null
+        } ?: return
+        val decl = structDeclOf(structType) ?: return
+        val traitField = decl.fields.firstOrNull { it.type.kind == TypeKind.TRAIT }
+            ?: return
+        throw SemaException(
+            "Fixed-address $name may not contain trait field ${traitField.name}",
+            line,
+        )
+    }
+
     // ---- statements -------------------------------------------------------
 
     private fun checkStmt(stmt: Stmt) {
@@ -1204,6 +1241,7 @@ class TypeChecker {
                 }
                 validateArrayType(type, stmt.location, stmt.name, stmt.line)
                 rejectCpuRegisterVariable(stmt.name, stmt.location, type, stmt.line)
+                rejectTraitFieldAtFixedAddress(stmt.name, stmt.location, type, stmt.line)
                 scope.declare(
                     stmt.name,
                     Symbol.DataSymbol(

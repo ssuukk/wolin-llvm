@@ -715,16 +715,6 @@ class ExprEmitter(
         return emit(expr)
     }
 
-    /**
-     * A fresh 4-byte cell for a branch of a trait-typed expression.
-     *
-     * The cell holds the branch's value: the data pointer and the vtable
-     * pointer. The branches' cell addresses are merged with a phi, so each
-     * branch needs its own cell — a shared one would let one branch's value
-     * overwrite the other's.
-     */
-    internal fun traitBranchCell(): IrValue = b.alloca(IrType.Array(IrType.I8, 4))
-
     /** The vtable symbol for the concrete [structName] as [traitName]. */
     private fun vtableFor(structName: String, traitName: String): String {
         val info = vtables.firstOrNull {
@@ -1147,13 +1137,15 @@ class ExprEmitter(
 
     private fun emitIfExpr(e: IfExpr): IrValue {
         val c = emit(e.cond)
-        val traitType = e.type.takeIf { it.kind == TypeKind.TRAIT }
+        val cells = if (e.type.kind == TypeKind.TRAIT) stmt.traitBranchCellsFor(e) else null
+        fun branchSink(index: Int) =
+            cells?.getOrNull(index)?.let { it to e.type }
         val thenL = stmt.reserveLabel("if.then")
         val elseL = if (e.otherwise.isNotEmpty()) stmt.reserveLabel("if.else") else null
         val endL = stmt.reserveLabel("if.end")
         stmt.conditionalBranch(c, thenL, elseL ?: endL)
         stmt.openReserved(thenL)
-        val v1 = stmt.emitValue(e.then, traitType)
+        val v1 = stmt.emitValue(e.then, branchSink(0))
         // The value is produced in the current block: the branch may have
         // left `if.then` through a jump (a loop, a label), so the phi must
         // name the block that actually produced the value.
@@ -1161,7 +1153,7 @@ class ExprEmitter(
         stmt.ensureTerminatedOr(endL)
         if (elseL != null) {
             stmt.openReserved(elseL)
-            val v2 = stmt.emitValue(e.otherwise, traitType)
+            val v2 = stmt.emitValue(e.otherwise, branchSink(1))
             val elseBlock = if (v2 != null) b.block() else ""
             stmt.ensureTerminatedOr(endL)
             stmt.openReserved(endL)
@@ -1181,9 +1173,11 @@ class ExprEmitter(
 
     private fun emitWhenExpr(e: WhenExpr): IrValue {
         val subject = e.subject?.let { emit(it) }
-        val traitType = e.type.takeIf { it.kind == TypeKind.TRAIT }
+        val cells = if (e.type.kind == TypeKind.TRAIT) stmt.traitBranchCellsFor(e) else null
+        var branch = 0
         val pairs = stmt.whenFlow(subject, e.entries) { entry, endL ->
-            val v = stmt.emitValue(entry.body, traitType)
+            val sink = cells?.getOrNull(branch++)?.let { it to e.type }
+            val v = stmt.emitValue(entry.body, sink)
             stmt.ensureTerminatedOr(endL)
             v
         }
