@@ -352,4 +352,47 @@ class TraitTest {
         )
         assertEquals(35, bytes[0].toInt() and 0xFF)
     }
+
+    @Test fun `a trait-returning call in a receiver position works`() {
+        val bytes = runProgram(
+            """
+            trait Shape { fun area(): uword }
+            trait Holder { fun held(): Shape }
+            struct R { var w: ubyte }
+            impl R : Shape { fun area(): uword { return this.w.toUword() } }
+            impl R : Holder { fun held(): Shape { return this } }
+            var r: R
+            fun pickHolder(): Holder { return r }
+            fun main() {
+                r.w = 6
+                var s: Shape = pickHolder().held()
+                var out: ubyte^0x400 = 0
+                out = s.area().toUbyte()
+                while (true) {}
+            }
+            """
+        )
+        assertEquals(6, bytes[0].toInt() and 0xFF)
+    }
+
+    @Test fun `a function literal may return a trait value`() {
+        val bytes = runProgram(
+            """
+            trait Shape { fun area(): uword }
+            struct R { var w: ubyte }
+            impl R : Shape { fun area(): uword { return this.w.toUword() } }
+            var r: R
+            fun pick(): Shape { return r }
+            fun main() {
+                r.w = 8
+                var f: () -> Shape = { pick() }
+                var s: Shape = f()
+                var out: ubyte^0x400 = 0
+                out = s.area().toUbyte()
+                while (true) {}
+            }
+            """
+        )
+        assertEquals(8, bytes[0].toInt() and 0xFF)
+    }
 }

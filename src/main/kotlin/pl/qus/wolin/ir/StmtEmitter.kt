@@ -25,6 +25,7 @@ import pl.qus.wolin.ast.IfExpr
 import pl.qus.wolin.ast.IfStmt
 import pl.qus.wolin.ast.LabelStmt
 import pl.qus.wolin.ast.LocalDecl
+import pl.qus.wolin.ast.MemberAccess
 import pl.qus.wolin.ast.ReturnAtAddress
 import pl.qus.wolin.ast.ReturnAtLabel
 import pl.qus.wolin.ast.ReturnAtStmt
@@ -181,7 +182,16 @@ class StmtEmitter(
             val head = if (last is ExprStmt) fn.body.dropLast(1) else fn.body
             head.forEach { emit(it) }
             if (!terminated && last is ExprStmt) {
-                b.ret(expr.emit(last.expr))
+                // A literal that returns a trait hands back the packed cell,
+                // like any other trait return.
+                val value = last.expr
+                val ret = when {
+                    value.type.kind == TypeKind.STRUCT && currentReturnTrait != null ->
+                        expr.packStructAsTrait(value, currentReturnTrait!!)
+                    value.type.kind == TypeKind.TRAIT -> expr.packTraitCell(expr.emit(value))
+                    else -> expr.emit(value)
+                }
+                b.ret(ret)
                 terminated = true
             }
         } else {
@@ -773,6 +783,9 @@ class StmtEmitter(
         when (e) {
             is Call -> {
                 if (e.type.kind == TypeKind.TRAIT) out += e
+                // The callee may be a member access on a call:
+                // `pick().held()`.
+                collectTraitReturnCallsInExpr(e.callee, out)
                 e.args.forEach { collectTraitReturnCallsInExpr(it, out) }
             }
             is IfExpr -> {
@@ -793,9 +806,15 @@ class StmtEmitter(
                 collectTraitReturnCallsInExpr(e.right, out)
             }
             is Assign -> {
-                (e.target as? ArrayAccess)?.let { t ->
-                    collectTraitReturnCallsInExpr(t.array, out)
-                    collectTraitReturnCallsInExpr(t.index, out)
+                // The target may be a member access on a call:
+                // `pick().field = x`, or an indexed access on one.
+                when (val t = e.target) {
+                    is ArrayAccess -> {
+                        collectTraitReturnCallsInExpr(t.array, out)
+                        collectTraitReturnCallsInExpr(t.index, out)
+                    }
+                    is MemberAccess -> collectTraitReturnCallsInExpr(t.receiver, out)
+                    else -> Unit
                 }
                 collectTraitReturnCallsInExpr(e.value, out)
             }
@@ -803,6 +822,8 @@ class StmtEmitter(
                 collectTraitReturnCallsInExpr(e.array, out)
                 collectTraitReturnCallsInExpr(e.index, out)
             }
+            // A member access's receiver can be a call: `pick().held()`.
+            is MemberAccess -> collectTraitReturnCallsInExpr(e.receiver, out)
             is Convert -> collectTraitReturnCallsInExpr(e.value, out)
             is ArrayLiteral -> e.elements.forEach { collectTraitReturnCallsInExpr(it, out) }
             is StringTemplate -> e.parts.forEach {
