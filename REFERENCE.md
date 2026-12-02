@@ -392,8 +392,9 @@ fun main() {
   alignment requirement; an unaligned `uword` field is a valid unaligned
   load/store.
 - Field types are a scalar (`ubyte`, `byte`, `uword`, `word`, `bool`,
-  `float`, `string`), another struct, or a one-dimensional array of a scalar
-  or a struct. Arrays of arrays are not types the grammar can spell.
+  `float`, `string`), a trait, another struct, or a one-dimensional array of
+  a scalar or a struct. Arrays of arrays are not types the grammar can
+  spell.
 - Fields must be `var` and must declare their type; a field cannot have a
   fixed address. A field may have an **initialiser**: a literal, a negated
   literal, or, for an array field, a list of those or a string for `ubyte`
@@ -504,9 +505,8 @@ fun main() {
   instance, so it cannot know whether its receiver is a fixed-address
   hardware struct; treating its fields as volatile keeps hardware access
   correct.
-- Not supported: trait bounds or generics, trait returns, trait fields,
-  downcasting, method overloading, methods on arrays or scalars, and methods
-  that pass or return a struct.
+- Not supported: trait bounds or generics, downcasting, method overloading,
+  methods on arrays or scalars, and methods that pass or return a struct.
 
 ### Trait values
 
@@ -521,6 +521,10 @@ var shapes: Shape[ubyte, 2]
 shapes[0] = rect
 shapes[1] = circle
 var a: uword = shapes[0].area()   // indirect call through the vtable
+
+fun pick(which: ubyte): Shape {   // a trait return
+    return if (which == 0) shapes[0] else shapes[1]
+}
 ```
 
 - The data pointer may name a global, local, fixed-address, or array-element
@@ -528,8 +532,16 @@ var a: uword = shapes[0].area()   // indirect call through the vtable
 - Trait arrays are supported; every element is a 4-byte cell.
 - A trait value may be a function parameter: `fun f(s: Shape)`. The cell
   address is passed, so the callee reads the same data and vtable pointers.
-- A trait value may not be returned, stored in a struct field, compared, or
-  used in arithmetic.
+- A trait value may be returned and stored in a struct field. It may not be
+  compared or used in arithmetic.
+- A trait return carries the cell's contents, not its address: the two
+  16-bit pointers packed into one 32-bit value. The caller unpacks them
+  into a fresh cell, so a returned trait value is an ordinary trait value
+  and the callee's storage may die with the call.
+- A trait-typed struct field is a 4-byte cell in the struct's layout. It has
+  no initialiser: the field must be assigned before it is read.
+- A trait method may not return its own trait. A fixed-address function
+  cannot return a trait: no CPU register holds a cell.
 - A vtable is one 2-byte pointer per trait method, one table per
   `(struct, trait)`, in trait declaration order. There is no drop, size or
   alignment header.
@@ -997,8 +1009,7 @@ Errors are `SemaException`s with a message that names the problem:
 | `Struct X has no method Y` | a method-style call whose name is not implemented for `X` |
 | `Unknown trait X` | an `impl X : Y` naming no visible trait |
 | `Trait X has no method Y` | a call on a trait value naming no trait method |
-| `Struct X does not implement trait Y` | assigning a struct to a trait it does not implement |
-| `A trait value cannot be returned` | a trait used as a function or method return type |
+| `Struct X does not implement trait Y` | returning or assigning a struct that does not implement the trait |
 | `Impl of trait X for Y is missing method Z` | a required trait method has no implementation |
 | `Method X does not match trait Y` | the implementation's parameter or return types differ |
 | `Trait X does not declare method Y` | an extra method in a trait impl |
@@ -1007,7 +1018,7 @@ Errors are `SemaException`s with a message that names the problem:
 | `Method X collides with a field of Y` | a method and a field share a name |
 | `this is only available in an impl method` | `this` in a free function or function literal |
 | `impl for X must be in the same file as the struct` | a cross-file inherent/trait impl |
-| `Struct field X is not a scalar, struct or array type: Y` | a trait or other unsupported field type |
+| `Struct field X is not a scalar, trait, struct or array type: Y` | an unsupported field type |
 | `Struct X contains itself` | a direct or indirect recursive struct field |
 | `Struct field X initialiser must be a literal` | a variable, call or other expression as a field initialiser |
 | `Struct field X initialiser has type Y, not Z` | a field initialiser that does not match the field type |

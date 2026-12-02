@@ -715,6 +715,16 @@ class ExprEmitter(
         return emit(expr)
     }
 
+    /**
+     * A fresh 4-byte cell for a branch of a trait-typed expression.
+     *
+     * The cell holds the branch's value: the data pointer and the vtable
+     * pointer. The branches' cell addresses are merged with a phi, so each
+     * branch needs its own cell — a shared one would let one branch's value
+     * overwrite the other's.
+     */
+    internal fun traitBranchCell(): IrValue = b.alloca(IrType.Array(IrType.I8, 4))
+
     /** The vtable symbol for the concrete [structName] as [traitName]. */
     private fun vtableFor(structName: String, traitName: String): String {
         val info = vtables.firstOrNull {
@@ -1059,7 +1069,8 @@ class ExprEmitter(
      */
     private fun callWithResult(e: Call, target: String, args: List<IrValue>): IrValue {
         if (e.type.kind == TypeKind.TRAIT) {
-            val cell = b.alloca(IrType.Array(IrType.I8, 4))
+            val cell = stmt.traitCellFor(e)
+                ?: error("No trait cell for a trait-returning call")
             val packed = b.call(IrType.I32, target, args)
             unpackTraitCell(packed, cell)
             return cell
@@ -1084,7 +1095,16 @@ class ExprEmitter(
             )
             val fn = b.instr(IrType.Ptr, "load ptr, ptr ${entry.name}")
             val args = listOf(data) + e.args.map { emit(it) }
-            return b.call(TypeMapper.ir(e.type), fn.name, args)
+            // A trait-returning method hands back a packed cell, like any
+            // other trait-returning call.
+            if (e.type.kind == TypeKind.TRAIT) {
+                val out = stmt.traitCellFor(e)
+                    ?: error("No trait cell for a trait-returning call")
+                val packed = b.call(IrType.I32, fn.name, args)
+                unpackTraitCell(packed, out)
+                return out
+            }
+            return b.call(TypeMapper.irReturn(e.type), fn.name, args)
         }
         val method = e.resolvedMethod
         if (method != null) {
@@ -1127,12 +1147,13 @@ class ExprEmitter(
 
     private fun emitIfExpr(e: IfExpr): IrValue {
         val c = emit(e.cond)
+        val traitType = e.type.takeIf { it.kind == TypeKind.TRAIT }
         val thenL = stmt.reserveLabel("if.then")
         val elseL = if (e.otherwise.isNotEmpty()) stmt.reserveLabel("if.else") else null
         val endL = stmt.reserveLabel("if.end")
         stmt.conditionalBranch(c, thenL, elseL ?: endL)
         stmt.openReserved(thenL)
-        val v1 = stmt.emitValue(e.then)
+        val v1 = stmt.emitValue(e.then, traitType)
         // The value is produced in the current block: the branch may have
         // left `if.then` through a jump (a loop, a label), so the phi must
         // name the block that actually produced the value.
@@ -1140,7 +1161,7 @@ class ExprEmitter(
         stmt.ensureTerminatedOr(endL)
         if (elseL != null) {
             stmt.openReserved(elseL)
-            val v2 = stmt.emitValue(e.otherwise)
+            val v2 = stmt.emitValue(e.otherwise, traitType)
             val elseBlock = if (v2 != null) b.block() else ""
             stmt.ensureTerminatedOr(endL)
             stmt.openReserved(endL)
@@ -1160,8 +1181,9 @@ class ExprEmitter(
 
     private fun emitWhenExpr(e: WhenExpr): IrValue {
         val subject = e.subject?.let { emit(it) }
+        val traitType = e.type.takeIf { it.kind == TypeKind.TRAIT }
         val pairs = stmt.whenFlow(subject, e.entries) { entry, endL ->
-            val v = stmt.emitValue(entry.body)
+            val v = stmt.emitValue(entry.body, traitType)
             stmt.ensureTerminatedOr(endL)
             v
         }

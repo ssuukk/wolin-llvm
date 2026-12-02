@@ -229,4 +229,127 @@ class TraitTest {
         )
         assertEquals(10, bytes[0].toInt() and 0xFF)
     }
+
+    @Test fun `a trait-returning call in a loop keeps working`() {
+        val bytes = runProgram(
+            """
+            trait Shape { fun area(): uword }
+            struct R { var w: ubyte }
+            impl R : Shape { fun area(): uword { return this.w.toUword() } }
+            var r: R
+            fun pick(): Shape { return r }
+            fun main() {
+                r.w = 7
+                var total: uword = 0
+                var i: uword = 0
+                while (i < 500) {
+                    var s: Shape = pick()
+                    total = total + s.area()
+                    i = i + 1
+                }
+                var out: ubyte^0x400 = 0
+                out = total.toUbyte()
+                while (true) {}
+            }
+            """
+        )
+        assertEquals((7 * 500) % 256, bytes[0].toInt() and 0xFF)
+    }
+
+    @Test fun `two live trait values do not alias`() {
+        val bytes = runProgram(
+            """
+            trait Shape { fun area(): uword }
+            struct R { var w: ubyte }
+            struct Q { var v: ubyte }
+            impl R : Shape { fun area(): uword { return this.w.toUword() } }
+            impl Q : Shape { fun area(): uword { return this.v.toUword() } }
+            var r: R
+            var q: Q
+            fun pickR(): Shape { return r }
+            fun pickQ(): Shape { return q }
+            fun main() {
+                r.w = 3
+                q.v = 5
+                var a: Shape = pickR()
+                var b: Shape = pickQ()
+                var out: ubyte^0x400 = 0
+                out = (a.area() * 10 + b.area()).toUbyte()
+                while (true) {}
+            }
+            """
+        )
+        assertEquals(35, bytes[0].toInt() and 0xFF)
+    }
+
+    @Test fun `a discarded trait-returning call still runs`() {
+        val bytes = runProgram(
+            """
+            trait Shape { fun area(): uword }
+            struct R { var w: ubyte }
+            impl R : Shape { fun area(): uword { return this.w.toUword() } }
+            var r: R
+            var sideEffect: ubyte = 0
+            fun pick(): Shape {
+                sideEffect = sideEffect + 1
+                return r
+            }
+            fun main() {
+                r.w = 4
+                pick()
+                var out: ubyte^0x400 = 0
+                out = sideEffect
+                while (true) {}
+            }
+            """
+        )
+        assertEquals(1, bytes[0].toInt() and 0xFF)
+    }
+
+    @Test fun `a trait method can return a trait value`() {
+        val bytes = runProgram(
+            """
+            trait Shape { fun area(): uword }
+            trait Holder { fun held(): Shape }
+            struct R { var w: ubyte }
+            impl R : Shape { fun area(): uword { return this.w.toUword() } }
+            impl R : Holder { fun held(): Shape { return this } }
+            var r: R
+            fun main() {
+                r.w = 9
+                var h: Holder = r
+                var s: Shape = h.held()
+                var out: ubyte^0x400 = 0
+                out = s.area().toUbyte()
+                while (true) {}
+            }
+            """
+        )
+        assertEquals(9, bytes[0].toInt() and 0xFF)
+    }
+
+    @Test fun `an if-expression of structs unifies to the trait type`() {
+        val bytes = runProgram(
+            """
+            trait Shape { fun area(): uword }
+            struct R { var w: ubyte }
+            struct Q { var v: ubyte }
+            impl R : Shape { fun area(): uword { return this.w.toUword() } }
+            impl Q : Shape { fun area(): uword { return this.v.toUword() } }
+            var r: R
+            var q: Q
+            fun pick(c: bool): Shape { return if (c) r else q }
+            fun main() {
+                r.w = 3
+                q.v = 5
+                var s: Shape = pick(true)
+                var t: Shape = pick(false)
+                var out: ubyte^0x400 = 0
+                out = (s.area() * 10 + t.area()).toUbyte()
+                while (true) {}
+            }
+            """
+        )
+        assertEquals(35, bytes[0].toInt() and 0xFF)
+    }
 }

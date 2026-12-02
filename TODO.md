@@ -7,14 +7,27 @@ gaps moved from the code audit (2026-11-15).
 Sources: spec §3 (v1 non-goals), §12 (out of scope), the diagnostic
 catalogue in `UnsupportedTest`, and a code audit of 2026-11-15.
 
-## This cycle
+## This cycle — landed
 
-- [ ] **Trait values first-class** — trait returns (`fun f(): Shape`) and
-      trait-typed struct fields. A trait value may already be a local, a
-      global, a parameter, or an array element; it may not yet be returned or
-      stored in a struct field. Needs a decision on the value model: a trait
-      value is the *address* of a 4-byte cell, so a returned cell needs
-      storage that outlives the call.
+### 2026-12-01 — trait values first-class
+
+Design: `docs/superpowers/specs/2026-12-01-trait-values-first-class-design.md`.
+Plan: `docs/superpowers/plans/2026-12-01-trait-values-first-class.md`.
+
+- [x] Trait returns (`fun f(): Shape`) and trait-typed struct fields.
+- [x] A trait return carries the cell's *contents* — the two 16-bit
+      pointers packed into one 32-bit value — and the caller unpacks them
+      into a fresh cell. The callee's storage may die with the call.
+- [x] A trait-typed struct field is a 4-byte cell in the struct's layout.
+      It has no initialiser: the field must be assigned before it is read.
+- [x] A trait method may return a trait, but not its own trait. A
+      fixed-address function cannot return a trait: no CPU register holds a
+      cell.
+- [x] An `if`- or `when`-expression whose branches are structs unifies to
+      the expected trait type.
+
+## This cycle — open
+
 - [ ] **Trait hierarchy** — supertraits (`trait S : Base`) and several traits
       per impl (`impl P : A, B`). Needs grammar work (the trait and impl
       rules allow no supertype list and one trait only) plus a vtable slot

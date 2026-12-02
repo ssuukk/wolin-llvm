@@ -87,6 +87,15 @@ class StmtEmitter(
     private var currentReturnTrait: String? = null
 
     /**
+     * The entry-block cell each trait-returning call site unpacks into.
+     *
+     * The cell's address is the call's value, so it escapes the function:
+     * it has to be a real allocation for the whole frame, allocated where
+     * every other local is.
+     */
+    private val traitCells = IdentityHashMap<Expr, IrValue>()
+
+    /**
      * Prepares the function: records file-scope variables and parameters,
      * allocates a stack slot for every local (all `alloca`s sit at the top of
      * `entry`, in source order), emits the body, and closes off the last
@@ -109,6 +118,7 @@ class StmtEmitter(
         loops.clear()
         localSlots.clear()
         labelBlocks.clear()
+        traitCells.clear()
         currentReturnTrait = fn.retType?.takeIf { it.kind == TypeKind.TRAIT }?.traitName
 
         // A global of another file lives under that file's prefix, so the
@@ -151,6 +161,14 @@ class StmtEmitter(
                      else -> b.alloca(TypeMapper.ir(local.type))
                  }
              }
+
+        // A trait-returning call unpacks its result into a cell, and that
+        // cell's address is the call's value — so it escapes the function
+        // and has to live for the whole frame. The cells are allocated here,
+        // with the locals, rather than at the call site.
+        collectTraitReturnCalls(fn.body).forEach { call ->
+            traitCells[call] = b.alloca(IrType.Array(IrType.I8, 4))
+        }
 
         // One block per label, in source order, reserved before the body
         // emits so a forward jump can name its target.
@@ -543,8 +561,14 @@ class StmtEmitter(
      * Emits a branch body and returns the value of its last expression, or
      * null when the body does not end in an expression (a jump, a block that
      * ends elsewhere, or an empty body).
+     *
+     * When [traitType] is given, the branch's value is a trait value: the
+     * expression is stored into a fresh cell and the cell's address is
+     * returned. The branch's own expression may be a struct that implements
+     * the trait, in which case the cell holds the struct's address and its
+     * vtable.
      */
-    fun emitValue(stmts: List<Stmt>): IrValue? {
+    fun emitValue(stmts: List<Stmt>, traitType: WolinType? = null): IrValue? {
         if (stmts.isEmpty()) return null
         stmts.dropLast(1).forEach { emit(it) }
         // A terminator among the earlier statements makes the whole value
@@ -556,11 +580,19 @@ class StmtEmitter(
             return null
         }
         return when (val last = stmts.last()) {
-            is ExprStmt -> expr.emit(last.expr)
+            is ExprStmt -> {
+                if (traitType == null) {
+                    expr.emit(last.expr)
+                } else {
+                    val cell = expr.traitBranchCell()
+                    expr.storeTraitRef(cell, traitType, last.expr)
+                    cell
+                }
+            }
             is BlockStmt -> {
                 vars.push()
                 try {
-                    emitValue(last.body)
+                    emitValue(last.body, traitType)
                 } finally {
                     vars.pop()
                 }
@@ -682,6 +714,99 @@ class StmtEmitter(
             is ArrayLiteral -> e.elements.forEach { collectLocalDeclsInExpr(it, out) }
             is StringTemplate -> e.parts.forEach {
                 if (it is Ast.StringTemplate.Value) collectLocalDeclsInExpr(it.expr, out)
+            }
+            else -> Unit
+        }
+    }
+
+    // ---- trait-return call pre-scan ------------------------------------------
+    /**
+     * The entry-block cell for a trait-returning call site.
+     *
+     * Null when the call site was not seen by the pre-scan, which would be
+     * a bug in the scan rather than in the program.
+     */
+    fun traitCellFor(call: Expr): IrValue? = traitCells[call]
+
+    /**
+     * Every call in the body whose result is a trait value, in source order.
+     *
+     * Each one needs a cell to unpack its result into. The cell is
+     * allocated in the entry block, so the call sites have to be known
+     * before the body is emitted.
+     */
+    private fun collectTraitReturnCalls(stmts: List<Stmt>): List<Expr> {
+        val out = mutableListOf<Expr>()
+        collectTraitReturnCallsIn(stmts, out)
+        return out
+    }
+
+    private fun collectTraitReturnCallsIn(stmts: List<Stmt>, out: MutableList<Expr>) {
+        for (s in stmts) {
+            when (s) {
+                is LocalDecl -> s.init?.let { collectTraitReturnCallsInExpr(it, out) }
+                is BlockStmt -> collectTraitReturnCallsIn(s.body, out)
+                is IfStmt -> {
+                    collectTraitReturnCallsInExpr(s.cond, out)
+                    collectTraitReturnCallsIn(s.then, out)
+                    collectTraitReturnCallsIn(s.otherwise, out)
+                }
+                is WhileStmt -> {
+                    collectTraitReturnCallsInExpr(s.cond, out)
+                    collectTraitReturnCallsIn(s.body, out)
+                }
+                is WhenStmt -> {
+                    s.subject?.let { collectTraitReturnCallsInExpr(it, out) }
+                    s.entries.forEach { entry ->
+                        entry.conditions.forEach { collectTraitReturnCallsInExpr(it, out) }
+                        collectTraitReturnCallsIn(entry.body, out)
+                    }
+                }
+                is ExprStmt -> collectTraitReturnCallsInExpr(s.expr, out)
+                is ReturnStmt -> s.value?.let { collectTraitReturnCallsInExpr(it, out) }
+                else -> Unit
+            }
+        }
+    }
+
+    private fun collectTraitReturnCallsInExpr(e: Expr, out: MutableList<Expr>) {
+        when (e) {
+            is Call -> {
+                if (e.type.kind == TypeKind.TRAIT) out += e
+                e.args.forEach { collectTraitReturnCallsInExpr(it, out) }
+            }
+            is IfExpr -> {
+                collectTraitReturnCallsInExpr(e.cond, out)
+                collectTraitReturnCallsIn(e.then, out)
+                collectTraitReturnCallsIn(e.otherwise, out)
+            }
+            is WhenExpr -> {
+                e.subject?.let { collectTraitReturnCallsInExpr(it, out) }
+                e.entries.forEach { entry ->
+                    entry.conditions.forEach { collectTraitReturnCallsInExpr(it, out) }
+                    collectTraitReturnCallsIn(entry.body, out)
+                }
+            }
+            is UnaryOp -> collectTraitReturnCallsInExpr(e.operand, out)
+            is BinaryOp -> {
+                collectTraitReturnCallsInExpr(e.left, out)
+                collectTraitReturnCallsInExpr(e.right, out)
+            }
+            is Assign -> {
+                (e.target as? ArrayAccess)?.let { t ->
+                    collectTraitReturnCallsInExpr(t.array, out)
+                    collectTraitReturnCallsInExpr(t.index, out)
+                }
+                collectTraitReturnCallsInExpr(e.value, out)
+            }
+            is ArrayAccess -> {
+                collectTraitReturnCallsInExpr(e.array, out)
+                collectTraitReturnCallsInExpr(e.index, out)
+            }
+            is Convert -> collectTraitReturnCallsInExpr(e.value, out)
+            is ArrayLiteral -> e.elements.forEach { collectTraitReturnCallsInExpr(it, out) }
+            is StringTemplate -> e.parts.forEach {
+                if (it is Ast.StringTemplate.Value) collectTraitReturnCallsInExpr(it.expr, out)
             }
             else -> Unit
         }

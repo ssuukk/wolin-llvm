@@ -71,6 +71,41 @@ class TraitIrTest {
         assertTrue(out.contains("ret i32"), out)
     }
 
+    @Test fun `a trait method that returns a trait is called as an i32`() {
+        val out = ir(
+            "trait Shape { fun area(): uword }\n" +
+                "trait Holder { fun held(): Shape }\n" +
+                "struct R { var w: ubyte }\n" +
+                "impl R : Shape { fun area(): uword { return 1 } }\n" +
+                "impl R : Holder { fun held(): Shape { return this } }\n" +
+                "var r: R\n" +
+                "fun main() { var h: Holder = r; var s: Shape = h.held(); while (true) {} }"
+        )
+        assertTrue(out.contains("define i32 @\"t.R.held\""), out)
+        assertTrue(out.contains("call i32 %"), out)
+    }
+
+    @Test fun `a trait-returning call allocates its cell in the entry block`() {
+        val out = ir(
+            "trait Shape { fun area(): uword }\n" +
+                "struct R { var w: ubyte }\n" +
+                "impl R : Shape { fun area(): uword { return 1 } }\n" +
+                "var r: R\n" +
+                "fun pick(): Shape { return r }\n" +
+                "fun main() { var i: uword = 0\n" +
+                " while (i < 3) { var s: Shape = pick()\n i = i + 1 }\n" +
+                " while (true) {} }"
+        )
+        val main = out.substringAfter("define void @\"t.main\"()")
+        val entry = main.substringBefore("br ")
+        val body = main.substringAfter("br ")
+        // Two cells in the entry block: the local `s`, which holds a trait
+        // value, and the cell the call unpacks its result into.
+        assertEquals(2, Regex("alloca \\[4 x i8\\]").findAll(entry).count(), out)
+        // And no cell is allocated in the loop body.
+        assertEquals(0, Regex("alloca \\[4 x i8\\]").findAll(body).count(), out)
+    }
+
 
     @Test fun `a method is a function with a receiver pointer`() {
         val out = ir(

@@ -364,4 +364,18 @@ class TraitTest {
             "cannot return a trait value",
         )
     }
+
+    @Test fun `an if-expression of structs unifies to the trait type`() {
+        typeChecker(
+            "trait Shape { fun area(): uword }\n" +
+                "struct R { var w: ubyte }\n" +
+                "struct Q { var v: ubyte }\n" +
+                "impl R : Shape { fun area(): uword { return 1 } }\n" +
+                "impl Q : Shape { fun area(): uword { return 2 } }\n" +
+                "var r: R\n" +
+                "var q: Q\n" +
+                "fun pick(c: bool): Shape { return if (c) r else q }\n" +
+                "fun main() {}"
+        )
+    }
 }

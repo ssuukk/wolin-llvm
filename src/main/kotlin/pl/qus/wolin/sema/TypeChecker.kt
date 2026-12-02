@@ -286,7 +286,7 @@ class TypeChecker {
                 prepareFieldType(type, field.name, visiting)
                 if (!isStructFieldType(type)) {
                     throw SemaException(
-                        "Struct field ${field.name} is not a scalar, struct or array type: $type",
+                        "Struct field ${field.name} is not a scalar, trait, struct or array type: $type",
                         field.line,
                     )
                 }
@@ -489,6 +489,12 @@ class TypeChecker {
         fileScope.functions.forEach { fn ->
             fn.params.forEach { resolveType(it.type) }
             fn.retType?.let { resolveType(it) }
+        }
+        fileScope.impls.forEach { impl ->
+            impl.methods.forEach { method ->
+                method.params.forEach { resolveType(it.type) }
+                method.retType?.let { resolveType(it) }
+            }
         }
 
         fileScope.impls.forEach { impl ->
@@ -1421,7 +1427,19 @@ class TypeChecker {
         if (stmts.isEmpty()) return Types.unit
         stmts.dropLast(1).forEach { checkStmt(it) }
         return when (val last = stmts.last()) {
-            is ExprStmt -> checkExpr(last.expr, expected)
+            is ExprStmt -> {
+                // A branch in a trait-typed position may be a struct that
+                // implements the trait: the branch's type unifies to the
+                // trait type.
+                val traitExpected = expected?.takeIf { it.kind == TypeKind.TRAIT }
+                val type = checkExpr(last.expr, expected, allowStruct = traitExpected != null)
+                if (traitExpected != null && type.kind == TypeKind.STRUCT) {
+                    checkTraitAssignable(type, traitExpected)
+                    traitExpected
+                } else {
+                    type
+                }
+            }
             is BlockStmt -> {
                 val outer = scope
                 scope = scope.child()
