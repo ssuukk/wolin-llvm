@@ -649,6 +649,7 @@ class TypeChecker {
                     )
                 }
                 effective += traitMethod.copy(
+                    body = copyBody(traitMethod.body),
                     isAbstract = false,
                     owner = struct.name,
                     traitName = trait.name,

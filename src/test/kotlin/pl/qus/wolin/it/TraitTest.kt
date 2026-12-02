@@ -375,6 +375,65 @@ class TraitTest {
         assertEquals(6, bytes[0].toInt() and 0xFF)
     }
 
+    @Test fun `a default body calls the implementor's own method`() {
+        val bytes = runProgram(
+            """
+            trait Shape {
+                fun area(): uword
+                fun twice(): uword { return this.area() * 2 }
+            }
+            struct A { var w: ubyte }
+            struct B { var w: ubyte
+                       var h: ubyte }
+            impl A : Shape { fun area(): uword { return this.w.toUword() } }
+            impl B : Shape { fun area(): uword { return this.w.toUword() * this.h.toUword() } }
+            var a: A
+            var b: B
+            var shapes: Shape[ubyte, 2]
+            fun main() {
+                a.w = 3
+                b.w = 3
+                b.h = 4
+                shapes[0] = a
+                shapes[1] = b
+                var out: ubyte^0x400 = 0
+                out = (shapes[0].twice() + shapes[1].twice()).toUbyte()
+                while (true) {}
+            }
+            """
+        )
+        // A.twice = 3 * 2 = 6, B.twice = (3 * 4) * 2 = 24 -> 30.
+        assertEquals(30, bytes[0].toInt() and 0xFF)
+    }
+
+    @Test fun `a default body reads the right field offset`() {
+        val bytes = runProgram(
+            """
+            trait HasValue { fun value(): ubyte { return this.v } }
+            struct P { var pad: ubyte
+                       var v: ubyte }
+            struct Q { var v: ubyte }
+            impl P : HasValue { }
+            impl Q : HasValue { }
+            var p: P
+            var q: Q
+            var values: HasValue[ubyte, 2]
+            fun main() {
+                p.pad = 200
+                p.v = 7
+                q.v = 9
+                values[0] = p
+                values[1] = q
+                var out: ubyte^0x400 = 0
+                out = values[0].value() + values[1].value()
+                while (true) {}
+            }
+            """
+        )
+        // `v` is at offset 1 in P and offset 0 in Q.
+        assertEquals(16, bytes[0].toInt() and 0xFF)
+    }
+
     @Test fun `a struct holds a trait field after another field`() {
         val bytes = runProgram(
             """

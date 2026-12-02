@@ -13,12 +13,14 @@ package demo.traits
 
 import wolin.println
 
-// A required method and a default body. The default is copied into every
-// implementor and checked there, so each keeps its own copy; an impl may
-// override it.
+// A required method, a default body, and a default body that calls the
+// required one. The default is copied into every implementor and checked
+// there, so `twice` reaches that implementor's own `area`; an impl may also
+// override a default.
 trait Shape {
     fun area(): uword
     fun name(): string { return "shape" }
+    fun twice(): uword { return this.area() * 2 }
 }
 
 // A second trait whose method returns the *first* trait. A trait method may
@@ -51,7 +53,7 @@ struct Square {
 
 impl Square : Shape {
     fun area(): uword { return this.side.toUword() * this.side.toUword() }
-    // `name` comes from the trait's default body.
+    // `name` and `twice` come from the trait's default bodies.
 }
 
 impl Rect : Holder { fun held(): Shape { return this } }
@@ -113,7 +115,7 @@ fun main() {
     // One call site, three possible implementations: the vtable picks one.
     var i: ubyte = 0
     while (i < 3) {
-        println("${i} ${shapes[i].name()} area=${shapes[i].area()}")
+        println("${i} ${shapes[i].name()} area=${shapes[i].area()} twice=${shapes[i].twice()}")
         i++
     }
 

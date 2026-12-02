@@ -161,6 +161,40 @@ class TraitIrTest {
         assertTrue(out.contains("call void @\"t.P.bump\"(ptr %"), out)
     }
 
+    @Test fun `a default body resolves against the struct it is copied into`() {
+        val out = ir(
+            "trait Shape { fun area(): uword\n fun twice(): uword { return this.area() * 2 } }\n" +
+                "struct A { var w: ubyte }\n" +
+                "struct B { var w: ubyte\n var h: ubyte }\n" +
+                "impl A : Shape { fun area(): uword { return this.w.toUword() } }\n" +
+                "impl B : Shape { fun area(): uword { return this.w.toUword() * this.h.toUword() } }\n" +
+                "var a: A\nvar b: B\n" +
+                "fun main() { while (true) {} }"
+        )
+        // Each copy of the default body must reach its own implementor's method.
+        val a = out.substringAfter("define i16 @\"t.A.twice\"").substringBefore("}")
+        val b = out.substringAfter("define i16 @\"t.B.twice\"").substringBefore("}")
+        assertTrue(a.contains("call i16 @\"t.A.area\""), a)
+        assertTrue(b.contains("call i16 @\"t.B.area\""), b)
+    }
+
+    @Test fun `a default body reads the field offset of its own struct`() {
+        val out = ir(
+            "trait HasValue { fun value(): ubyte { return this.v } }\n" +
+                "struct P { var pad: ubyte\n var v: ubyte }\n" +
+                "struct Q { var v: ubyte }\n" +
+                "impl P : HasValue { }\n" +
+                "impl Q : HasValue { }\n" +
+                "var p: P\nvar q: Q\n" +
+                "fun main() { while (true) {} }"
+        )
+        // `v` is at offset 1 in P and offset 0 in Q; each copy must use its own.
+        val p = out.substringAfter("define i8 @\"t.P.value\"").substringBefore("}")
+        val q = out.substringAfter("define i8 @\"t.Q.value\"").substringBefore("}")
+        assertTrue(p.contains("i16 1"), p)
+        assertTrue(q.contains("i16 0"), q)
+    }
+
     @Test fun `a trait default body is emitted for the implementor`() {
         val out = ir(
             "trait Shape { fun area(): uword { return this.w.toUword() } }\n" +
