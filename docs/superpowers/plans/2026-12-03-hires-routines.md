@@ -563,8 +563,9 @@ fun main() {
     setKernal(false)
     clear()
 
-    // Concentric rectangles make a tunnel toward the centre.
+    // Growing gaps give the rectangles perspective: a clean tunnel.
     var inset: uword = 0
+    var step: uword = 2
     while (inset < 100) {
         var top: ubyte = inset.toUbyte()
         var bottom: ubyte = (199 - inset).toUbyte()
@@ -573,12 +574,15 @@ fun main() {
         line(inset, bottom, right, bottom)
         line(inset, top, inset, bottom)
         line(right, top, right, bottom)
-        inset = inset + 4
+        inset = inset + step
+        step = step + step
     }
 
-    line(0, 0, 319, 199)
-    line(0, 199, 319, 0)
-    line(160, 0, 160, 199)
+    // Corner rays meet at the vanishing point.
+    line(0, 0, 160, 100)
+    line(0, 199, 160, 100)
+    line(319, 0, 160, 100)
+    line(319, 199, 160, 100)
 
     setKernal(true)
     while (true) {}
