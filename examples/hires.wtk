@@ -28,6 +28,6 @@ fun main() {
     line(319, 0, 160, 100)
     line(319, 199, 160, 100)
 
-    setKernal(true)
+    // Stay in the drawing bank: a static image needs no KERNAL restore.
     while (true) {}
 }
