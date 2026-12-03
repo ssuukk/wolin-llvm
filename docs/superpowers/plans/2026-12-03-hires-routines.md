@@ -562,13 +562,24 @@ fun main() {
     hiresInit(0, 0, 7)
     setKernal(false)
     clear()
-    var i: uword = 0
-    while (i < 200) {
-        plot(i, i.toUbyte())
-        i++
+
+    // Concentric rectangles make a tunnel toward the centre.
+    var inset: uword = 0
+    while (inset < 100) {
+        var top: ubyte = inset.toUbyte()
+        var bottom: ubyte = (199 - inset).toUbyte()
+        var right: uword = 319 - inset
+        line(inset, top, right, top)
+        line(inset, bottom, right, bottom)
+        line(inset, top, inset, bottom)
+        line(right, top, right, bottom)
+        inset = inset + 4
     }
-    line(0, 199, 319, 0)
+
     line(0, 0, 319, 199)
+    line(0, 199, 319, 0)
+    line(160, 0, 160, 199)
+
     setKernal(true)
     while (true) {}
 }
