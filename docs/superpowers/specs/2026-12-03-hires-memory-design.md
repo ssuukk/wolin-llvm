@@ -219,10 +219,10 @@ Codebase64's "Plotting Pixels in HiRes Bitmap" (TWW/Creators), about
 33/34 cycles in hand-written assembly, excluding the call. It uses a
 200-entry row-address table, an X table that maps a pixel X to its byte
 offset, and a bit-mask table. The implementation follows that structure:
-`rowTable[200]` (`uword`), `xTable[256]` (`ubyte`, `floor(x/8)*8`) and
-`bitMask[256]` (`ubyte`, `$80 >> (x & 7)`). X coordinates 256-319 reuse
-the low-byte table and add 256 to the byte offset, the same carry trick
-the article uses. The three tables cost 912 bytes of `.rodata`.
+`rowTable[200]` (`uword`), `xTable[256]` (`ubyte`, `floor(x/8)`) and
+`bitMask[256]` (`ubyte`, `$80 >> (x & 7)`). `xTable` maps the low byte of X to the byte column 0-7; X coordinates
+256-319 add 32 (the second half's column base) to reach columns 32-39.
+The three tables cost 912 bytes of `.rodata`.
 
 The line routine uses the standard Bresenham error form from Codebase64's
 "Lines" (Bitbreaker/Oxyron) and EgonOlsen71's 6502 Bresenham. The

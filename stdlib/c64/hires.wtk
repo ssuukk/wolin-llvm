@@ -147,3 +147,63 @@ fun clear() {
         i++
     }
 }
+
+// Set one pixel. Assumes the caller has called setKernal(false).
+fun plotRaw(x: uword, y: ubyte) {
+    var xl: ubyte = x.toUbyte()
+    var at: uword = rowTable[y] + xTable[xl].toUword()
+    if (x >= 256) {
+        at = at + 32
+    }
+    bitmap[at] = bitmap[at] | bitMask[xl]
+}
+
+// Set one pixel. The caller must wrap the drawing batch:
+//   setKernal(false)
+//   plot(x, y)
+//   setKernal(true)
+fun plot(x: uword, y: ubyte) {
+    plotRaw(x, y)
+}
+
+// Bresenham line, inclusive of both endpoints. Assumes the caller has
+// called setKernal(false); no KERNAL call may happen inside.
+fun line(x0: uword, y0: ubyte, x1: uword, y1: ubyte) {
+    var tx: word = x1.toWord()
+    var ty: word = y1.toWord()
+    var x: word = x0.toWord()
+    var y: word = y0.toWord()
+
+    var dx: word = tx - x
+    var dy: word = ty - y
+    var sx: word = 1
+    var sy: word = 1
+    if (dx < 0) {
+        sx = -1
+        dx = -dx
+    }
+    if (dy < 0) {
+        sy = -1
+        dy = -dy
+    }
+
+    var ndy: word = -dy
+    var err: word = dx - dy
+    while (true) {
+        plotRaw(x.toUword(), y.toUbyte())
+        if (x == tx) {
+            if (y == ty) {
+                break
+            }
+        }
+        var e2: word = err * 2
+        if (e2 >= ndy) {
+            err = err + ndy
+            x = x + sx
+        }
+        if (e2 <= dx) {
+            err = err + dx
+            y = y + sy
+        }
+    }
+}

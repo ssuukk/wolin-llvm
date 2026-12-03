@@ -7,6 +7,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.writeText
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 
 /**
@@ -126,6 +127,76 @@ class HiresTest {
         assertEquals(0, mem[3].toInt(), "interrupts must be restored")
     }
 
+    @Test fun `plot lands on both sides of the 256 boundary`() {
+        val prg = compileHires(
+            """
+            package app
+            import c64.hires.*
+            fun main() {
+                hiresInit(0, 0, 7)
+                setKernal(false)
+                plot(0, 0)
+                plot(7, 0)
+                plot(8, 0)
+                plot(255, 0)
+                plot(256, 0)
+                plot(319, 199)
+                while (true) {}
+            }
+            """.trimIndent(),
+        )
+        val actual = ViceRunner().run(prg, 0xe000, 0xff3f)
+        val expected = expectedBytes(
+            listOf(0 to 0, 7 to 0, 8 to 0, 255 to 0, 256 to 0, 319 to 199),
+        )
+        assertContentEquals(expected, actual)
+    }
+
+    @Test fun `plot read-modify-write preserves the other bits`() {
+        val prg = compileHires(
+            """
+            package app
+            import c64.hires.*
+            fun main() {
+                hiresInit(0, 0, 7)
+                setKernal(false)
+                plot(0, 0)
+                plot(1, 0)
+                while (true) {}
+            }
+            """.trimIndent(),
+        )
+        val mem = ViceRunner().run(prg, 0xe000, 0xe000)
+        assertEquals(0xc0, mem[0].toInt() and 0xff)
+    }
+
+    @Test fun `line draws horizontal, vertical, diagonal and reverse lines`() {
+        val prg = compileHires(
+            """
+            package app
+            import c64.hires.*
+            fun main() {
+                hiresInit(0, 0, 7)
+                setKernal(false)
+                line(0, 0, 7, 0)
+                line(0, 1, 0, 8)
+                line(0, 10, 7, 17)
+                line(7, 20, 0, 27)
+                line(100, 100, 100, 100)
+                while (true) {}
+            }
+            """.trimIndent(),
+        )
+        val pixels = mutableListOf<Pair<Int, Int>>()
+        for (x in 0..7) pixels += x to 0
+        for (y in 1..8) pixels += 0 to y
+        for (i in 0..7) pixels += i to 10 + i
+        for (i in 0..7) pixels += (7 - i) to 20 + i
+        pixels += 100 to 100
+        val actual = ViceRunner().run(prg, 0xe000, 0xff3f)
+        assertContentEquals(expectedBytes(pixels), actual)
+    }
+
     @Test fun `clear zeros 8000 bytes and leaves the tail alone`() {
         val prg = compileHires(
             """
@@ -152,6 +223,16 @@ class HiresTest {
             assertEquals(0, mem[i].toInt(), "bitmap byte $i after clear")
         }
         assertEquals(0x5a, mem[16].toInt() and 0xff, "the byte at \$ff40 must survive clear")
+    }
+
+    /** The 8000-byte bitmap for the given pixels, using the hires layout. */
+    private fun expectedBytes(pixels: List<Pair<Int, Int>>): ByteArray {
+        val mem = ByteArray(8000)
+        for ((x, y) in pixels) {
+            val at = y * 40 + x / 8
+            mem[at] = (mem[at].toInt() or (0x80 shr (x % 8))).toByte()
+        }
+        return mem
     }
 
     /** Compiles a hires program with the library and the tables. */

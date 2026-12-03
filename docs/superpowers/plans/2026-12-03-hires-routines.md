@@ -25,7 +25,7 @@
 
 ## Review Focus
 
-- The `x = 255` / `x = 256` boundary: `plot` must use the low-byte X table and add 256 to the byte offset only for the second half.
+- The `x = 255` / `x = 256` boundary: `plot` must map both X values to byte columns 31 and 32; the second half adds 32.
 - `setKernal` state: `false` leaves the KERNAL out and interrupts disabled; `true` restores the saved banking and the caller's original interrupt state.
 - Read-modify-write: two plots in the same byte must preserve both bits.
 - `line` direction: reverse, vertical, horizontal and single-point lines must hit the same pixels as the forward form.
@@ -161,7 +161,7 @@ python3 - <<'PY'
 from pathlib import Path
 
 rows = [y * 40 for y in range(200)]
-xs = [(x // 8) * 8 for x in range(256)]
+xs = [x // 8 for x in range(256)]
 masks = [0x80 >> (x % 8) for x in range(256)]
 
 def table(name, typ, values, fmt=str):
@@ -185,7 +185,7 @@ Path("stdlib/c64/hires_tables.wtk").write_text(text)
 PY
 ```
 
-`hires_tables.wtk` has 912 bytes of tables. `rowTable[y] = y*40`, `xTable[x] = (x/8)*8`, `bitMask[x] = 0x80 >> (x & 7)`.
+`hires_tables.wtk` has 912 bytes of tables. `rowTable[y] = y*40`, `xTable[x] = x/8`, `bitMask[x] = 0x80 >> (x & 7)`.
 
 - [ ] **Step 2: Write the failing init/banking/restore/clear tests**
 
@@ -498,7 +498,7 @@ Expected: FAIL because `plot` and `line` are unresolved.
 fun plotRaw(x: uword, y: ubyte) {
     var xl: ubyte = x.toUbyte()
     var at: uword = rowTable[y] + xTable[xl].toUword()
-    if (x >= 256) { at = at + 256 }
+    if (x >= 256) { at = at + 32 }
     bitmap[at] = bitmap[at] | bitMask[xl]
 }
 
