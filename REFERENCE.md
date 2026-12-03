@@ -924,6 +924,20 @@ wolinc stdlib/c64/kernal.wtk stdlib/c64/vic.wtk stdlib/c64/sid.wtk stdlib/c64/ci
   what was written: the control registers show the timers' running state in
   their start bit, and the interrupt control register is a flag register
   that clears its flags when read.
+- `c64/hires.wtk` (`package c64.hires`) and `c64/hires_tables.wtk` — the
+  bitmap library and its lookup tables. They require `--hires`: code lives
+  in `$0801-$BFFF`, the stack in `$C000-$CFFF`, I/O stays at
+  `$D000-$DFFF`, and the bitmap occupies `$E000-$FFFF` (8000 bytes from
+  `$E000`, with `$FF40-$FFFF` reserved). `hiresInit(border, background,
+  foreground)` selects VIC bank 3, bitmap mode and the `$DC00` screen
+  matrix, and saves `$01`, `$D011`, `$D016`, `$D018`, `$D020`, `$D021`,
+  `$DD00` and `$CC`; `hiresDone()` restores them. `clear()` zeroes the
+  8000 bitmap bytes and works with the KERNAL mapped in or out.
+  `plot(x, y)` and `line(x0, y0, x1, y1)` read the bitmap, so the KERNAL
+  must be out: call `setKernal(false)` before the drawing batch and
+  `setKernal(true)` after it. `setKernal(true)` restores the caller's
+  interrupt state. Coordinates are not clipped; valid X is 0-319 and Y is
+  0-199.
 
 ```wtk
 package app

@@ -67,6 +67,7 @@ wolinc [options] <file.wtk>...
       --keep-ir           keep the .ll next to the .prg
       --rust-archive <f>  link a Rust archive into the program (repeatable)
       --rust-map <file>   symbol map: '<wolin symbol> = <rust symbol>' per line
+      --hires             link with the hi-res memory map
 ```
 
 Every link writes `<output>.map` next to the `.prg`: symbol addresses, sizes,

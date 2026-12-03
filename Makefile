@@ -13,10 +13,12 @@
 GRADLE := ./gradlew
 MAIN := pl.qus.wolin.driver.MainKt
 STDLIB := stdlib/c64/kernal.wtk stdlib/c64/vic.wtk stdlib/c64/cia.wtk stdlib/wolin/screen.wtk
+HIRES_STDLIB := stdlib/c64/hires_tables.wtk stdlib/c64/hires.wtk
 COMPILER_SRC := $(wildcard build.gradle.kts settings.gradle.kts gradle.properties) \
                 $(shell find src/main -type f 2>/dev/null)
 SOURCES := $(wildcard examples/*.wtk)
 PROGRAMS := $(SOURCES:.wtk=.prg)
+REGULAR_PROGRAMS := $(filter-out examples/hires.prg,$(PROGRAMS))
 
 .DEFAULT_GOAL := all
 .PHONY: all clean
@@ -25,9 +27,15 @@ all: $(PROGRAMS)
 
 # Every example links the same stdlib files. The compiler sources are a
 # prerequisite, so a compiler change relinks the programs.
-$(PROGRAMS): examples/%.prg: examples/%.wtk $(STDLIB) $(COMPILER_SRC)
+$(REGULAR_PROGRAMS): examples/%.prg: examples/%.wtk $(STDLIB) $(COMPILER_SRC)
 	$(GRADLE) -q compileKotlin
 	java -cp "$$($(GRADLE) -q printClasspath)" $(MAIN) $(STDLIB) $< -o $@
+
+# The hires example uses its own memory map and library. This explicit rule
+# wins over the pattern rule above.
+examples/hires.prg: examples/hires.wtk $(HIRES_STDLIB) $(COMPILER_SRC)
+	$(GRADLE) -q compileKotlin
+	java -cp "$$($(GRADLE) -q printClasspath)" $(MAIN) --hires $(HIRES_STDLIB) $< -o $@
 
 clean:
 	rm -f examples/*.prg examples/*.prg.map
