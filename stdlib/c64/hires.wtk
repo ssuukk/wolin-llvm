@@ -1,0 +1,149 @@
+package c64.hires
+
+// Hi-res bitmap mode for VIC bank 3.
+//
+// The bitmap is at $e000-$ffff, the 8000 bytes under the KERNAL ROM. The
+// CPU writes through the ROM into that RAM, but reads see the ROM: plot and
+// line therefore need the KERNAL banked out. The caller wraps a drawing
+// batch with setKernal(false) / setKernal(true).
+//
+// The video matrix is at $dc00-$dfff under I/O and is written only at init,
+// with all RAM mapped. Colour RAM stays at $d800-$dbff.
+
+const val HIRES_WIDTH: uword = 320
+const val HIRES_HEIGHT: ubyte = 200
+const val HIRES_BITMAP_BYTES: uword = 8000
+
+// --- Fixed windows ---
+
+var bitmap: ubyte[uword]^0xe000
+var colourRam: ubyte[uword]^0xd800
+var videoMatrix: ubyte[uword]^0xdc00
+
+var cpuPort: ubyte^0x0001
+var controlRegister1: ubyte^0xd011
+var controlRegister2: ubyte^0xd016
+var memoryPointers: ubyte^0xd018
+var borderColor: ubyte^0xd020
+var backgroundColor0: ubyte^0xd021
+var cia2PortA: ubyte^0xdd00
+var cursorBlink: ubyte^0x00cc
+var interruptMask: bool^CPU.I
+
+// --- Saved state ---
+
+var savedPort: ubyte
+var savedControl1: ubyte
+var savedControl2: ubyte
+var savedMemoryPointers: ubyte
+var savedCia2PortA: ubyte
+var savedBorder: ubyte
+var savedBackground: ubyte
+var savedCursorBlink: ubyte
+
+// $01 values: KERNAL out with I/O in, and all RAM.
+var bankIn: ubyte
+var bankOut: ubyte
+var allRam: ubyte
+var kernalOut: bool = false
+var irqWasEnabled: bool = false
+
+// Set up VIC bank 3, the bitmap and the colour RAM, then leave the KERNAL
+// mapped in. The caller must call this before setKernal, plot or line.
+fun hiresInit(border: ubyte, background: ubyte, foreground: ubyte) {
+    interruptMask = true
+
+    savedPort = cpuPort
+    savedControl1 = controlRegister1
+    savedControl2 = controlRegister2
+    savedMemoryPointers = memoryPointers
+    savedCia2PortA = cia2PortA
+    savedBorder = borderColor
+    savedBackground = backgroundColor0
+    savedCursorBlink = cursorBlink
+
+    bankIn = savedPort
+    bankOut = (savedPort & 0xf8) | 0x35
+    allRam = (savedPort & 0xf8) | 0x34
+
+    // Blank the display while the VIC layout changes.
+    controlRegister1 = 0
+    cia2PortA = cia2PortA & 0xfc
+    memoryPointers = 0x78
+    borderColor = border
+    backgroundColor0 = background
+
+    // Writes reach the RAM under the KERNAL; reads are not needed here.
+    var i: uword = 0
+    while (i < HIRES_BITMAP_BYTES) {
+        bitmap[i] = 0
+        i++
+    }
+    i = 0
+    while (i < 1000) {
+        colourRam[i] = foreground
+        i++
+    }
+
+    // The matrix is under I/O, so it needs all RAM, not just KERNAL out.
+    cpuPort = allRam
+    i = 0
+    while (i < 8) {
+        videoMatrix[i + 0x3f8] = 0
+        i++
+    }
+    cpuPort = bankIn
+
+    controlRegister2 = 0x08
+    controlRegister1 = 0x3b
+    cursorBlink = 1
+    interruptMask = false
+}
+
+// Restore the registers saved by hiresInit and leave text mode.
+fun hiresDone() {
+    interruptMask = true
+    cursorBlink = savedCursorBlink
+    cia2PortA = savedCia2PortA
+    memoryPointers = savedMemoryPointers
+    controlRegister2 = savedControl2
+    controlRegister1 = savedControl1
+    borderColor = savedBorder
+    backgroundColor0 = savedBackground
+    cpuPort = savedPort
+    kernalOut = false
+    interruptMask = false
+}
+
+// Bank the KERNAL out (false) or in (true).
+//
+// false disables interrupts and leaves them disabled; the KERNAL ROM is
+// gone, and RAM at $fffa-$ffff has no vectors. true restores the KERNAL and
+// re-enables interrupts only if they were enabled before false was called.
+// Repeated false calls do not overwrite that saved state.
+fun setKernal(visible: bool) {
+    if (visible) {
+        cpuPort = bankIn
+        if (kernalOut && irqWasEnabled) {
+            interruptMask = false
+        }
+        kernalOut = false
+    } else {
+        if (!kernalOut) {
+            irqWasEnabled = !interruptMask
+            kernalOut = true
+        }
+        interruptMask = true
+        cpuPort = bankOut
+    }
+}
+
+// Zero the 8000 bitmap bytes. This is write-only, so it works with the
+// KERNAL in or out.
+fun clear() {
+    var i: uword = 0
+    while (i < HIRES_BITMAP_BYTES) {
+        bitmap[i] = 0
+        i++
+    }
+}
