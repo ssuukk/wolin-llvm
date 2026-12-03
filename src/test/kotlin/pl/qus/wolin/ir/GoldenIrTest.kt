@@ -27,6 +27,18 @@ class GoldenIrTest {
         assertTrue(ir.contains("inttoptr (i64 53280 to i8*)"), ir)
     }
 
+    @Test fun `a fixed address read is volatile`() {
+        val src = """
+            fun f(): ubyte {
+                var out: ubyte^0x400 = 5
+                var r: ubyte = out
+                return r
+            }
+        """.trimIndent()
+        val ir = CompilerPipeline().compileToIr(src, "t.wtk")
+        assertTrue(ir.contains("load volatile i8"), ir)
+    }
+
     @Test fun `a local fixed address aliases the memory`() {
         val src = """
             fun f(): ubyte {

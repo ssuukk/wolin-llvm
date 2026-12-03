@@ -377,7 +377,9 @@ class ExprEmitter(
         is VarStorage.Param -> s.value
         is VarStorage.Global -> b.instr(ty, "load ${ty.llvmName()}, ptr @${s.name}")
         is VarStorage.Local -> b.instr(ty, "load ${ty.llvmName()}, ptr ${s.ptr.name}")
-        is VarStorage.Fixed -> b.instr(ty, "load ${ty.llvmName()}, ptr ${fixedPtr(s.address, ty).name}")
+        // A hardware register can change between reads; the raster wait
+        // loop depends on seeing every new value.
+        is VarStorage.Fixed -> b.instr(ty, "load volatile ${ty.llvmName()}, ptr ${fixedPtr(s.address, ty).name}")
         is VarStorage.CpuFlag -> CpuAccessors.flagRead(b, s.reg)
     }
 

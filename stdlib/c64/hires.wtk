@@ -23,6 +23,7 @@ var videoMatrix: ubyte[uword]^0xdc00
 var cpuPort: ubyte^0x0001
 var controlRegister1: ubyte^0xd011
 var controlRegister2: ubyte^0xd016
+var rasterLine: ubyte^0xd012
 var memoryPointers: ubyte^0xd018
 var borderColor: ubyte^0xd020
 var backgroundColor0: ubyte^0xd021
@@ -48,6 +49,13 @@ var allRam: ubyte
 var kernalOut: bool = false
 var irqWasEnabled: bool = false
 
+// DEN must only change in vertical blank; a DEN write during a badline
+// trips the VIC's VSP bug and corrupts the display. Line 250 is safely
+// past the 200 visible rows on PAL and inside NTSC's vertical blank.
+fun waitVblank() {
+    while (rasterLine < 250) {}
+}
+
 // Set up VIC bank 3, the bitmap and the colour RAM, then leave the KERNAL
 // mapped in. The caller must call this before setKernal, plot or line.
 fun hiresInit(border: ubyte, background: ubyte, foreground: ubyte) {
@@ -67,6 +75,7 @@ fun hiresInit(border: ubyte, background: ubyte, foreground: ubyte) {
     allRam = (savedPort & 0xf8) | 0x34
 
     // Blank the display while the VIC layout changes.
+    waitVblank()
     controlRegister1 = 0
     cia2PortA = cia2PortA & 0xfc
     memoryPointers = 0x78
@@ -95,6 +104,7 @@ fun hiresInit(border: ubyte, background: ubyte, foreground: ubyte) {
     cpuPort = bankIn
 
     controlRegister2 = 0x08
+    waitVblank()
     controlRegister1 = 0x3b
     cursorBlink = 1
     interruptMask = false
@@ -107,6 +117,7 @@ fun hiresDone() {
     cia2PortA = savedCia2PortA
     memoryPointers = savedMemoryPointers
     controlRegister2 = savedControl2
+    waitVblank()
     controlRegister1 = savedControl1
     borderColor = savedBorder
     backgroundColor0 = savedBackground
