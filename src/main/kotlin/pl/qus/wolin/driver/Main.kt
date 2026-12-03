@@ -23,6 +23,7 @@ wolinc [options] <file.wtk>...
   -S, --sdk <dir>         llvm-mos SDK path (overrides discovery)
       --target <name>     c64 (default)
       --keep-ir           keep the .ll next to the .prg
+      --hires             link with the hi-res memory map
       --rust-archive <f>  link a Rust archive into the program (repeatable)
       --rust-map <file>   symbol map: '<wolin symbol> = <rust symbol>' per line
 """
@@ -39,6 +40,8 @@ private data class Options(
     val rustArchives: List<Path> = emptyList(),
     /** The symbol map tying Wolin external functions to Rust symbols. */
     val rustMap: Path? = null,
+    /** Link with the hi-res memory map. */
+    val hires: Boolean = false,
 )
 
 /**
@@ -74,6 +77,7 @@ private fun parseArgs(args: List<String>): Options? {
     var sdk: String? = null
     var target = "c64"
     var keepIr = false
+    var hires = false
     var rustMap: Path? = null
     var i = 0
     while (i < args.size) {
@@ -85,6 +89,7 @@ private fun parseArgs(args: List<String>): Options? {
             "-S", "--sdk" -> { if (i + 1 >= args.size) return null; i++; sdk = args[i] }
             "--target" -> { if (i + 1 >= args.size) return null; i++; target = args[i] }
             "--keep-ir" -> keepIr = true
+            "--hires" -> hires = true
             "--rust-archive" -> {
                 if (i + 1 >= args.size) return null
                 i++
@@ -98,7 +103,7 @@ private fun parseArgs(args: List<String>): Options? {
         }
         i++
     }
-    return Options(inputs, output, debug, emitIr, sdk, target, keepIr, rustArchives, rustMap)
+    return Options(inputs, output, debug, emitIr, sdk, target, keepIr, rustArchives, rustMap, hires)
 }
 
 private fun run(opts: Options): Int {
@@ -130,7 +135,9 @@ private fun run(opts: Options): Int {
         return 0
     }
     val workDir = Files.createTempDirectory("wolinc")
-    val llFiles = compileToPrgFile(opts.inputs, output, sdk, workDir, opts.rustArchives, opts.rustMap)
+    val llFiles = compileToPrgFile(
+        opts.inputs, output, sdk, workDir, opts.rustArchives, opts.rustMap, opts.hires,
+    )
     if (llFiles == null) {
         workDir.deleteRecursively()
         return 1
@@ -161,6 +168,7 @@ internal fun compileToPrgFile(
     workDir: Path,
     rustArchives: List<Path> = emptyList(),
     rustMap: Path? = null,
+    hires: Boolean = false,
 ): List<Path>? {
     val compiled = compileFiles(inputs) ?: return null
     val llFiles = writeIrFiles(compiled, workDir)
@@ -198,8 +206,18 @@ internal fun compileToPrgFile(
             return null
         }
     }
+    val hiresScript = if (hires) {
+        val script = Path.of("stdlib/link/c64-hires.ld")
+        if (!Files.exists(script)) {
+            System.err.println("error: hires linker script not found: $script")
+            return null
+        }
+        script
+    } else {
+        null
+    }
     try {
-        linker.link(llFiles, output, workDir, rustArchives, map)
+        linker.link(llFiles, output, workDir, rustArchives, map, hiresScript)
     } catch (e: IllegalStateException) {
         System.err.println(e.message)
         return null

@@ -2,6 +2,7 @@ package pl.qus.wolin.driver
 
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption
 
 /**
  * Runs the SDK's `mos-c64-clang` to validate IR and link modules.
@@ -48,12 +49,23 @@ class Linker(private val sdk: Sdk) {
         workDir: Path,
         archives: List<Path> = emptyList(),
         rustMap: RustMap = RustMap(emptyList()),
+        linkerScript: Path? = null,
     ) {
         val map = output.resolveSibling(output.fileName.toString() + ".map")
+        // The SDK linker is invoked with `-Tlink.ld`. A `link.ld` in a
+        // directory passed earlier with -L wins the search, so copying the
+        // script there replaces the default map without touching the SDK.
+        val scriptArgs = if (linkerScript != null) {
+            Files.copy(linkerScript, workDir.resolve("link.ld"), StandardCopyOption.REPLACE_EXISTING)
+            listOf("-Wl,-L,${workDir.toAbsolutePath()}")
+        } else {
+            emptyList()
+        }
         run(
             listOf("-O2") + llFiles.map { it.toString() } +
                 archives.map { it.toString() } +
                 rustMap.defsymArguments().map { "-Wl,$it" } +
+                scriptArgs +
                 listOf("-o", output.toString(), "-Wl,-Map=$map"),
             workDir,
         )

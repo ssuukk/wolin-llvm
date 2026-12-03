@@ -92,6 +92,47 @@ class CliTest {
         )
     }
 
+    @Test fun `hires keeps the program below C000`() {
+        val dir = tempDir()
+        val src = dir.resolve("t.wtk")
+        src.writeText("fun main() { while (true) {} }")
+        val prg = dir.resolve("t.prg")
+        val rc = runCli(listOf("--hires", "-o", prg.toString(), src.toString()))
+        assertEquals(0, rc, errOutput)
+        val map = dir.resolve("t.prg.map").readText()
+        assertTrue(map.contains("__stack = 0xD000"), map)
+        val bss = Regex("(?m)^\\s*([0-9a-f]+)\\s+[0-9a-f]+\\s+[0-9a-f]+\\s+1\\s+\\.bss\\s*$")
+            .find(map)?.groupValues?.get(1)?.toInt(16)
+        assertTrue(bss != null && bss < 0xC000, "the hires .bss must stay below \$C000:\n$map")
+    }
+
+    @Test fun `hires rejects a program that overflows the 46K region`() {
+        val dir = tempDir()
+        val src = dir.resolve("t.wtk")
+        src.writeText(
+            """
+            var pad: ubyte[uword, 47500]
+            var src: ubyte^0x0401
+            var src2: ubyte^0x0402
+            var out: ubyte^0x0400
+            fun main() {
+                var i: uword = src.toUword()
+                var j: uword = src2.toUword()
+                pad[i] = 1
+                out = pad[j]
+                while (true) {}
+            }
+            """.trimIndent(),
+        )
+        val prg = dir.resolve("t.prg")
+        val rc = runCli(listOf("--hires", "-o", prg.toString(), src.toString()))
+        assertNotEquals(0, rc)
+        assertTrue(errOutput.contains("will not fit in region 'ram'"), errOutput)
+        // The same program fits the default $0801-$CFFF region.
+        val rcDefault = runCli(listOf("-o", prg.toString(), src.toString()))
+        assertEquals(0, rcDefault, errOutput)
+    }
+
     @Test fun `the link map path supports directories with spaces`() {
         val dir = tempDir().resolve("with space")
         Files.createDirectories(dir)
