@@ -40,6 +40,26 @@ class CpuFlagVarTest {
         assertEquals(3, bytes[0].toInt() and 0xFF)
     }
 
+    @Test fun `the interrupt flag reads true after sei`() {
+        val bytes = runProgram(
+            """
+            var maskInterrupts: bool^CPU.I
+
+            fun main() {
+                var out: ubyte^0x400
+                maskInterrupts = true
+                if (maskInterrupts) {
+                    out = 1
+                } else {
+                    out = 0
+                }
+                while (true) {}
+            }
+            """.trimIndent()
+        )
+        assertEquals(1, bytes[0].toInt() and 0xFF)
+    }
+
     @Test fun `the flag lowering emits sei and cli`() {
         val ir = emitIr(
             """

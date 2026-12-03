@@ -116,14 +116,14 @@ object CpuAccessors {
     }
 
     /**
-     * The status-register bit of a flag register: [flagMask]("CPU.I") is 0x40.
+     * The status-register bit of a flag register: [flagMask]("CPU.I") is 0x04.
      *
      * A flag is a single bit in P; a variable pinned to one of these names
      * (`CPU.C`, `CPU.I`, `CPU.N`, `CPU.Z`) reads that bit as a `bool`.
      */
     fun flagMask(reg: String): Int = when (reg) {
         "CPU.C" -> 0x01
-        "CPU.I" -> 0x40
+        "CPU.I" -> 0x04
         "CPU.N" -> 0x80
         "CPU.Z" -> 0x02
         else -> throw error("No flag accessor for register $reg")
