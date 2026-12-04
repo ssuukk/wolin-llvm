@@ -255,7 +255,7 @@ fun main() {
 }
 ```
 
-Read `$D011-$D021` and `$D800-$D80F` with `ViceRunner`, and `$0400-$0401` with a second run. Assert:
+Read `$D011-$D021`, `$DC00-$DC0F` and `$0400-$0401` with `ViceRunner`. Assert:
 
 ```kotlin
 assertEquals(0x3b, at(0xd011) and 0x7f)   // BMM|DEN|RSEL|YSCROLL
@@ -263,7 +263,7 @@ assertEquals(0x08, at(0xd016))            // CSEL, no multicolour, no scroll
 assertEquals(0x78, at(0xd018))            // matrix $DC00, bitmap $E000
 assertEquals(0x00, at(0xd020))            // border
 assertEquals(0x00, at(0xd021))            // background
-assertEquals(0x07, at(0xd800))            // colour RAM foreground
+assertEquals(0x70, at(0xdc00))            // matrix: fg 7, bg 0
 assertEquals(0x01, low[0])                // cursor blink off
 assertEquals(0x00, low[1] and 0x03)       // VIC bank 3
 ```
@@ -350,8 +350,8 @@ const val HIRES_HEIGHT: ubyte = 200
 const val HIRES_BITMAP_BYTES: uword = 8000
 
 var bitmap: ubyte[uword]^0xe000
-var colourRam: ubyte[uword]^0xd800
 var videoMatrix: ubyte[uword]^0xdc00
+var spriteEnable: ubyte^0xd015
 var cpuPort: ubyte^0x0001
 var controlRegister1: ubyte^0xd011
 var controlRegister2: ubyte^0xd016
@@ -381,12 +381,12 @@ var irqWasEnabled: bool = false
 1. `interruptMask = true`; save the eight registers above.
 2. `bankIn = savedPort`; `bankOut = (savedPort & 0xf8) | 0x35` (KERNAL out, I/O in); `allRam = (savedPort & 0xf8) | 0x34` (I/O out too).
 3. Blank the display (`controlRegister1 = 0`), select VIC bank 3 (`cia2PortA = (cia2PortA & 0xfc)`), set `memoryPointers = 0x78`.
-4. Zero the 8000 bitmap bytes and fill the first 1000 colour-RAM cells with `foreground`.
-5. With `cpuPort = allRam`, zero `videoMatrix[0x3f8 + i]` for `i = 0..7`; restore `cpuPort = bankIn`.
+4. Zero the 8000 bitmap bytes.
+5. With `cpuPort = allRam`, fill the 1000 video-matrix bytes with `(foreground * 16) | background` and disable sprites; restore `cpuPort = bankIn`.
 6. Set `controlRegister2 = 0x08`, `controlRegister1 = 0x3b`, `borderColor = border`, `backgroundColor0 = background`, `cursorBlink = 1`.
 7. `interruptMask = false`.
 
-`hiresDone()`: `interruptMask = true`; restore `cursorBlink`, `cia2PortA`, `memoryPointers`, `controlRegister2`, `controlRegister1`, `borderColor`, `backgroundColor0`, then `cpuPort = savedPort`, `kernalOut = false`; `interruptMask = false`.
+`hiresDone()`: `interruptMask = true`; restore `spriteEnable`, `cursorBlink`, `cia2PortA`, `memoryPointers`, `controlRegister2`, `controlRegister1`, `borderColor`, `backgroundColor0`, then `cpuPort = savedPort`, `kernalOut = false`; `interruptMask = false`.
 
 `setKernal(visible: bool)`:
 

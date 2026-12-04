@@ -51,6 +51,10 @@ class HiresTest {
                 hiresInit(0, 0, 7)
                 out[0] = cursorBlink
                 out[1] = cia2PortA
+                cpuPort = allRam
+                out[2] = videoMatrix[0]
+                cpuPort = bankIn
+                out[3] = spriteEnable
                 while (true) {}
             }
             """.trimIndent(),
@@ -65,7 +69,8 @@ class HiresTest {
         assertEquals(0x78, at(0xd018) and 0xfe, "\$d018 memory pointers")
         assertEquals(0x00, at(0xd020) and 0x0f, "border")
         assertEquals(0x00, at(0xd021) and 0x0f, "background")
-        assertEquals(0x07, at(0xd800) and 0x0f, "colour RAM foreground")
+        assertEquals(0x70, at(0x0402), "screen matrix colour: fg 7, bg 0")
+        assertEquals(0x00, at(0x0403), "sprites disabled")
     }
 
     @Test fun `hires done restores the saved state`() {

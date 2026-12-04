@@ -150,7 +150,6 @@ const val HIRES_HEIGHT: ubyte = 200
 const val HIRES_BITMAP_BYTES: uword = 8000
 
 var bitmap: ubyte[uword]^0xe000
-var colourRam: ubyte[uword]^0xd800
 var videoMatrix: ubyte[uword]^0xdc00
 ```
 
@@ -159,9 +158,9 @@ and `% 8` (LLVM lowers unsigned division by 8 to a shift) and an 8-byte
 mask table.
 
 State saved by `hiresInit` and restored by `hiresDone`: `$01`, `$d011`
-(control 1), `$d016` (control 2), `$d018` (memory pointers), `$d020`
-(border), `$d021` (background), `$dd00` (CIA2 port A) and `$cc` (KERNAL
-cursor-blink switch).
+(control 1), `$d015` (sprite enable), `$d016` (control 2), `$d018`
+(memory pointers), `$d020` (border), `$d021` (background), `$dd00`
+(CIA2 port A) and `$cc` (KERNAL cursor-blink switch).
 
 `hiresInit(border, background, foreground)`:
 
@@ -171,10 +170,12 @@ cursor-blink switch).
    read-modify-write of `$dd00` bits 0-1, set `$d018 = $78`.
 4. Clear the 8000 bitmap bytes to 0. This is a plain write with KERNAL
    mapped in; the stores land in RAM under the KERNAL. No banking.
-5. Fill colour RAM `$d800-$dbe7` with `foreground`.
-6. Zero the eight sprite pointers at `$dff8-$dfff` with I/O banked out
-   (`SEI`, `$01 = $34` with the cassette bits preserved, write, restore
-   `$01`). This is the only step that touches the matrix.
+5. Fill the video matrix `$dc00-$dfff` with `(foreground << 4) | background`
+   with I/O banked out (`$01 = $34` with the cassette bits preserved). In
+   standard bitmap mode this matrix holds the per-8×8-cell foreground
+   (high nibble) and background (low nibble); colour RAM is not used.
+6. Disable sprites (`$d015 = 0`); the matrix's last eight bytes are the
+   sprite pointers.
 7. Set `$d020 = border`, `$d021 = background`.
 8. Set `$d011` to bitmap mode (`BMM | DEN | RSEL | YSCROLL`), `$d016` to
    `CSEL` with no multicolour and no scroll.
@@ -182,8 +183,8 @@ cursor-blink switch).
    write colour RAM.
 10. `CLI`.
 
-`hiresDone()` restores `$cc`, `$dd00`, `$d018`, `$d016`, `$d011`,
-`$d020`, `$d021` and `$01` in the reverse order.
+`hiresDone()` restores `$cc`, `$d015`, `$dd00`, `$d018`, `$d016`,
+`$d011`, `$d020`, `$d021` and `$01` in the reverse order.
 
 Drawing routines (the approved phase-1 set):
 
@@ -262,8 +263,9 @@ References:
    back, and stores the results where VICE can read them. This pins the
    hardware behaviour the layout depends on.
 3. **Init.** `hiresInit` selects VIC bank 3, writes `$d018 = $78`,
-   sets bitmap mode, sets the border/background, fills colour RAM, and
-   disables the cursor blink. VICE reads the registers and memory.
+   sets bitmap mode, sets the border/background, fills the video matrix
+   with the per-cell colours, and disables the cursor blink. VICE reads the
+   registers and memory.
 4. **Clear.** After `hiresInit`, a test writes a nonzero byte into the
    bitmap, calls `clear()`, and VICE reads 0. The byte at `$ff40` is
    untouched.

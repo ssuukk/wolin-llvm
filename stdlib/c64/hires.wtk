@@ -17,13 +17,13 @@ const val HIRES_BITMAP_BYTES: uword = 8000
 // --- Fixed windows ---
 
 var bitmap: ubyte[uword]^0xe000
-var colourRam: ubyte[uword]^0xd800
 var videoMatrix: ubyte[uword]^0xdc00
 
 var cpuPort: ubyte^0x0001
 var controlRegister1: ubyte^0xd011
 var controlRegister2: ubyte^0xd016
 var rasterLine: ubyte^0xd012
+var spriteEnable: ubyte^0xd015
 var memoryPointers: ubyte^0xd018
 var borderColor: ubyte^0xd020
 var backgroundColor0: ubyte^0xd021
@@ -41,6 +41,7 @@ var savedCia2PortA: ubyte
 var savedBorder: ubyte
 var savedBackground: ubyte
 var savedCursorBlink: ubyte
+var savedSpriteEnable: ubyte
 
 // $01 values: KERNAL out with I/O in, and all RAM.
 var bankIn: ubyte
@@ -56,8 +57,9 @@ fun waitVblank() {
     while (rasterLine < 250) {}
 }
 
-// Set up VIC bank 3, the bitmap and the colour RAM, then leave the KERNAL
-// mapped in. The caller must call this before setKernal, plot or line.
+// Set up VIC bank 3, the bitmap and the screen-matrix colours, then leave
+// the KERNAL mapped in. The caller must call this before setKernal, plot or
+// line.
 fun hiresInit(border: ubyte, background: ubyte, foreground: ubyte) {
     interruptMask = true
 
@@ -69,6 +71,7 @@ fun hiresInit(border: ubyte, background: ubyte, foreground: ubyte) {
     savedBorder = borderColor
     savedBackground = backgroundColor0
     savedCursorBlink = cursorBlink
+    savedSpriteEnable = spriteEnable
 
     bankIn = savedPort
     bankOut = (savedPort & 0xf8) | 0x35
@@ -88,17 +91,15 @@ fun hiresInit(border: ubyte, background: ubyte, foreground: ubyte) {
         bitmap[i] = 0
         i++
     }
-    i = 0
-    while (i < 1000) {
-        colourRam[i] = foreground
-        i++
-    }
-
-    // The matrix is under I/O, so it needs all RAM, not just KERNAL out.
+    // In standard bitmap mode the screen matrix holds the per-cell colours:
+    // high nibble foreground, low nibble background. The matrix is under I/O,
+    // so it needs all RAM, not just KERNAL out. Its last eight bytes double
+    // as sprite pointers; sprites stay off.
+    spriteEnable = 0
     cpuPort = allRam
     i = 0
-    while (i < 8) {
-        videoMatrix[i + 0x3f8] = 0
+    while (i < 1000) {
+        videoMatrix[i] = (foreground * 16) | background
         i++
     }
     cpuPort = bankIn
@@ -113,6 +114,7 @@ fun hiresInit(border: ubyte, background: ubyte, foreground: ubyte) {
 // Restore the registers saved by hiresInit and leave text mode.
 fun hiresDone() {
     interruptMask = true
+    spriteEnable = savedSpriteEnable
     cursorBlink = savedCursorBlink
     cia2PortA = savedCia2PortA
     memoryPointers = savedMemoryPointers
