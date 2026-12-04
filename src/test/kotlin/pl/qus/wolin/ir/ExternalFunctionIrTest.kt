@@ -32,7 +32,7 @@ class ExternalFunctionIrTest {
 
     @Test fun `an ordinary function is still defined`() {
         val ir = ir("fun add(a: uword, b: uword): uword { return a + b }")
-        assertTrue(ir.contains("define i16 @\"t.add\""), ir)
+        assertTrue(ir.contains("define i16 @\"t.add\$u16\$u16\""), ir)
     }
 
     @Test fun `a call to an external function is an ordinary call`() {

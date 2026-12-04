@@ -320,4 +320,74 @@ class TypeCheckerTest {
             typeChecker("fun f(): bool { var x: float = 1.5; return when (x) { -1 -> true else -> false } }")
         }
     }
+
+    @Test fun `shift takes the left operand type`() {
+        fun typeOfLast(src: String): WolinType =
+            typeChecker(src).functions[0].body.filterIsInstance<Ast.LocalDecl>().last().type
+        assertEquals(Types.ubyte, typeOfLast("fun f() { var b: ubyte = 1; var r = b shl 3 }"))
+        assertEquals(Types.uword, typeOfLast("fun f() { var w: uword = 1; var r = w shr 3 }"))
+        assertEquals(Types.byte, typeOfLast("fun f() { var b: byte = 1; var r = b ushr 1 }"))
+    }
+
+    @Test fun `a literal shift count takes the value's type`() {
+        typeChecker("fun f() { var w: uword = 1; var r = w shl 4 }")
+    }
+
+    @Test fun `both shift literals take the value's type`() {
+        val r = typeChecker("fun f() { var r = 0x0100 shl 4 }")
+            .functions[0].body.filterIsInstance<Ast.LocalDecl>().last()
+        assertEquals(Types.uword, r.type)
+    }
+
+    @Test fun `shift rejects mixed operand types`() {
+        assertThrows<SemaException> {
+            typeChecker("fun f() { var w: uword = 1; var n: ubyte = 4; var r = w shl n }")
+        }
+    }
+
+    @Test fun `shift rejects a non-integer operand`() {
+        assertThrows<SemaException> {
+            typeChecker("fun f() { var x: float = 1.5; var r = x shl 1 }")
+        }
+        assertThrows<SemaException> {
+            typeChecker("fun f() { var s: string = \"a\"; var r = s shl 1 }")
+        }
+    }
+
+    @Test fun `a shift count at or beyond the width is rejected`() {
+        assertThrows<SemaException> {
+            typeChecker("fun f() { var b: ubyte = 1; var r = b shl 8 }")
+        }
+        typeChecker("fun f() { var b: ubyte = 1; var r = b shl 7 }")
+        assertThrows<SemaException> {
+            typeChecker("fun f() { var w: uword = 1; var r = w shr 16 }")
+        }
+        typeChecker("fun f() { var w: uword = 1; var r = w shr 15 }")
+    }
+
+    @Test fun `a shift does not widen`() {
+        assertThrows<SemaException> {
+            typeChecker("fun f() { var r: uword = 1 shl 8 }")
+        }
+    }
+
+    @Test fun `a count is not a bit mask`() {
+        assertThrows<SemaException> {
+            typeChecker("fun f() { var b: byte = 1; var r = b shl 0xFF }")
+        }
+        typeChecker("fun f() { var b: byte = 1; var r = b & 0xFF }")
+    }
+
+    @Test fun `a negative shift count is rejected`() {
+        assertThrows<SemaException> {
+            typeChecker("fun f() { var b: byte = 1; var r = b shl -1 }")
+        }
+    }
+
+    @Test fun `a const shift count is range checked`() {
+        assertThrows<SemaException> {
+            typeChecker("fun f() { const val N: ubyte = 8; var b: ubyte = 1; var r = b shl N }")
+        }
+        typeChecker("fun f() { const val N: ubyte = 7; var b: ubyte = 1; var r = b shl N }")
+    }
 }

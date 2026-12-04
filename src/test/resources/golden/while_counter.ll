@@ -1,6 +1,6 @@
 target triple = "mos-c64"
 
-define i16 @"t.loop"() {
+define i16 @"t.loop$"() {
 entry:
   %v0 = alloca i16
   store i16 0, ptr %v0

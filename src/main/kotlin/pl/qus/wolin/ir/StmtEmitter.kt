@@ -133,8 +133,8 @@ class StmtEmitter(
         // reference names the file that declares it. These are declared
         // first: the file's own globals shadow them.
         for (foreign in foreignGlobals) {
-            // A `const` has no storage to name: every use is inlined.
-            if (foreign.decl.isConst) continue
+            // A scalar `const` has no storage to name: every use is inlined.
+            if (foreign.decl.isConst && foreign.decl.type.kind != TypeKind.ARRAY) continue
             val storage = when (val loc = foreign.decl.location) {
                 is FixedAddress -> VarStorage.Fixed(loc.address)
                 is FixedArray -> VarStorage.Fixed(loc.address)
@@ -144,8 +144,8 @@ class StmtEmitter(
             vars.declare(foreign.decl.name, storage)
         }
         for (g in globals) {
-            // A `const` has no storage to name: every use is inlined.
-            if (g.isConst) continue
+            // A scalar `const` has no storage to name: every use is inlined.
+            if (g.isConst && g.type.kind != TypeKind.ARRAY) continue
             val storage = when (val loc = g.location) {
                 is FixedAddress -> VarStorage.Fixed(loc.address)
                 is FixedArray -> VarStorage.Fixed(loc.address)

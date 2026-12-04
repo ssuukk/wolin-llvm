@@ -181,6 +181,8 @@ Assignments: `=`, `+=`, `-=`, `*=`, `/=`, `%=`, and the bit-assignment
 operators `:=` (or), `.=` (and), `&=`, `|=`.
 
 Bitwise expressions: `&`, `|`, `xor` — any integer type, no promotion.
+Shift expressions: `shl`, `shr`, `ushr` — same-width operands; the result
+is the value's type; a variable count is masked to the width.
 
 ### Conversions
 

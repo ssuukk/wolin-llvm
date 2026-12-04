@@ -7,24 +7,6 @@ gaps moved from the code audit (2026-11-15).
 Sources: spec §3 (v1 non-goals), §12 (out of scope), the diagnostic
 catalogue in `UnsupportedTest`, and a code audit of 2026-11-15.
 
-## This cycle — landed
-
-### 2026-12-01 — trait values first-class
-
-Design: `docs/superpowers/specs/2026-12-01-trait-values-first-class-design.md`.
-Plan: `docs/superpowers/plans/2026-12-01-trait-values-first-class.md`.
-
-- [x] Trait returns (`fun f(): Shape`) and trait-typed struct fields.
-- [x] A trait return carries the cell's *contents* — the two 16-bit
-      pointers packed into one 32-bit value — and the caller unpacks them
-      into a fresh cell. The callee's storage may die with the call.
-- [x] A trait-typed struct field is a 4-byte cell in the struct's layout.
-      It has no initialiser: the field must be assigned before it is read.
-- [x] A trait method may return a trait, but not its own trait. A
-      fixed-address function cannot return a trait: no CPU register holds a
-      cell.
-- [x] An `if`- or `when`-expression whose branches are structs unifies to
-      the expected trait type.
 
 ## This cycle — open
 
@@ -38,9 +20,6 @@ Plan: `docs/superpowers/plans/2026-12-01-trait-values-first-class.md`.
       vtable shape the hierarchy item settles.
 - [ ] **Associated types and constants** — `trait S { type Item }` and
       `trait S { const val K: ubyte }`. Independent of the items above.
-- [ ] **Method overloading** — several methods with one name on a struct.
-      Needs a mangling change: the symbol is `<file>.<struct>.<method>`, so
-      two overloads collide.
 - [ ] **Generic trait bounds** — `fun <T : Shape> f(x: T)`. The grammar
       already accepts a bounded type parameter; the analyser has no type
       parameters at all, so this needs type-parameter scope and
@@ -76,7 +55,7 @@ Nothing below has a plan; several are unlikely to ever be implemented.
 - **Expressions and operators:** `as` / `as?`, `is` / type tests, safe calls
       (`?`), elvis (`?:`), ranges and `in`, `!!`, callable references (`::`),
       collection literals, object literals, `this` / `super`, infix calls
-      other than `xor` (`a and b`, `a shl b`, …).
+      other than `xor`, `shl`, `shr`, `ushr` (`a and b`, `a gcd b`, …).
 - **Imports:** `import … as <alias>`.
 - **Coroutines:** suspend.
 - **Double:** double precision types

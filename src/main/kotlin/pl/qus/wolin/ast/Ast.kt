@@ -207,6 +207,10 @@ sealed interface Ast {
         val owner: String? = null,
         /** The trait an implementation method comes from, if any. */
         val traitName: String? = null,
+        /** `inline fun`: marked `alwaysinline` in LLVM IR. */
+        val isInline: Boolean = false,
+        /** `noinline fun`: marked `noinline` in LLVM IR. */
+        val isNoinline: Boolean = false,
     ) : Ast
 
     data class Param(val name: String, val type: WolinType, val location: Location?) : Ast

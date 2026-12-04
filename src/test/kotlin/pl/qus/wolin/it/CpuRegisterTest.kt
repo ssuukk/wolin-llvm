@@ -27,7 +27,7 @@ class CpuRegisterTest {
                 while (true) {}
             }
         """)
-        assertTrue(ir.contains("define i8 @\"t.readst\""), "the function must return a byte:\n$ir")
+        assertTrue(ir.contains("define i8 @\"t.readst\$u8\$u8\$u8\""), "the function must return a byte:\n$ir")
         assertTrue(ir.contains("\"=a\"()"), "the result must be read from A:\n$ir")
         assertTrue(ir.contains("ret i8"), "the function must return the value:\n$ir")
     }
@@ -74,7 +74,7 @@ class CpuRegisterTest {
                 while (true) {}
             }
         """)
-        assertTrue(ir.contains("define i16 @\"t.rdtim\""), "the function must return a word:\n$ir")
+        assertTrue(ir.contains("define i16 @\"t.rdtim\$\""), "the function must return a word:\n$ir")
         assertTrue(ir.contains("\"=a\"()"), "A must be read (low byte):\n$ir")
         assertTrue(ir.contains("\"=x\"()"), "X must be read (high byte):\n$ir")
         assertTrue(ir.contains("zext i8"), "the bytes must be widened:\n$ir")

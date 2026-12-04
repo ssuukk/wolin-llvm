@@ -1,9 +1,19 @@
 package pl.qus.wolin.driver
 
+import pl.qus.wolin.ast.FunDecl
+import pl.qus.wolin.sema.TypeKind
+import pl.qus.wolin.sema.Types
+import pl.qus.wolin.sema.WolinType
+
 /**
  * Mangles Wolin symbols as `<package>.<file>.<symbol>`, with empty parts
  * omitted — a file with no `package` declaration mangles to
  * `"<file>.<symbol>"`.
+ *
+ * Functions and methods include an injective parameter-type signature suffix
+ * (e.g. `add$u8$u8`, `Counter.bump$u8`) so overloads never collide in LLVM IR.
+ * The 0-argument entry point `main()` and `external fun` declarations keep
+ * their plain `<prefix>.<name>` symbol for [DriverModule] and [RustMap].
  *
  * The mangled name is emitted in LLVM as a quoted identifier,
  * e.g. `@"game.demo.main"`; quoting is the emitter's job.
@@ -11,4 +21,56 @@ package pl.qus.wolin.driver
 object Mangler {
     fun mangle(packageName: String, fileName: String, symbol: String): String =
         listOf(packageName, fileName, symbol).filter { it.isNotEmpty() }.joinToString(".")
+
+    /** Prefix-free, injective LLVM-safe tag for [type]. */
+    fun typeTag(type: WolinType): String = when (type.kind) {
+        TypeKind.UBYTE -> "u8"
+        TypeKind.BYTE -> "i8"
+        TypeKind.UWORD -> "u16"
+        TypeKind.WORD -> "i16"
+        TypeKind.BOOL -> "bool"
+        TypeKind.UNIT -> "unit"
+        TypeKind.FLOAT -> "f32"
+        TypeKind.STRING -> "str"
+        TypeKind.STRUCT -> {
+            val name = type.structName ?: ""
+            "S${name.length}_$name"
+        }
+        TypeKind.TRAIT -> {
+            val name = type.traitName ?: ""
+            "T${name.length}_$name"
+        }
+        TypeKind.ARRAY -> {
+            val len = type.count?.toString() ?: "d"
+            val elem = type.elementType?.let { typeTag(it) } ?: "unit"
+            val idx = type.indexType?.let { typeTag(it) } ?: "u8"
+            "A${len}_$elem$idx"
+        }
+        TypeKind.FUNCTION -> {
+            val params = type.params.joinToString("") { typeTag(it) }
+            val ret = typeTag(type.retType ?: Types.unit)
+            "F${type.params.size}_$params$ret"
+        }
+    }
+
+    /** Parameter signature tag for [decl], with `$`-separated parameter type tags. */
+    fun signatureTag(decl: FunDecl): String =
+        decl.params.joinToString("$") { typeTag(it.type) }
+
+    /** Base symbol name (without file prefix) for free function [decl]. */
+    fun functionBase(decl: FunDecl): String =
+        if (decl.isExternal || (decl.name == "main" && decl.params.isEmpty())) {
+            decl.name
+        } else {
+            "${decl.name}\$${signatureTag(decl)}"
+        }
+
+    /** Full mangled symbol name for free function [decl] under [prefix]. */
+    fun functionSymbol(prefix: String, decl: FunDecl): String =
+        listOfNotNull(prefix.ifEmpty { null }, functionBase(decl)).joinToString(".")
+
+    /** Full mangled symbol name for method [decl] under [prefix]. */
+    fun methodSymbol(prefix: String, decl: FunDecl): String =
+        listOfNotNull(prefix.ifEmpty { null }, decl.owner, "${decl.name}\$${signatureTag(decl)}")
+            .joinToString(".")
 }

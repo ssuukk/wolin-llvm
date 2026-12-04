@@ -53,10 +53,13 @@ sealed interface ConstValue {
      * only exists after the link, so the init function computes it with a
      * `ptrtoint` at startup.
      *
+     * [symbol] is the base mangled function name (without file prefix), and
+     * [prefix] is the defining file's mangled prefix.
+     *
      * The spelling is empty: a function address is never a constant in the
      * IR, so the init emitter stores a computed value instead.
      */
-    data class FunctionValue(val name: String, val prefix: String = "") : ConstValue {
+    data class FunctionValue(val symbol: String, val prefix: String = "") : ConstValue {
         override val spelling: String = ""
     }
 

@@ -16,11 +16,14 @@ class ImportResolver {
      * The symbol [name] refers to through [imports], or null when no import
      * brings it in.
      */
-    fun resolve(name: String, imports: List<ImportDecl>, program: Ast.Program): Symbol? =
-        resolveFunction(name, imports, program)
-            ?: resolveGlobal(name, imports, program)
+    fun resolve(name: String, imports: List<ImportDecl>, program: Ast.Program): Symbol? {
+        val fns = resolveFunctions(name, imports, program)
+        if (fns.size == 1) return fns.single()
+        if (fns.size > 1) return Symbol.FunOverloadSet(fns)
+        return resolveGlobal(name, imports, program)
             ?: resolveStruct(name, imports, program)
             ?: resolveEnum(name, imports, program)
+    }
 
     /**
      * The struct [name] refers to through [imports], or null when no import
@@ -106,6 +109,7 @@ class ImportResolver {
                     return Symbol.DataSymbol(
                         global.type, global.location, global.init, global.isVal,
                         scope.mangledPrefix, global.enumValue, global.constValue.takeIf { global.isConst },
+                        global.isConst,
                     )
                 }
                 continue
@@ -123,6 +127,7 @@ class ImportResolver {
                 return Symbol.DataSymbol(
                     global.type, global.location, global.init, global.isVal,
                     scope.mangledPrefix, global.enumValue, global.constValue.takeIf { global.isConst },
+                    global.isConst,
                 )
             }
         }
@@ -130,39 +135,42 @@ class ImportResolver {
     }
 
     /**
-     * The function [name] refers to through [imports], or null when no
-     * import brings it in.
+     * All functions [name] refers to through [imports] (across all matching
+     * files in the imported package), deduplicated by declaration identity.
      */
-    private fun resolveFunction(name: String, imports: List<ImportDecl>, program: Ast.Program): Symbol? {
+    fun resolveFunctions(
+        name: String,
+        imports: List<ImportDecl>,
+        program: Ast.Program,
+    ): List<Symbol.FunSymbol> {
+        val result = mutableListOf<Symbol.FunSymbol>()
+        val seenDecls = java.util.Collections.newSetFromMap(
+            java.util.IdentityHashMap<pl.qus.wolin.ast.FunDecl, Boolean>(),
+        )
         for (import in imports) {
             if (import.alias != null) {
                 throw SemaException("import aliases are not supported in v1")
             }
             val path = import.path
+            val packageName: String
             if (path.endsWith(".*")) {
-                val packageName = path.removeSuffix(".*")
-                val scope = program.files.firstOrNull {
-                    it.packageName == packageName && it.functions.any { fn -> fn.name == name }
-                }
-                if (scope != null) {
-                    val fn = scope.functions.first { it.name == name }
-                    return Symbol.FunSymbol(fn, scope.mangledPrefix)
-                }
-                continue
+                packageName = path.removeSuffix(".*")
+            } else {
+                val separator = path.lastIndexOf('.')
+                if (separator < 0) continue
+                packageName = path.substring(0, separator)
+                val importedName = path.substring(separator + 1)
+                if (importedName != name) continue
             }
-            val separator = path.lastIndexOf('.')
-            if (separator < 0) continue
-            val packageName = path.substring(0, separator)
-            val importedName = path.substring(separator + 1)
-            if (importedName != name) continue
-            val scope = program.files.firstOrNull {
-                it.packageName == packageName && it.functions.any { fn -> fn.name == importedName }
-            }
-            if (scope != null) {
-                val fn = scope.functions.first { it.name == importedName }
-                return Symbol.FunSymbol(fn, scope.mangledPrefix)
+            for (scope in program.files) {
+                if (scope.packageName != packageName) continue
+                for (fn in scope.functions) {
+                    if (fn.name == name && seenDecls.add(fn)) {
+                        result += Symbol.FunSymbol(fn, scope.mangledPrefix)
+                    }
+                }
             }
         }
-        return null
+        return result
     }
 }

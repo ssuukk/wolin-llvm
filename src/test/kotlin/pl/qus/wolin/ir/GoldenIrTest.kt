@@ -410,4 +410,55 @@ class GoldenIrTest {
         }
         assertEquals("this when expression may not match any branch", e.message)
     }
+
+    @Test fun `a variable shift masks the count and shifts the value's width`() {
+        val src = """
+            fun f(b: ubyte, n: ubyte): ubyte {
+                return b shl n
+            }
+        """.trimIndent()
+        val ir = CompilerPipeline().compileToIr(src, "t.wtk")
+        assertTrue(ir.contains("and i8 %n, 7"), ir)
+        assertTrue(ir.contains("shl i8 %b, %v0"), ir)
+    }
+
+    @Test fun `shr is arithmetic on a signed type and logical on an unsigned type`() {
+        val signed = CompilerPipeline().compileToIr(
+            """
+            fun f(b: byte): byte {
+                return b shr 3
+            }
+            """.trimIndent(),
+            "t.wtk",
+        )
+        assertTrue(signed.contains("ashr i8 %b, %v0"), signed)
+
+        val unsigned = CompilerPipeline().compileToIr(
+            """
+            fun f(b: ubyte): ubyte {
+                return b shr 3
+            }
+            """.trimIndent(),
+            "t.wtk",
+        )
+        assertTrue(unsigned.contains("lshr i8 %b, %v0"), unsigned)
+    }
+
+    @Test fun `ushr is logical on a signed type`() {
+        val ir = CompilerPipeline().compileToIr(
+            """
+            fun f(b: byte): byte {
+                return b ushr 1
+            }
+            """.trimIndent(),
+            "t.wtk",
+        )
+        assertTrue(ir.contains("lshr i8 %b, %v0"), ir)
+    }
+
+    @Test fun `a shifted global initialiser folds to a constant`() {
+        val ir = CompilerPipeline().compileToIr("var G: uword = 0x0100 shl 4", "t.wtk")
+        assertTrue(ir.contains("@\"t.G\" = global i16 4096"), ir)
+        assertFalse(ir.contains("store i16 4096"), "the folded global must not need a runtime store:\n$ir")
+    }
 }

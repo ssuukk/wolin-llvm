@@ -53,7 +53,7 @@ var irqWasEnabled: bool = false
 // DEN must only change in vertical blank; a DEN write during a badline
 // trips the VIC's VSP bug and corrupts the display. Line 250 is safely
 // past the 200 visible rows on PAL and inside NTSC's vertical blank.
-fun waitVblank() {
+inline fun waitVblank() {
     while (rasterLine < 250) {}
 }
 
@@ -165,13 +165,13 @@ fun clear() {
 //
 // The VIC does not fetch the bitmap as a linear 40-byte rows. It addresses
 // it as 25 rows of 40 character cells, each cell holding eight consecutive
-// bytes for its eight pixel rows. So byte offset is
-//   (y / 8) * 320 + (x / 8) * 8 + (y % 8)
-// and the bit inside the byte is 7 - (x % 8).
-fun plotRaw(x: uword, y: ubyte) {
-    var cellRow: uword = (y / 8).toUword()
-    var cellCol: uword = x / 8
-    var at: uword = cellRow * 320 + cellCol * 8 + (y & 7).toUword()
+// bytes for its eight pixel rows. rowTable holds the cell-row part,
+// (y / 8) * 320 + (y % 8); (x & 0x1f8) adds the cell column, including the
+// second half of the 320-pixel row.
+inline fun plotRaw(x: uword, y: ubyte) {
+    // (x & 0x1f8) is the cell-column offset: (x & 0xf8), plus 256 for the
+    // second half of the 320-pixel row. Branchless.
+    var at: uword = rowTable[y] + (x & 0x1f8)
     bitmap[at] = bitmap[at] | bitMask[(x & 7).toUbyte()]
 }
 
@@ -179,13 +179,91 @@ fun plotRaw(x: uword, y: ubyte) {
 //   setKernal(false)
 //   plot(x, y)
 //   setKernal(true)
-fun plot(x: uword, y: ubyte) {
+inline fun plot(x: uword, y: ubyte) {
     plotRaw(x, y)
 }
 
-// Bresenham line, inclusive of both endpoints. Assumes the caller has
-// called setKernal(false); no KERNAL call may happen inside.
+// Horizontal span, inclusive. Writes one byte per eight pixels instead of
+// one call per pixel; a fully covered byte is 0xff.
+fun hline(x0: uword, x1: uword, y: ubyte) {
+    var a: uword = x0
+    var b: uword = x1
+    if (a > b) {
+        a = x1
+        b = x0
+    }
+    var row: uword = rowTable[y]
+    var first: ubyte = (a ushr 3).toUbyte()
+    var last: ubyte = (b ushr 3).toUbyte()
+    var firstAt: uword = row + (first.toUword() shl 3)
+    if (first == last) {
+        var mask: ubyte = leftMask[(a & 7).toUbyte()] & rightMask[(b & 7).toUbyte()]
+        bitmap[firstAt] = bitmap[firstAt] | mask
+        return
+    }
+    bitmap[firstAt] = bitmap[firstAt] | leftMask[(a & 7).toUbyte()]
+    var cell: ubyte = first + 1
+    var at: uword = firstAt + 8
+    while (cell < last) {
+        bitmap[at] = 0xff
+        at = at + 8
+        cell++
+    }
+    var lastAt: uword = row + (last.toUword() shl 3)
+    bitmap[lastAt] = bitmap[lastAt] | rightMask[(b & 7).toUbyte()]
+}
+
+// Vertical span, inclusive. Within one character row the eight pixel rows
+// are consecutive bytes, so each row is a short write loop.
+fun vline(y0: ubyte, y1: ubyte, x: uword) {
+    var a: ubyte = y0
+    var b: ubyte = y1
+    if (a > b) {
+        a = y1
+        b = y0
+    }
+    var mask: ubyte = bitMask[(x & 7).toUbyte()]
+    var xoff: uword = x & 0x1f8
+    var firstCell: ubyte = a ushr 3
+    var lastCell: ubyte = b ushr 3
+    var startY: ubyte = a & 7
+    var endY: ubyte = b & 7
+    var cell: ubyte = firstCell
+    var cellBase: uword = firstCell.toUword() * 320
+    while (cell <= lastCell) {
+        var start: ubyte = 0
+        if (cell == firstCell) {
+            start = startY
+        }
+        var end: ubyte = 7
+        if (cell == lastCell) {
+            end = endY
+        }
+        var at: uword = cellBase + xoff + start.toUword()
+        var yy: ubyte = start
+        while (yy <= end) {
+            bitmap[at] = bitmap[at] | mask
+            at++
+            yy++
+        }
+        cellBase = cellBase + 320
+        cell++
+    }
+}
+
+// Line, inclusive of both endpoints. Axis-aligned lines take the byte-span
+// path; everything else is Bresenham. Assumes the caller has called
+// setKernal(false); no KERNAL call may happen inside.
 fun line(x0: uword, y0: ubyte, x1: uword, y1: ubyte) {
+    if (y0 == y1) {
+        hline(x0, x1, y0)
+        return
+    }
+    if (x0 == x1) {
+        vline(y0, y1, x0)
+        return
+    }
+
     var tx: word = x1.toWord()
     var ty: word = y1.toWord()
     var x: word = x0.toWord()

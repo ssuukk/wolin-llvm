@@ -39,9 +39,9 @@ var x: uword = 0     // literal takes the declared type
 ```
 
 **There is no implicit promotion.** Mixed operand types in arithmetic,
-comparison, equality or bitwise operations are a compile error
+comparison, equality, bitwise or shift operations are a compile error
 ("Attempt reassign X Y"); an integer literal is the only value that takes its
-type from context. Arithmetic never widens: `ubyte + ubyte` is `ubyte`,
+type from context (in a shift, the count literal takes the value's type). Arithmetic never widens: `ubyte + ubyte` is `ubyte`,
 `uword + uword` is `uword`, and the result type of any binary numeric
 operator is the **left** operand's type.
 
@@ -70,6 +70,8 @@ enum { PENDING = 0, RUNNING = 5 }    // anonymous ubyte constants
 enum Status { PENDING, RUNNING = 5 } // named; Status.PENDING, Status is a ubyte alias
 fun f(a: ubyte, b: ubyte): ubyte { return a + b }
 fun f()                       // no return type = unit
+inline fun fast(x: ubyte): ubyte = x + 1    // alwaysinline in LLVM IR
+noinline fun heavy(x: ubyte) { }            // noinline in LLVM IR
 interrupt fun handler() { }   // 6502 interrupt handler: exits with rti, not rts
 fun chrout^0xffd2(c: ubyte^CPU.A)   // fixed-address function: a ROM call (no body)
 ```
@@ -110,12 +112,18 @@ fun f() {
 }
 ```
 
-- The initialiser must be a **literal**: an integer, a character, a boolean,
-  a real, or a negated integer or real. A constant expression such as
-  `1 + 1` is not a literal and is rejected.
-- The declared type must be a scalar: `ubyte`, `byte`, `uword`, `word`,
-  `bool` or `float`. A `string`, an array, a struct or a trait has no
-  literal value.
+- The initialiser of a scalar `const val` must be a **literal**: an integer,
+  a character, a boolean, a real, or a negated integer or real. A constant
+  expression such as `1 + 1` is not a literal and is rejected.
+- At **file scope**, `const val` also supports **arrays** of scalar element
+  types (`ubyte`, `byte`, `uword`, `word`, `bool`, `float`, or a named enum),
+  initialised with `[...]`, `"..."` (for `ubyte` elements), or a generator
+  `{ i -> ... }`. A `const val` array is emitted in `.rodata` (`constant`)
+  and its elements cannot be assigned to, incremented, or decremented.
+  Indexing a `const val` array with a constant index folds at compile time.
+- A scalar `const val`'s declared type must be `ubyte`, `byte`, `uword`,
+  `word`, `bool` or `float`. A `string`, a struct, a trait, or a local
+  `const val` array is rejected.
 - The literal's kind must match the type: an integer literal needs an
   integer type, a character literal is always a `ubyte`, a real literal
   needs `float`, a boolean literal needs `bool`. The value must fit the
@@ -210,6 +218,7 @@ var code: ubyte = when (key) { 0x4C -> 1; 0x4F -> 2; else -> 0 }
 | Equality | `==` `!=` | bitwise equality |
 | Comparison | `<` `<=` `>` `>=` | **signed** for `byte`/`word`, unsigned for `ubyte`/`uword`; ordered `fcmp` for `float` |
 | Bitwise | `&` `|` `xor` | any integer type, same-width operands; a literal mask may use the full width of the other operand (`word & 0xFF00`) |
+| Shifts | `shl` `shr` `ushr` | any integer type, same-width operands; the result is the value's type; a constant count must be `0 until width`, a variable count is masked to the width |
 | Logical | `&&` `||` `!` | bool only; `&&`/`||` **short-circuit** (the old Wolin did not — that is a deliberate bug fix) |
 | Increment | `++` `--` | prefix and postfix; postfix yields the old value, prefix the new one |
 | Assignment | `=` `+=` `-=` `*=` `/=` `%=` | value must have the target's type (literals excepted) |
@@ -219,7 +228,7 @@ var code: ubyte = when (key) { 0x4C -> 1; 0x4F -> 2; else -> 0 }
 
 1. multiplicative: `*` `/` `%` **`&`**
 2. additive: `+` `-` **`|`**
-3. infix calls: **`xor`**
+3. infix calls: **`xor` `shl` `shr` `ushr`**
 4. comparison: `<` `<=` `>` `>=`
 5. equality: `==` `!=`
 6. conjunction: `&&`
@@ -227,7 +236,8 @@ var code: ubyte = when (key) { 0x4C -> 1; 0x4F -> 2; else -> 0 }
 
 Note the difference from Kotlin: Wolin's grammar binds `&` at the
 multiplicative level and `|` at the additive level, so `a | b xor c & d`
-groups as `(a | b) xor (c & d)`.
+groups as `(a | b) xor (c & d)`. The shift operators are infix calls, so
+they bind looser than arithmetic: `a + b shl 1` is `(a + b) shl 1`.
 
 ```kotlin
 var c: ubyte = a & b | c          // (a & b) | c
@@ -326,10 +336,12 @@ var v: ubyte = arr[3]
 
 ### Array initialisers
 
-A declaration may give an array its values with a list literal or, for
-`ubyte`-element arrays, with a string.
+A declaration may give an array its values with a list literal, a string
+(for `ubyte`-element arrays), or — for global arrays — a compile-time
+generator `{ index -> ... }`.
 
 ```kotlin
+const val rowTable: uword[ubyte, 200] = { y -> (y.toUword() / 8) * 320 + (y.toUword() % 8) }
 var pattern: ubyte[ubyte] = [12, 12, 12, 13]          // global, data section
 var screen: ubyte[ubyte]^0x0400 = [176, 176]          // global, fixed address
 var w: uword[uword] = [0, 1024, 0x3000]               // 16-bit elements
@@ -345,6 +357,15 @@ fun main() {
 
 - **Prefix fill.** Element *i* of the list goes to index *i*; the rest of
   the array stays zero. The list does not name the array's length.
+- **Computed generators (`{ i -> ... }`).** Accepted on global arrays
+  (`const val`, `val`, and `var`) with scalar element types. The parameter
+  takes the array's index type and runs from `0` to `length - 1` at compile
+  time. Generator bodies support arithmetic, bitwise, shift, comparison,
+  logical, and conversion operators, local `val`/`var`, `if`/`else`, `when`,
+  `while`/`do ... while`, `break`/`continue`, `return`, and earlier
+  compile-time constants (including earlier constant arrays). Runtime
+  entities and function calls are rejected, and runaway loops hit a step
+  limit.
 - **Constant rule (globals).** Every element of a global array initialiser
   must fold at compile time; an element that does not (a function address,
   a non-constant expression) is a compile error.
@@ -480,32 +501,37 @@ fun main() {
 - A trait declares methods only. No fields, state, constructors, associated
   types or constants, supertraits, or generics. Method parameters and
   return types are scalar; a struct value is still not first class.
-- Every trait method must be present exactly once in the impl, unless the
-  trait supplies a default body. An impl may not add methods the trait does
+- Every trait method overload must be present exactly once in the impl, unless
+  the trait supplies a default body. An impl may not add methods the trait does
   not declare.
 - A default body is copied into each implementor and checked there, so it
   may use that struct's fields (`this.w`) and its other methods. A method
-  name may not collide with a field, and may not repeat across impl blocks.
+  name may not collide with a field. Inherent and trait methods may be
+  overloaded by parameter count and parameter types (across one or more
+  `impl` blocks on the same struct, and inside a `trait`); duplicate
+  parameter signatures are rejected.
   The copy trades code size for a shared runtime body; every `(struct, trait)`
   vtable points at its implementor's copy.
 - `this` names the receiver storage. Inside an impl method, fields are
   reached through it: `this.w`, `this.w = 1`, `this.bump()`. `this` is not
   available in a free function or a function literal.
-- A method is emitted as a function with a hidden receiver pointer:
-  `define i8 @"app.Point.get"(ptr %this)`. The call passes the struct's
-  address. A trait impl also emits a static vtable:
+- A method is emitted as a function with a hidden receiver pointer and
+  parameter-type mangling: `define i8 @"app.Point.get$"(ptr %this)`,
+  `define void @"app.Point.set$u8"(ptr %this, i8 %v)`. The call passes the
+  struct's address. A trait impl also emits a static vtable:
   `@"vt.app.Point.Shape" = constant [N x ptr] [...]`.
 - A method call on a **concrete** struct is static: the receiver's struct
-  type selects the method at compile time. It works on a global, local,
-  fixed-address, or array-element struct: `p.get()`, `points[i].bump()`.
+  type and argument types select the method at compile time. It works on a
+  global, local, fixed-address, or array-element struct: `p.get()`,
+  `points[i].bump()`.
 - A method call on a **trait-typed** value is dynamic: the receiver cell
   supplies the data pointer and vtable pointer, and the call goes through
-  the vtable slot for that method. See *Trait values* below.
+  the vtable slot for that method overload. See *Trait values* below.
 - Field access through `this` is volatile. A method is shared by every
   instance, so it cannot know whether its receiver is a fixed-address
   hardware struct; treating its fields as volatile keeps hardware access
   correct.
-- Not supported: trait bounds or generics, downcasting, method overloading,
+- Not supported: trait bounds or generics, downcasting,
   methods on arrays or scalars, and methods that pass or return a struct.
 
 ### Trait values
@@ -721,7 +747,40 @@ interrupt fun raster() {
 
 ```kotlin
 fun add(a: ubyte, b: ubyte): ubyte { return a + b }
+inline fun inc(x: ubyte): ubyte = x + 1
+noinline fun heavy(x: ubyte): ubyte { return x * 3 }
 ```
+
+**Inlining modifiers (`inline` / `noinline`):**
+
+- `inline fun` attaches LLVM's `alwaysinline` attribute to the function, forcing
+  direct calls to be inlined (within a module and across modules during LTO).
+- `noinline fun` attaches LLVM's `noinline` attribute, keeping calls out-of-line
+  even under LTO.
+- Both modifiers work on top-level functions, fixed-address functions, and
+  struct/trait methods with bodies.
+- A function cannot be both `inline` and `noinline`. `external` functions and
+  abstract trait methods cannot be `inline` or `noinline`, and an `interrupt`
+  handler cannot be `inline`.
+
+**Overloading and mangling:**
+
+- Free functions, inherent struct methods, and trait methods may be overloaded
+  by parameter count and parameter types (including across same-package files
+  and explicit or wildcard imports). Overloading by return type alone is a
+  compile error, and named enum aliases compare as `ubyte`.
+- `external fun` and `interrupt fun` cannot be overloaded.
+- When multiple overloads share an arity, non-lambda arguments are typed first
+  without an expected type (`1` → `ubyte`, `-1` → `byte`, `300` → `uword`); if
+  no exact match exists, a single overload whose parameter types fit any
+  contextual integer literals is chosen, and multiple matches are rejected as
+  ambiguous (e.g. `f(1)` when `f(byte)` and `f(uword)` exist).
+- Taking a bare function address (`var p: uword = f`) is rejected when `f` has
+  multiple overloads.
+- User functions and methods mangle their parameter types into the LLVM symbol
+  (e.g. `@"t.add$u8$u8"`, `@"t.Box.set$u8"`), except 0-argument `main()`
+  (`@"t.main"`) and `external fun` (`@"t.wol_add"`), which stay unmangled for
+  the runtime entry point and `--rust-map`.
 
 Function values are 16-bit code addresses. Two distinct forms:
 
@@ -1015,7 +1074,9 @@ Errors are `SemaException`s with a message that names the problem:
 | Message | Cause |
 |---|---|
 | `Unsupported construct: <name>` | a v1-rejected Kotlin construct; the name identifies it (`class C`, `elvis operator`, `for loop`, …). The full catalogue is pinned by `UnsupportedTest`. |
-| `Attempt reassign X Y` | mixed operand types in arithmetic/comparison/bitwise, or an assignment whose value has a different type |
+| `Attempt reassign X Y` | mixed operand types in arithmetic/comparison/bitwise/shift, or an assignment whose value has a different type |
+| `Shift count N is not less than the width W` | a constant shift count at or beyond the value's width |
+| `Shift count N is negative` | a negative shift count |
 | `Value out of range` | a literal that does not fit its declared type |
 | `Unknown struct X` / `Unknown variable X` / `Unknown function X` | resolution failure |
 | `X conversion requires an integer, not Y` | a conversion on a non-integer |
@@ -1043,7 +1104,15 @@ Errors are `SemaException`s with a message that names the problem:
 | `Method X does not match trait Y` | the implementation's parameter or return types differ |
 | `Trait X does not declare method Y` | an extra method in a trait impl |
 | `Duplicate impl of trait X for Y` | two impls of one trait for one struct |
-| `Duplicate method X in struct Y` | the same method name in two impl blocks, or twice in one |
+| `Duplicate method X in struct Y` | two methods with the same name and parameter types in one struct |
+| `Duplicate method X in trait Y` | two methods with the same name and parameter types in one trait |
+| `Duplicate function <sig>` | two free functions with the same name and parameter types |
+| `External function X cannot be overloaded` | an `external fun` sharing a name with another function |
+| `Interrupt handler X cannot be overloaded` | an `interrupt fun` sharing a name with another function |
+| `No overload of X takes N arguments` | an overloaded call with no matching arity |
+| `No matching overload for call to X(...)` | an overloaded call whose argument types match no candidate |
+| `Ambiguous overload for call to X` | an overloaded call matching more than one candidate |
+| `Ambiguous function reference X` | taking a `uword` address of an overloaded function name |
 | `Method X collides with a field of Y` | a method and a field share a name |
 | `this is only available in an impl method` | `this` in a free function or function literal |
 | `impl for X must be in the same file as the struct` | a cross-file inherent/trait impl |
@@ -1072,6 +1141,10 @@ Errors are `SemaException`s with a message that names the problem:
 | `Cannot increment a constant X` / `Cannot decrement a constant X` | `X++` or `X--` on a constant |
 | `Unsupported construct: property modifier '<kw>'` | a property modifier other than `const` |
 | `Unsupported construct: annotation` | an annotation on a property |
+| `Function X cannot be both inline and noinline` / `Method X cannot be both inline and noinline` | `inline` and `noinline` combined on one declaration |
+| `An external function cannot be inline: X` / `An external function cannot be noinline: X` | `inline` or `noinline` on an `external fun` |
+| `An interrupt handler cannot be inline: X` | `inline` on an `interrupt fun` |
+| `Abstract method X cannot be inline or noinline` | `inline` or `noinline` on a bodyless trait method |
 
 ## Semantics notes — where v1 differs from the old Wolin
 
@@ -1094,5 +1167,9 @@ Errors are `SemaException`s with a message that names the problem:
   noticeably slower than `+`/`*`.
 - **`xor` exists.** The old Wolin had no `xor` at all; it is written as the
   infix call `a xor b`.
+- **Shift operators exist.** `shl`, `shr`, `ushr` are infix calls like
+  `xor`. `shr` is arithmetic on `byte`/`word` and logical on `ubyte`/`uword`;
+  `ushr` is always logical. The result is the value's type: a shift does not
+  widen, so write a wide shift as `0x0100 shl 4`, not `1 shl 8`.
 - **`byte` is signed** and conversions are explicit: `toByte()`, `toUbyte()`,
   `toWord()`, `toUword()` are the only way a value changes integer type.

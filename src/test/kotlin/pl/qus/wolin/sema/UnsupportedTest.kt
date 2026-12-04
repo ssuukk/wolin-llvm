@@ -55,8 +55,9 @@ class UnsupportedTest {
         assertRejected("infix fun f() { }")
     }
 
-    @Test fun `inline function modifier is rejected`() {
-        assertRejected("inline fun f() { }")
+    @Test fun `inline and noinline function modifiers stay supported`() {
+        check("inline fun f() { }")
+        check("noinline fun f() { }")
     }
 
     @Test fun `tailrec function modifier is rejected`() {
@@ -130,8 +131,9 @@ class UnsupportedTest {
         check("fun f() { var i: ubyte = 0; do { i = i + 1 } while (i < 5) }")
     }
 
-    @Test fun `a non-xor infix call stays rejected`() {
+    @Test fun `a non-operator infix call stays rejected`() {
         assertRejected("fun f() { var a: ubyte = 1; var b: ubyte = 2; val x = a and b }")
+        assertRejected("fun f() { var a: ubyte = 1; var b: ubyte = 2; val x = a shlx b }")
     }
 
     @Test fun `an unknown member call stays rejected`() {

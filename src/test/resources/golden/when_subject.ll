@@ -1,6 +1,6 @@
 target triple = "mos-c64"
 
-define i8 @"t.pick"(i8 %x) {
+define i8 @"t.pick$u8"(i8 %x) {
 entry:
   %v0 = alloca i8
   store i8 0, ptr %v0

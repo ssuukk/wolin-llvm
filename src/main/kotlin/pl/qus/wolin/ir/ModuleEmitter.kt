@@ -13,11 +13,13 @@ import pl.qus.wolin.ast.ExprStmt
 import pl.qus.wolin.ast.FixedAddress
 import pl.qus.wolin.ast.FixedArray
 import pl.qus.wolin.ast.FunDecl
+import pl.qus.wolin.ast.FunctionLit
 import pl.qus.wolin.ast.GlobalDecl
 import pl.qus.wolin.ast.IfExpr
 import pl.qus.wolin.ast.IfStmt
 import pl.qus.wolin.ast.LocalDecl
 import pl.qus.wolin.ast.Location
+import pl.qus.wolin.ast.MemberAccess
 import pl.qus.wolin.ast.Program
 import pl.qus.wolin.ast.ReturnStmt
 import pl.qus.wolin.ast.Stmt
@@ -28,6 +30,7 @@ import pl.qus.wolin.ast.VarRef
 import pl.qus.wolin.ast.WhenExpr
 import pl.qus.wolin.ast.WhenStmt
 import pl.qus.wolin.ast.WhileStmt
+import pl.qus.wolin.driver.Mangler
 import pl.qus.wolin.sema.Symbol
 import pl.qus.wolin.sema.ConstValue
 import pl.qus.wolin.sema.TypeKind
@@ -109,10 +112,9 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
             // interrupt prologue + epilogue (RTI). Handlers that exit via
             // return@<address> emit a plain tail-jump themselves, so the
             // unbalanced prologue they would never pop is suppressed.
-            val attributes =
-                if (fn.isInterrupt && fn.returnAt.isEmpty()) listOf("interrupt") else emptyList()
+            val attributes = functionAttributes(fn)
             b.startFunction(
-                "$mangledPrefix.${fn.name}",
+                Mangler.functionSymbol(mangledPrefix, fn),
                 TypeMapper.irReturn(fn.retType ?: Types.unit),
                 params,
                 attributes = attributes,
@@ -130,9 +132,10 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
                     IrValue("%${it.name}", TypeMapper.ir(it.type))
                 }
                 b.startFunction(
-                    methodSymbol(mangledPrefix, fn),
+                    Mangler.methodSymbol(mangledPrefix, fn),
                     TypeMapper.irReturn(fn.retType ?: Types.unit),
                     params,
+                    attributes = functionAttributes(fn),
                 )
                 stmt.startFunction(
                     mangledPrefix, params, program.globals, fn, program.visibleGlobals, self,
@@ -154,7 +157,7 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
         usesFloatInterpolation = stmt.expr.usesFloatInterpolation
         externalSymbols = program.functions
             .filter { it.isExternal }
-            .mapTo(mutableSetOf()) { "$mangledPrefix.${it.name}" }
+            .mapTo(mutableSetOf()) { Mangler.functionSymbol(mangledPrefix, it) }
 
         val sections = mutableListOf<String>()
         if (constants.isNotEmpty()) sections += constants.joinToString("\n")
@@ -176,7 +179,7 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
             val trait = impl.traitName ?: continue
             val symbol = vtableSymbol(prefix, impl.structName, trait)
             val entries = impl.methods.joinToString(", ") {
-                "ptr @\"${methodSymbol(prefix, it)}\""
+                "ptr @\"${Mangler.methodSymbol(prefix, it)}\""
             }
             constants +=
                 "@\"$symbol\" = constant [${impl.methods.size} x ptr] [$entries]"
@@ -205,8 +208,9 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
         }
         for (g in program.globals) {
             if (g.enumValue != null) continue
-            // A `const` is inlined at every use: it has no storage.
-            if (g.isConst) continue
+            // A scalar `const` is inlined at every use: it has no storage.
+            // A `const` array lives in `.rodata` (`constant`) so it can be indexed.
+            if (g.isConst && g.type.kind != TypeKind.ARRAY) continue
             val location = g.location
             if (location is FixedAddress || location is FixedArray) {
                 constants += fixedGlobalLine(prefix, g, location)
@@ -253,7 +257,8 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
                         "@\"$prefix.${g.name}\" = global [$count x [4 x i8]] zeroinitializer"
                     continue
                 }
-                constants += "@\"$prefix.${g.name}\" = global [$count x $ty] $body"
+                val linkage = if (g.isConst) "constant" else "global"
+                constants += "@\"$prefix.${g.name}\" = $linkage [$count x $ty] $body"
                 continue
             }
             // A pure-literal initialiser is static data; one that references
@@ -276,8 +281,8 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
     private fun emitForeignGlobals(program: Program, prefix: String, constants: MutableList<String>) {
         for (foreign in program.visibleGlobals) {
             if (foreign.decl.enumValue != null) continue
-            // A `const` is inlined at every use: it has no storage.
-            if (foreign.decl.isConst) continue
+            // A scalar `const` is inlined at every use: it has no storage.
+            if (foreign.decl.isConst && foreign.decl.type.kind != TypeKind.ARRAY) continue
             if (foreign.decl.location is FixedAddress || foreign.decl.location is FixedArray) continue
             // A CPU flag variable has no storage: it is the register itself.
             if (foreign.decl.location is CpuRegister) continue
@@ -292,9 +297,12 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
                 }
                 type.kind == TypeKind.ARRAY && type.elementType?.kind == TypeKind.TRAIT ->
                     "[${arrayCount(type)} x [4 x i8]]"
+                type.kind == TypeKind.ARRAY ->
+                    "[${arrayCount(type)} x ${TypeMapper.ir(type.elementType!!).llvmName()}]"
                 else -> TypeMapper.ir(type).llvmName()
             }
-            constants += "@$name = external global $ty"
+            val linkage = if (foreign.decl.isConst) "external constant" else "external global"
+            constants += "@$name = $linkage $ty"
         }
     }
 
@@ -315,7 +323,7 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
         for (ref in refs) {
             val symbol = program.resolved[ref] as? Symbol.FunSymbol ?: continue
             if (symbol.prefix == prefix || symbol.prefix.isEmpty()) continue
-            foreign["${symbol.prefix}.${symbol.decl.name}"] = symbol.decl
+            foreign[Mangler.functionSymbol(symbol.prefix, symbol.decl)] = symbol.decl
         }
         for ((name, fn) in foreign) {
             val ret = TypeMapper.irReturn(fn.retType ?: Types.unit).llvmName()
@@ -333,7 +341,7 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
             val params = (listOf("ptr %this") + fn.params.map { p ->
                 "${TypeMapper.ir(p.type).llvmName()} %${p.name}"
             }).joinToString(", ")
-            constants += "declare $ret @\"${methodSymbol(binding.prefix, fn)}\"($params)"
+            constants += "declare $ret @\"${Mangler.methodSymbol(binding.prefix, fn)}\"($params)"
         }
     }
 
@@ -358,6 +366,8 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
                     entry.body.forEach { collectStmtVarRefs(it, out) }
                 }
             }
+            is MemberAccess -> collectVarRefs(expr.receiver, out)
+            is FunctionLit -> expr.body.forEach { collectStmtVarRefs(it, out) }
             is Convert -> collectVarRefs(expr.value, out)
             is StringTemplate -> expr.parts.forEach {
                 if (it is Ast.StringTemplate.Value) collectVarRefs(it.expr, out)
@@ -426,7 +436,13 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
     ) {
         val ret = TypeMapper.irReturn(fn.retType ?: Types.unit).llvmName()
         val args = params.joinToString(", ") { "${it.type.llvmName()} ${it.name}" }
-        constants += "declare $ret @\"$prefix.${fn.name}\"($args)"
+        constants += "declare $ret @\"${Mangler.functionSymbol(prefix, fn)}\"($args)"
+    }
+
+    private fun functionAttributes(fn: FunDecl): List<String> = buildList {
+        if (fn.isInline) add("alwaysinline")
+        if (fn.isNoinline) add("noinline")
+        if (fn.isInterrupt && fn.returnAt.isEmpty()) add("interrupt")
     }
 
     /**
@@ -455,9 +471,10 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
         prefix: String,
     ) {
         b.startFunction(
-            "$prefix.${fn.name}",
+            Mangler.functionSymbol(prefix, fn),
             TypeMapper.irReturn(fn.retType ?: Types.unit),
             params,
+            attributes = functionAttributes(fn),
         )
         val args = fn.params.mapIndexed { index, param ->
             val register = (param.location as? CpuRegister)?.name

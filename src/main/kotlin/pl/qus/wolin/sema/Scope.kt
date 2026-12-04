@@ -30,6 +30,8 @@ sealed class Symbol {
          * use instead of loaded. Null for an ordinary variable.
          */
         val constValue: ConstValue? = null,
+        /** Whether the declaration is a compile-time `const` (scalar or array). */
+        val isConst: Boolean = false,
     ) : Symbol()
 
     /**
@@ -40,6 +42,13 @@ sealed class Symbol {
      * another file names the defining file's prefix, not the caller's.
      */
     data class FunSymbol(val decl: FunDecl, val prefix: String = "") : Symbol()
+
+    /**
+     * Multiple overloaded functions sharing the same name in a scope.
+     * Used only during name lookup; [Ast.Program.resolved] always stores the
+     * winning [FunSymbol].
+     */
+    data class FunOverloadSet(val candidates: List<FunSymbol>) : Symbol()
 
     /** A struct type declaration. */
     data class StructSymbol(val decl: StructDecl) : Symbol()
@@ -57,6 +66,19 @@ class Scope(private val parent: Scope? = null) {
     private val names = mutableMapOf<String, Symbol>()
 
     fun declare(name: String, symbol: Symbol) { names[name] = symbol }
+
+    /**
+     * Registers [symbol] under [name], forming or extending a [FunOverloadSet]
+     * when another function with the same name is already declared here.
+     */
+    fun declareFunction(name: String, symbol: Symbol.FunSymbol) {
+        when (val existing = names[name]) {
+            is Symbol.FunSymbol -> names[name] = Symbol.FunOverloadSet(listOf(existing, symbol))
+            is Symbol.FunOverloadSet -> names[name] = Symbol.FunOverloadSet(existing.candidates + symbol)
+            else -> names[name] = symbol
+        }
+    }
+
     fun lookup(name: String): Symbol? = names[name] ?: parent?.lookup(name)
     fun lookupLocal(name: String): Symbol? = names[name]
 

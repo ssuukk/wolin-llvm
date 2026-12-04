@@ -67,9 +67,9 @@ class TraitIrTest {
                 "fun pick(): Shape { return r }\n" +
                 "fun main() { while (true) {} }"
         )
-        assertTrue(out.contains("define i32 @\"t.pick\"()"), out)
+        assertTrue(out.contains("define i32 @\"t.pick\$\"()"), out)
         // Pin the body: an unrelated `ret i32` elsewhere must not satisfy it.
-        val body = out.substringAfter("define i32 @\"t.pick\"()").substringBefore("}")
+        val body = out.substringAfter("define i32 @\"t.pick\$\"()").substringBefore("}")
         assertTrue(body.contains("ret i32"), out)
     }
 
@@ -103,7 +103,7 @@ class TraitIrTest {
                 "var r: R\n" +
                 "fun main() { var h: Holder = r; var s: Shape = h.held(); while (true) {} }"
         )
-        assertTrue(out.contains("define i32 @\"t.R.held\""), out)
+        assertTrue(out.contains("define i32 @\"t.R.held\$\""), out)
         assertTrue(out.contains("call i32 %"), out)
     }
 
@@ -136,7 +136,7 @@ class TraitIrTest {
                 "var p: P\n" +
                 "fun main() { while (true) {} }"
         )
-        assertTrue(out.contains("define i8 @\"t.P.get\"(ptr %this)"), out)
+        assertTrue(out.contains("define i8 @\"t.P.get\$\"(ptr %this)"), out)
         assertTrue(out.contains("getelementptr i8, ptr %this, i16 0"), out)
     }
 
@@ -147,7 +147,7 @@ class TraitIrTest {
                 "var p: P\n" +
                 "fun main() { p.get(); while (true) {} }"
         )
-        assertTrue(out.contains("call i8 @\"t.P.get\"(ptr @t.p)"), out)
+        assertTrue(out.contains("call i8 @\"t.P.get\$\"(ptr @t.p)"), out)
     }
 
     @Test fun `a method call on an array element passes the element pointer`() {
@@ -158,7 +158,7 @@ class TraitIrTest {
                 "fun main() { ps[2].bump(); while (true) {} }"
         )
         assertTrue(out.contains("getelementptr [1 x i8], ptr @t.ps, i16 2"), out)
-        assertTrue(out.contains("call void @\"t.P.bump\"(ptr %"), out)
+        assertTrue(out.contains("call void @\"t.P.bump\$\"(ptr %"), out)
     }
 
     @Test fun `a default body resolves against the struct it is copied into`() {
@@ -172,10 +172,10 @@ class TraitIrTest {
                 "fun main() { while (true) {} }"
         )
         // Each copy of the default body must reach its own implementor's method.
-        val a = out.substringAfter("define i16 @\"t.A.twice\"").substringBefore("}")
-        val b = out.substringAfter("define i16 @\"t.B.twice\"").substringBefore("}")
-        assertTrue(a.contains("call i16 @\"t.A.area\""), a)
-        assertTrue(b.contains("call i16 @\"t.B.area\""), b)
+        val a = out.substringAfter("define i16 @\"t.A.twice\$\"").substringBefore("}")
+        val b = out.substringAfter("define i16 @\"t.B.twice\$\"").substringBefore("}")
+        assertTrue(a.contains("call i16 @\"t.A.area\$\""), a)
+        assertTrue(b.contains("call i16 @\"t.B.area\$\""), b)
     }
 
     @Test fun `a default body reads the field offset of its own struct`() {
@@ -189,8 +189,8 @@ class TraitIrTest {
                 "fun main() { while (true) {} }"
         )
         // `v` is at offset 1 in P and offset 0 in Q; each copy must use its own.
-        val p = out.substringAfter("define i8 @\"t.P.value\"").substringBefore("}")
-        val q = out.substringAfter("define i8 @\"t.Q.value\"").substringBefore("}")
+        val p = out.substringAfter("define i8 @\"t.P.value\$\"").substringBefore("}")
+        val q = out.substringAfter("define i8 @\"t.Q.value\$\"").substringBefore("}")
         assertTrue(p.contains("i16 1"), p)
         assertTrue(q.contains("i16 0"), q)
     }
@@ -203,7 +203,7 @@ class TraitIrTest {
                 "var r: R\n" +
                 "fun main() { while (true) {} }"
         )
-        assertTrue(out.contains("define i16 @\"t.R.area\"(ptr %this)"), out)
+        assertTrue(out.contains("define i16 @\"t.R.area\$\"(ptr %this)"), out)
     }
 
     @Test fun `a foreign method is declared in the calling module`() {
@@ -214,7 +214,7 @@ class TraitIrTest {
                 "fun main() { p.get(); while (true) {} }"
         )
         // A single-file module defines the method; no duplicate declaration.
-        assertTrue(!out.contains("declare i8 @\"t.P.get\""), out)
+        assertTrue(!out.contains("declare i8 @\"t.P.get\$\""), out)
     }
 
     @Test fun `a dyn trait emits a function-pointer vtable`() {
@@ -227,7 +227,7 @@ class TraitIrTest {
         )
         assertTrue(
             out.contains(
-                "@\"vt.t.R.Shape\" = constant [1 x ptr] [ptr @\"t.R.area\"]",
+                "@\"vt.t.R.Shape\" = constant [1 x ptr] [ptr @\"t.R.area\$\"]",
             ),
             out,
         )

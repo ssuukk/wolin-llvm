@@ -28,6 +28,7 @@ import pl.qus.wolin.ast.UnaryOp
 import pl.qus.wolin.ast.VarRef
 import pl.qus.wolin.ast.WhenEntry
 import pl.qus.wolin.ast.WhenExpr
+import pl.qus.wolin.driver.Mangler
 import pl.qus.wolin.sema.ConstValue
 import pl.qus.wolin.sema.Symbol
 import pl.qus.wolin.sema.TypeKind
@@ -93,10 +94,6 @@ internal fun llvmEscapeByte(c: Int): String = when {
     c in 0x20..0x7e && c != '"'.code && c != '\\'.code -> c.toChar().toString()
     else -> "\\${"%02x".format(c)}"
 }
-
-/** The mangled name of an impl method: `<file>.<struct>.<method>`. */
-internal fun methodSymbol(prefix: String, decl: FunDecl): String =
-    listOfNotNull(prefix.ifEmpty { null }, decl.owner, decl.name).joinToString(".")
 
 /** The mangled name of the static vtable for `impl Struct : Trait`. */
 internal fun vtableSymbol(prefix: String, structName: String, traitName: String): String =
@@ -335,15 +332,19 @@ class ExprEmitter(
         }
         (resolved[e] as? Symbol.FunSymbol)?.let { symbol ->
             // A function name used as a value is its address, as a `uword`.
-            return b.instr(IrType.I16, "ptrtoint i8* @\"${symbol.prefix}.${symbol.decl.name}\" to i16")
+            val target = Mangler.functionSymbol(symbol.prefix.ifEmpty { prefix }, symbol.decl)
+            return b.instr(IrType.I16, "ptrtoint i8* @\"$target\" to i16")
         }
         (resolved[e] as? Symbol.DataSymbol)?.enumValue?.let { value ->
             return IrValue(value.toString(), IrType.I8)
         }
-        // A `const` is a compile-time alias for a literal: the value is
+        // A scalar `const` is a compile-time alias for a literal: the value is
         // inlined here, and the declaration has no storage to load from.
-        (resolved[e] as? Symbol.DataSymbol)?.constValue?.let { value ->
-            return constValue(value, e.type)
+        // A `const` array has `.rodata` storage and resolves to its pointer below.
+        if (e.type.kind != TypeKind.ARRAY) {
+            (resolved[e] as? Symbol.DataSymbol)?.constValue?.let { value ->
+                return constValue(value, e.type)
+            }
         }
         val ty = TypeMapper.ir(e.type)
         val addressed = e.type.kind == TypeKind.ARRAY || e.type.kind == TypeKind.STRING ||
@@ -463,6 +464,19 @@ class ExprEmitter(
             "&" -> bitwise("and", l, r, e.left.type)
             "|" -> bitwise("or", l, r, e.left.type)
             "xor" -> bitwise("xor", l, r, e.left.type)
+            "shl", "shr", "ushr" -> {
+                val ty = TypeMapper.ir(e.left.type)
+                // The backend does not mask the count, so the emitter does:
+                // a count of 8 on an i8 would otherwise be `poison`.
+                val width = if (ty == IrType.I8) 8 else 16
+                val count = b.instr(ty, "and ${ty.llvmName()} ${r.name}, ${width - 1}")
+                val name = when (e.op) {
+                    "shl" -> "shl"
+                    "ushr" -> "lshr"
+                    else -> if (isUnsigned(e.left.type)) "lshr" else "ashr"
+                }
+                b.instr(ty, "$name ${ty.llvmName()} ${l.name}, ${count.name}")
+            }
             else -> {
                 val ty = TypeMapper.ir(e.left.type)
                 val name = when (e.op) {
@@ -1103,12 +1117,16 @@ class ExprEmitter(
             val member = e.callee as? MemberAccess ?: throw error("Method call without a receiver")
             val self = structBase(member.receiver)
             val args = listOf(self) + e.args.map { emit(it) }
-            return callWithResult(e, methodSymbol(e.methodPrefix, method), args)
+            return callWithResult(e, Mangler.methodSymbol(e.methodPrefix, method), args)
         }
         val callee = e.callee as? VarRef ?: throw error("Unsupported call target")
         val args = e.args.map { emit(it) }
         return when (val symbol = resolved[callee]) {
-            is Symbol.FunSymbol -> callWithResult(e, "${symbol.prefix}.${symbol.decl.name}", args)
+            is Symbol.FunSymbol -> callWithResult(
+                e,
+                Mangler.functionSymbol(symbol.prefix.ifEmpty { prefix }, symbol.decl),
+                args,
+            )
             // A function-pointer-typed variable holds the pointer itself, so
             // the call goes through it directly.
             is Symbol.DataSymbol -> {

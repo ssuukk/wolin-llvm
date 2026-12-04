@@ -45,8 +45,9 @@ class TypeChecker {
     /** The receiver of the impl method being checked, or null outside one. */
     private var currentThis: StructDecl? = null
 
-    /** Every method binding in the program, keyed by struct. */
-    private val methodsByStruct = java.util.IdentityHashMap<StructDecl, LinkedHashMap<String, MethodBinding>>()
+    /** Every method binding in the program, keyed by struct and method name. */
+    private val methodsByStruct =
+        java.util.IdentityHashMap<StructDecl, LinkedHashMap<String, MutableList<MethodBinding>>>()
     private val methodBindings = mutableListOf<MethodBinding>()
     /** One vtable per trait impl, filled while impls are prepared. */
     private val vtableInfos = mutableListOf<Ast.VTableInfo>()
@@ -543,7 +544,8 @@ class TypeChecker {
                         impl.line,
                     )
                 }
-                if (table.containsKey(method.name)) {
+                val overloads = table.getOrPut(method.name) { mutableListOf() }
+                if (overloads.any { sameParams(it.decl, method) }) {
                     throw SemaException(
                         "Duplicate method ${method.name} in struct ${struct.name}",
                         impl.line,
@@ -556,7 +558,7 @@ class TypeChecker {
                     prefix = fileScope.mangledPrefix,
                     traitName = trait?.name,
                 )
-                table[method.name] = binding
+                overloads += binding
                 methodBindings += binding
             }
         }
@@ -567,12 +569,13 @@ class TypeChecker {
         if (decl.name in BUILTIN_TYPE_NAMES || decl.name == "CPU") {
             throw SemaException("Trait name ${decl.name} is reserved", decl.line)
         }
-        val seen = mutableSetOf<String>()
+        val seen = mutableListOf<FunDecl>()
         for (method in decl.methods) {
-            if (!seen.add(method.name)) {
+            checkMethodSignature(method, null)
+            if (seen.any { it.name == method.name && sameParams(it, method) }) {
                 throw SemaException("Duplicate method ${method.name} in trait ${decl.name}", decl.line)
             }
-            checkMethodSignature(method, null)
+            seen += method
             // The return type is resolved by now: `resolveType` inside
             // `checkMethodSignature` gave it its trait name. A method may
             // return a trait, but not the trait it belongs to — that would
@@ -594,6 +597,15 @@ class TypeChecker {
         }
         if (method.isInterrupt) {
             throw SemaException("Method ${method.name} cannot be an interrupt handler")
+        }
+        if (method.isExternal) {
+            throw SemaException("Method ${method.name} cannot be external")
+        }
+        if (method.isInline && method.isNoinline) {
+            throw SemaException("Method ${method.name} cannot be both inline and noinline")
+        }
+        if (method.isAbstract && (method.isInline || method.isNoinline)) {
+            throw SemaException("Abstract method ${method.name} cannot be inline or noinline")
         }
         method.params.forEach { param ->
             resolveType(param.type)
@@ -621,26 +633,48 @@ class TypeChecker {
      * default body otherwise — for a trait impl.
      */
     private fun effectiveMethods(impl: ImplDecl, struct: StructDecl, trait: TraitDecl?): List<FunDecl> {
-        val ownNames = mutableSetOf<String>()
+        val ownSeen = mutableListOf<FunDecl>()
         impl.methods.forEach { method ->
-            if (!ownNames.add(method.name)) {
+            if (ownSeen.any { it.name == method.name && sameParams(it, method) }) {
                 throw SemaException("Duplicate method ${method.name} in struct ${struct.name}", impl.line)
             }
+            ownSeen += method
         }
         if (trait == null) {
             return impl.methods.map { it.copy(owner = struct.name, traitName = null) }
         }
-        val traitNames = trait.methods.map { it.name }.toSet()
-        impl.methods.firstOrNull { it.name !in traitNames }?.let { extra ->
-            throw SemaException(
-                "Trait ${trait.name} does not declare method ${extra.name}",
-                impl.line,
-            )
+        for (own in impl.methods) {
+            val sameNameInTrait = trait.methods.filter { it.name == own.name }
+            if (sameNameInTrait.isEmpty()) {
+                throw SemaException(
+                    "Trait ${trait.name} does not declare method ${own.name}",
+                    impl.line,
+                )
+            }
+            val matched = sameNameInTrait.firstOrNull { sameParams(it, own) }
+                ?: if (sameNameInTrait.size == 1) {
+                    throw SemaException(
+                        "Method ${own.name} does not match trait ${trait.name}: " +
+                            "expected ${signatureText(sameNameInTrait.single())}, got ${signatureText(own)}",
+                        impl.line,
+                    )
+                } else {
+                    throw SemaException(
+                        "Trait ${trait.name} does not declare method ${signatureText(own)}",
+                        impl.line,
+                    )
+                }
+            if (!sameType(matched.retType ?: Types.unit, own.retType ?: Types.unit)) {
+                throw SemaException(
+                    "Method ${own.name} does not match trait ${trait.name}: " +
+                        "expected ${signatureText(matched)}, got ${signatureText(own)}",
+                    impl.line,
+                )
+            }
         }
-        val ownByName = impl.methods.associateBy { it.name }
         val effective = mutableListOf<FunDecl>()
         for (traitMethod in trait.methods) {
-            val own = ownByName[traitMethod.name]
+            val own = impl.methods.firstOrNull { it.name == traitMethod.name && sameParams(it, traitMethod) }
             if (own == null) {
                 if (traitMethod.isAbstract) {
                     throw SemaException(
@@ -655,22 +689,18 @@ class TypeChecker {
                     traitName = trait.name,
                 )
             } else {
-                if (!sameSignature(traitMethod, own)) {
-                    throw SemaException(
-                        "Method ${own.name} does not match trait ${trait.name}: " +
-                            "expected ${signatureText(traitMethod)}, got ${signatureText(own)}",
-                        impl.line,
-                    )
-                }
                 effective += own.copy(owner = struct.name, traitName = trait.name)
             }
         }
         return effective
     }
 
-    private fun sameSignature(a: FunDecl, b: FunDecl): Boolean =
+    private fun sameParams(a: FunDecl, b: FunDecl): Boolean =
         a.params.size == b.params.size &&
-            a.params.zip(b.params).all { (x, y) -> sameType(x.type, y.type) } &&
+            a.params.zip(b.params).all { (x, y) -> sameType(x.type, y.type) }
+
+    private fun sameSignature(a: FunDecl, b: FunDecl): Boolean =
+        sameParams(a, b) &&
             sameType(a.retType ?: Types.unit, b.retType ?: Types.unit)
 
     private fun signatureText(method: FunDecl): String =
@@ -726,6 +756,26 @@ class TypeChecker {
         return structTypes[name] ?: throw SemaException("Unknown struct $name")
     }
 
+    private fun registerFunction(targetScope: Scope, fn: FunDecl, prefix: String) {
+        val existing = when (val sym = targetScope.lookupLocal(fn.name)) {
+            is Symbol.FunSymbol -> listOf(sym)
+            is Symbol.FunOverloadSet -> sym.candidates
+            else -> emptyList()
+        }
+        if (fn.isExternal && existing.isNotEmpty() || existing.any { it.decl.isExternal }) {
+            throw SemaException("External function ${fn.name} cannot be overloaded")
+        }
+        if (fn.isInterrupt && existing.isNotEmpty() || existing.any { it.decl.isInterrupt }) {
+            throw SemaException("Interrupt handler ${fn.name} cannot be overloaded")
+        }
+        if (existing.any { it.decl !== fn && sameParams(it.decl, fn) }) {
+            throw SemaException("Duplicate function ${signatureText(fn)}")
+        }
+        if (existing.none { it.decl === fn }) {
+            targetScope.declareFunction(fn.name, Symbol.FunSymbol(fn, prefix))
+        }
+    }
+
     /** Checks one file's declarations in its own scope. */
     private fun checkFile(fileScope: FileScope, program: Ast.Program) {
         val globals = Scope()
@@ -743,15 +793,14 @@ class TypeChecker {
         // are declared before anything is checked — a call may name a
         // function declared further down.
         fileScope.functions.forEach { fn ->
-            globals.declare(fn.name, Symbol.FunSymbol(fn, fileScope.mangledPrefix))
+            registerFunction(globals, fn, fileScope.mangledPrefix)
         }
         // A declaration of another file in the same package is visible
-        // without an import; one from another package is not. These are
-        // declared first: the file's own declarations shadow them.
+        // without an import; one from another package is not.
         program.files.filter { it.packageName == fileScope.packageName && it !== fileScope }
             .forEach { other ->
                 other.functions.forEach { fn ->
-                    globals.declare(fn.name, Symbol.FunSymbol(fn, other.mangledPrefix))
+                    registerFunction(globals, fn, other.mangledPrefix)
                 }
                 other.globals.forEach { global ->
                     globals.declare(
@@ -760,6 +809,7 @@ class TypeChecker {
                             global.type, global.location, global.init, global.isVal,
                             other.mangledPrefix, global.enumValue,
                             global.constValue.takeIf { global.isConst },
+                            global.isConst,
                         ),
                     )
                 }
@@ -771,6 +821,7 @@ class TypeChecker {
                     global.type, global.location, global.init, global.isVal,
                     fileScope.mangledPrefix, global.enumValue,
                     global.constValue.takeIf { global.isConst },
+                    global.isConst,
                 ),
             )
         }
@@ -794,6 +845,11 @@ class TypeChecker {
             // A trait is not a value and is not declared in the value scope;
             // it is resolved through [traitTypes] for impls.
             if (traitTypes.containsKey(imported)) return@forEach
+            val importedFns = importResolver.resolveFunctions(imported, listOf(import), program)
+            if (importedFns.isNotEmpty()) {
+                importedFns.forEach { fnSym -> registerFunction(globals, fnSym.decl, fnSym.prefix) }
+                return@forEach
+            }
             val symbol = importResolver.resolve(imported, listOf(import), program)
                 ?: throw SemaException("Cannot resolve import ${import.path}")
             globals.declare(imported, symbol)
@@ -827,23 +883,30 @@ class TypeChecker {
             val value = (symbol as? Symbol.DataSymbol)?.constValue
             if (value != null) constSoFar[imported] = value
         }
-        // The functions this file can name, with the prefix of the file that
-        // declares each: a function of another file is emitted under that
-        // file's prefix.
-        val functionNames = mutableMapOf<String, String>()
-        fileScope.functions.forEach { fn -> functionNames[fn.name] = fileScope.mangledPrefix }
+        // The functions this file can name, with all visible overloads for each name.
+        val functionNames = mutableMapOf<String, MutableList<Symbol.FunSymbol>>()
+        fun addConstFn(fn: FunDecl, prefix: String) {
+            val list = functionNames.getOrPut(fn.name) { mutableListOf() }
+            if (list.none { it.decl === fn }) list += Symbol.FunSymbol(fn, prefix)
+        }
+        fileScope.functions.forEach { fn -> addConstFn(fn, fileScope.mangledPrefix) }
         program.files.filter { it.packageName == fileScope.packageName && it !== fileScope }
             .forEach { other ->
-                other.functions.forEach { fn -> functionNames[fn.name] = other.mangledPrefix }
+                other.functions.forEach { fn -> addConstFn(fn, other.mangledPrefix) }
             }
         fileScope.imports.forEach { import ->
-            val imported = import.path.removeSuffix(".*").substringAfterLast('.', "")
-            if (imported.isEmpty()) return@forEach
-            val scope = program.files.firstOrNull {
-                it.packageName == import.path.removeSuffix(".*").substringBeforeLast('.', "") &&
-                    it.functions.any { fn -> fn.name == imported }
+            if (import.path.endsWith(".*")) {
+                val pkg = import.path.removeSuffix(".*")
+                program.files.filter { it.packageName == pkg }.forEach { other ->
+                    other.functions.forEach { fn -> addConstFn(fn, other.mangledPrefix) }
+                }
+            } else {
+                val imported = import.path.substringAfterLast('.', "")
+                if (imported.isNotEmpty() && imported != import.path) {
+                    importResolver.resolveFunctions(imported, listOf(import), program)
+                        .forEach { addConstFn(it.decl, it.prefix) }
+                }
             }
-            if (scope != null) functionNames[imported] = scope.mangledPrefix
         }
         fileScope.globals.forEachIndexed { index, global ->
             checkGlobal(global, fileScope, index, constSoFar, functionNames)
@@ -860,12 +923,18 @@ class TypeChecker {
         fileScope: FileScope,
         index: Int,
         constSoFar: MutableMap<String, ConstValue>,
-        functionNames: Map<String, String>,
+        functionNames: Map<String, List<Symbol.FunSymbol>>,
     ) {
         val declared = global.declaredType
         // Resolve the annotation first: a named enum is a ubyte alias, and
         // `var s: Status = Status.PENDING` must compare ubyte with ubyte.
         declared?.let { resolveType(it, global.line) }
+        if (global.isConst && declared?.kind == TypeKind.ARRAY) {
+            val elem = declared.elementType
+            if (elem == null || !isScalarConstType(elem)) {
+                throw SemaException("A const array must have a scalar element type", global.line)
+            }
+        }
         if (global.init != null) {
             // The ordering error must beat the plain "unknown variable" the
             // reference check below would report for the same name.
@@ -895,6 +964,9 @@ class TypeChecker {
             } else if (ini is StringLit && declared?.kind == TypeKind.ARRAY) {
                 global.init = checkArrayInit(ini, declared)
                 declared
+            } else if (ini is FunctionLit && declared?.kind == TypeKind.ARRAY) {
+                checkArrayGenerator(ini, declared, global.line)
+                declared
             } else checkExpr(ini, declared)
         }
         if (declared != null && initType != null && !sameType(initType, declared)) {
@@ -907,7 +979,17 @@ class TypeChecker {
         validateArrayType(type, global.location, global.name, global.line)
         rejectCpuRegisterVariable(global.name, global.location, type, global.line)
         rejectTraitFieldAtFixedAddress(global.name, global.location, type, global.line)
-        if (global.init != null && type.kind != TypeKind.TRAIT) {
+        if (global.isConst && type.kind == TypeKind.ARRAY &&
+            global.init !is Ast.ArrayLiteral && global.init !is FunctionLit
+        ) {
+            throw SemaException(
+                "A const array initialiser must be a list, string, or generator",
+                global.line,
+            )
+        }
+        if (global.init is FunctionLit && type.kind == TypeKind.ARRAY) {
+            global.constValue = ConstEvaluator.evaluateArray(global.init as FunctionLit, type, constSoFar)
+        } else if (global.init != null && type.kind != TypeKind.TRAIT) {
             global.constValue = ConstFolder.fold(global.init!!, constSoFar, functionNames)
                 ?: throw SemaException("global initialiser must be a constant expression")
         }
@@ -917,66 +999,78 @@ class TypeChecker {
                 type, global.location, global.init, global.isVal,
                 enumValue = global.enumValue,
                 constValue = global.constValue.takeIf { global.isConst },
+                isConst = global.isConst,
             ),
         )
         val constValue = global.constValue
         if (constValue != null) constSoFar[global.name] = constValue
     }
 
-    /** Every variable reference in [expr], in source order. */
-    private fun varRefs(expr: Expr, out: MutableList<VarRef> = mutableListOf()): List<VarRef> {
+    /** Every variable reference in [expr], in source order, excluding [shadowed] local names. */
+    private fun varRefs(
+        expr: Expr,
+        out: MutableList<VarRef> = mutableListOf(),
+        shadowed: Set<String> = emptySet(),
+    ): List<VarRef> {
         when (expr) {
-            is VarRef -> out += expr
-            is UnaryOp -> varRefs(expr.operand, out)
-            is BinaryOp -> { varRefs(expr.left, out); varRefs(expr.right, out) }
-            is Call -> { varRefs(expr.callee, out); expr.args.forEach { varRefs(it, out) } }
-            is ArrayAccess -> { varRefs(expr.array, out); varRefs(expr.index, out) }
-            is Assign -> { varRefs(expr.target, out); varRefs(expr.value, out) }
+            is VarRef -> if (expr.name !in shadowed) out += expr
+            is UnaryOp -> varRefs(expr.operand, out, shadowed)
+            is BinaryOp -> { varRefs(expr.left, out, shadowed); varRefs(expr.right, out, shadowed) }
+            is Call -> { varRefs(expr.callee, out, shadowed); expr.args.forEach { varRefs(it, out, shadowed) } }
+            is ArrayAccess -> { varRefs(expr.array, out, shadowed); varRefs(expr.index, out, shadowed) }
+            is Assign -> { varRefs(expr.target, out, shadowed); varRefs(expr.value, out, shadowed) }
             is IfExpr -> {
-                varRefs(expr.cond, out)
-                expr.then.forEach { walkStmtVarRefs(it, out) }
-                expr.otherwise.forEach { walkStmtVarRefs(it, out) }
+                varRefs(expr.cond, out, shadowed)
+                walkBodyVarRefs(expr.then, out, shadowed)
+                walkBodyVarRefs(expr.otherwise, out, shadowed)
             }
             is WhenExpr -> {
-                expr.subject?.let { varRefs(it, out) }
+                expr.subject?.let { varRefs(it, out, shadowed) }
                 expr.entries.forEach { entry ->
-                    entry.conditions.forEach { varRefs(it, out) }
-                    entry.body.forEach { walkStmtVarRefs(it, out) }
+                    entry.conditions.forEach { varRefs(it, out, shadowed) }
+                    walkBodyVarRefs(entry.body, out, shadowed)
                 }
             }
-            is Convert -> varRefs(expr.value, out)
-            is ArrayLiteral -> expr.elements.forEach { varRefs(it, out) }
+            is FunctionLit -> walkBodyVarRefs(expr.body, out, shadowed + expr.params)
+            is Convert -> varRefs(expr.value, out, shadowed)
+            is ArrayLiteral -> expr.elements.forEach { varRefs(it, out, shadowed) }
             is StringTemplate -> expr.parts.forEach {
-                if (it is Ast.StringTemplate.Value) varRefs(it.expr, out)
+                if (it is Ast.StringTemplate.Value) varRefs(it.expr, out, shadowed)
             }
             else -> Unit
         }
         return out
     }
 
-    private fun walkStmtVarRefs(stmt: Stmt, out: MutableList<VarRef>) {
-        when (stmt) {
-            is LocalDecl -> stmt.init?.let { varRefs(it, out) }
-            is ExprStmt -> varRefs(stmt.expr, out)
-            is BlockStmt -> stmt.body.forEach { walkStmtVarRefs(it, out) }
-            is IfStmt -> {
-                varRefs(stmt.cond, out)
-                stmt.then.forEach { walkStmtVarRefs(it, out) }
-                stmt.otherwise.forEach { walkStmtVarRefs(it, out) }
-            }
-            is WhileStmt -> {
-                varRefs(stmt.cond, out)
-                stmt.body.forEach { walkStmtVarRefs(it, out) }
-            }
-            is ReturnStmt -> stmt.value?.let { varRefs(it, out) }
-            is WhenStmt -> {
-                stmt.subject?.let { varRefs(it, out) }
-                stmt.entries.forEach { entry ->
-                    entry.conditions.forEach { varRefs(it, out) }
-                    entry.body.forEach { walkStmtVarRefs(it, out) }
+    private fun walkBodyVarRefs(stmts: List<Stmt>, out: MutableList<VarRef>, shadowed: Set<String>) {
+        val localShadowed = shadowed.toMutableSet()
+        for (stmt in stmts) {
+            when (stmt) {
+                is LocalDecl -> {
+                    stmt.init?.let { varRefs(it, out, localShadowed) }
+                    localShadowed += stmt.name
                 }
+                is ExprStmt -> varRefs(stmt.expr, out, localShadowed)
+                is BlockStmt -> walkBodyVarRefs(stmt.body, out, localShadowed)
+                is IfStmt -> {
+                    varRefs(stmt.cond, out, localShadowed)
+                    walkBodyVarRefs(stmt.then, out, localShadowed)
+                    walkBodyVarRefs(stmt.otherwise, out, localShadowed)
+                }
+                is WhileStmt -> {
+                    varRefs(stmt.cond, out, localShadowed)
+                    walkBodyVarRefs(stmt.body, out, localShadowed)
+                }
+                is ReturnStmt -> stmt.value?.let { varRefs(it, out, localShadowed) }
+                is WhenStmt -> {
+                    stmt.subject?.let { varRefs(it, out, localShadowed) }
+                    stmt.entries.forEach { entry ->
+                        entry.conditions.forEach { varRefs(it, out, localShadowed) }
+                        walkBodyVarRefs(entry.body, out, localShadowed)
+                    }
+                }
+                else -> Unit
             }
-            else -> Unit
         }
     }
 
@@ -993,6 +1087,18 @@ class TypeChecker {
             throw SemaException(
                 "An external function cannot be an interrupt handler: ${fn.name}",
             )
+        }
+        if (fn.isInline && fn.isNoinline) {
+            throw SemaException("Function ${fn.name} cannot be both inline and noinline")
+        }
+        if (fn.isExternal && fn.isInline) {
+            throw SemaException("An external function cannot be inline: ${fn.name}")
+        }
+        if (fn.isExternal && fn.isNoinline) {
+            throw SemaException("An external function cannot be noinline: ${fn.name}")
+        }
+        if (fn.isInterrupt && fn.isInline) {
+            throw SemaException("An interrupt handler cannot be inline: ${fn.name}")
         }
         fn.params.forEach { param ->
             resolveType(param.type)
@@ -1248,6 +1354,7 @@ class TypeChecker {
                     Symbol.DataSymbol(
                         type, stmt.location, stmt.init, stmt.isVal,
                         constValue = stmt.constValue.takeIf { stmt.isConst },
+                        isConst = stmt.isConst,
                     ),
                 )
             }
@@ -1488,6 +1595,32 @@ class TypeChecker {
                     scope = outer
                 }
             }
+            is ReturnStmt -> {
+                checkStmt(last)
+                expected ?: Types.unit
+            }
+            is IfStmt -> if (expected != null && expected.kind != TypeKind.UNIT && last.otherwise.isNotEmpty()) {
+                requireBool(checkExpr(last.cond, null), "if")
+                val thenType = checkBranch(last.then, expected)
+                val elseType = checkBranch(last.otherwise, expected)
+                if (sameType(thenType, elseType)) thenType else Types.unit
+            } else {
+                checkStmt(last)
+                Types.unit
+            }
+            is WhenStmt -> if (expected != null && expected.kind != TypeKind.UNIT && last.entries.any { it.isElse }) {
+                val branchTypes = checkWhenEntries(last.subject, last.entries) { entry ->
+                    checkBranch(entry.body, expected)
+                }
+                if (branchTypes.all { sameType(it, branchTypes.firstOrNull() ?: Types.unit) }) {
+                    branchTypes.firstOrNull() ?: Types.unit
+                } else {
+                    Types.unit
+                }
+            } else {
+                checkStmt(last)
+                Types.unit
+            }
             else -> {
                 checkStmt(last)
                 Types.unit
@@ -1613,9 +1746,35 @@ class TypeChecker {
      */
     private fun lookup(name: String): Symbol? {
         val symbol = scope.lookup(name)
-        if (symbol != null) return symbol
-        val program = program ?: return null
-        return importResolver.resolve(name, fileImports, program)
+        val program = program ?: return symbol
+        val existingFns = when (symbol) {
+            is Symbol.FunSymbol -> listOf(symbol)
+            is Symbol.FunOverloadSet -> symbol.candidates
+            null -> emptyList()
+            else -> return symbol
+        }
+        val wildcardImports = fileImports.filter { it.path.endsWith(".*") }
+        val wildcardFns = if (wildcardImports.isEmpty()) {
+            emptyList()
+        } else {
+            importResolver.resolveFunctions(name, wildcardImports, program)
+        }
+        if (symbol != null && wildcardFns.isEmpty()) return symbol
+        if (symbol == null) {
+            return importResolver.resolve(name, fileImports, program)
+        }
+        val combined = mutableListOf<Symbol.FunSymbol>()
+        val seen = java.util.Collections.newSetFromMap(
+            java.util.IdentityHashMap<FunDecl, Boolean>(),
+        )
+        for (fn in existingFns + wildcardFns) {
+            if (seen.add(fn.decl)) combined += fn
+        }
+        return when (combined.size) {
+            0 -> null
+            1 -> combined.single()
+            else -> Symbol.FunOverloadSet(combined)
+        }
     }
 
     private fun checkVarRef(expr: VarRef): WolinType {
@@ -1625,6 +1784,8 @@ class TypeChecker {
             is Symbol.DataSymbol -> expr.type = symbol.type
             // A function name used as a value is its address, which is a `uword`.
             is Symbol.FunSymbol -> expr.type = Types.uword
+            is Symbol.FunOverloadSet ->
+                throw SemaException("Ambiguous function reference ${expr.name}")
             is Symbol.StructSymbol ->
                 throw SemaException("Struct ${symbol.decl.name} is a type, not a value")
             is Symbol.EnumSymbol ->
@@ -1708,6 +1869,7 @@ class TypeChecker {
         // A bitmask is a bit pattern, so it may use the operand's full
         // width: `wordValue & 0xFF00` keeps the high byte.
         val bitwise = expr.op == "&" || expr.op == "|" || expr.op == "xor"
+        val isShift = expr.op == "shl" || expr.op == "shr" || expr.op == "ushr"
         val leftType: WolinType
         val rightType: WolinType
         when {
@@ -1726,6 +1888,12 @@ class TypeChecker {
             isContextualIntLiteral(left) && !isContextualIntLiteral(right) && right !is RealLit -> {
                 rightType = checkExpr(right, null)
                 leftType = if (rightType.isInteger) checkExpr(left, rightType) else checkExpr(left, null)
+            }
+            isShift && isContextualIntLiteral(left) && isContextualIntLiteral(right) -> {
+                // With no expected type, the value takes smallestType and the
+                // count takes the value's type: the count must fit the width.
+                leftType = checkExpr(left, null)
+                rightType = checkExpr(right, leftType)
             }
             else -> {
                 leftType = checkExpr(left, null)
@@ -1778,6 +1946,17 @@ class TypeChecker {
                 expr.type = leftType
             }
 
+            "shl", "shr", "ushr" -> {
+                if (leftType.kind != rightType.kind) {
+                    throw SemaException("Attempt reassign $leftType $rightType")
+                }
+                if (!leftType.isBitwise) {
+                    throw SemaException("Operator ${expr.op} is not defined for $leftType")
+                }
+                checkShiftCount(right, leftType)
+                expr.type = leftType
+            }
+
             else -> throw SemaException("Unknown operator ${expr.op}")
         }
         return expr.type
@@ -1806,7 +1985,9 @@ class TypeChecker {
             is ArrayAccess -> {
                 val valRoot = valRootOf(target)
                 if (valRoot != null) {
-                    throw SemaException("Cannot assign to val $valRoot")
+                    val sym = lookup(valRoot) as? Symbol.DataSymbol
+                    val kind = if (sym?.isConst == true) "constant" else "val"
+                    throw SemaException("Cannot assign to $kind $valRoot")
                 }
                 val arrayType = checkExpr(target.array, null)
                 if (arrayType.kind != TypeKind.ARRAY) {
@@ -1890,6 +2071,10 @@ class TypeChecker {
      * *field* is storage in the struct, so a `val` root still closes it.
      */
     private fun valRootOf(target: Expr): String? {
+        if (target is ArrayAccess && target.array is VarRef) {
+            val symbol = lookup(target.array.name) as? Symbol.DataSymbol
+            if (symbol?.isConst == true) return target.array.name
+        }
         val member = when (target) {
             is MemberAccess -> target
             is ArrayAccess -> target.array as? MemberAccess
@@ -2017,21 +2202,24 @@ class TypeChecker {
             if (receiverType.kind == TypeKind.TRAIT) {
                 val trait = traitTypes[receiverType.traitName]
                     ?: throw SemaException("Unknown trait ${receiverType.traitName}")
-                val slot = trait.methods.indexOfFirst { it.name == callee.name }
-                if (slot < 0) {
+                val matching = trait.methods.withIndex().filter { it.value.name == callee.name }
+                if (matching.isEmpty()) {
                     throw SemaException("Trait ${trait.name} has no method ${callee.name}")
                 }
-                val method = trait.methods[slot]
-                checkCallArgs(expr, callee.name, method.params)
-                expr.traitSlot = slot
-                expr.type = method.retType ?: Types.unit
+                val chosenIdx = resolveOverload(callee.name, matching.map { it.value }, expr)
+                val chosen = matching[chosenIdx]
+                expr.traitSlot = chosen.index
+                expr.type = chosen.value.retType ?: Types.unit
                 return expr.type
             }
             val owner = structDeclOf(receiverType)
                 ?: throw SemaException("Unsupported construct: member call ${callee.name}")
-            val binding = methodsByStruct[owner]?.get(callee.name)
-                ?: throw SemaException("Struct ${owner.name} has no method ${callee.name}")
-            checkCallArgs(expr, callee.name, binding.decl.params)
+            val candidates = methodsByStruct[owner]?.get(callee.name)
+            if (candidates.isNullOrEmpty()) {
+                throw SemaException("Struct ${owner.name} has no method ${callee.name}")
+            }
+            val chosenIdx = resolveOverload(callee.name, candidates.map { it.decl }, expr)
+            val binding = candidates[chosenIdx]
             expr.resolvedMethod = binding.decl
             expr.methodPrefix = binding.prefix
             expr.type = binding.decl.retType ?: Types.unit
@@ -2052,6 +2240,14 @@ class TypeChecker {
                 callee.type = functionTypeOf(symbol.decl)
                 checkCallArgs(expr, callee.name, symbol.decl.params)
                 expr.type = symbol.decl.retType ?: Types.unit
+                return expr.type
+            }
+            is Symbol.FunOverloadSet -> {
+                val chosenIdx = resolveOverload(callee.name, symbol.candidates.map { it.decl }, expr)
+                val chosen = symbol.candidates[chosenIdx]
+                resolved[callee] = chosen
+                callee.type = functionTypeOf(chosen.decl)
+                expr.type = chosen.decl.retType ?: Types.unit
                 return expr.type
             }
             // A `uword` holds a 16-bit code address; calling through it is an
@@ -2104,6 +2300,92 @@ class TypeChecker {
         }
     }
 
+    private fun literalValue(expr: Expr): Long = when (expr) {
+        is IntLit -> expr.value
+        is UnaryOp -> when (expr.op) {
+            "-" -> -(expr.operand as IntLit).value
+            "+" -> (expr.operand as IntLit).value
+            else -> throw IllegalArgumentException("Not a contextual int literal: $expr")
+        }
+        else -> throw IllegalArgumentException("Not a contextual int literal: $expr")
+    }
+
+    /**
+     * Resolves a call to [name] among [candidates], returning the index of the
+     * winning declaration in [candidates] after type-checking [expr.args].
+     */
+    private fun resolveOverload(name: String, candidates: List<FunDecl>, expr: Call): Int {
+        val arityIndices = candidates.indices.filter { candidates[it].params.size == expr.args.size }
+        if (arityIndices.isEmpty()) {
+            if (candidates.size == 1) {
+                throw SemaException(
+                    "Function $name expects ${candidates[0].params.size} arguments but got ${expr.args.size}",
+                )
+            }
+            throw SemaException("No overload of $name takes ${expr.args.size} arguments")
+        }
+        if (arityIndices.size == 1) {
+            val idx = arityIndices.single()
+            checkCallArgs(expr, name, candidates[idx].params)
+            return idx
+        }
+
+        // Pre-check non-lambda arguments once with no expected type so literals
+        // receive smallestType and AST nodes are not mutated across probes.
+        val argTypes = expr.args.map { arg ->
+            if (arg is FunctionLit) null else checkExpr(arg, null)
+        }
+
+        fun matchesLambda(arg: FunctionLit, paramType: WolinType): Boolean =
+            paramType.kind == TypeKind.FUNCTION && paramType.params.size == arg.params.size
+
+        fun matchesExact(fn: FunDecl): Boolean = expr.args.indices.all { i ->
+            val arg = expr.args[i]
+            val pType = fn.params[i].type
+            if (arg is FunctionLit) matchesLambda(arg, pType) else sameType(argTypes[i]!!, pType)
+        }
+
+        val exact = arityIndices.filter { matchesExact(candidates[it]) }
+        if (exact.size == 1) {
+            val chosen = exact.single()
+            val params = candidates[chosen].params
+            expr.args.forEachIndexed { i, arg ->
+                if (arg is FunctionLit) checkExpr(arg, params[i].type)
+            }
+            return chosen
+        }
+        if (exact.size > 1) {
+            throw SemaException("Ambiguous overload for call to $name")
+        }
+
+        fun matchesContextual(fn: FunDecl): Boolean = expr.args.indices.all { i ->
+            val arg = expr.args[i]
+            val pType = fn.params[i].type
+            when {
+                isContextualIntLiteral(arg) -> pType.isInteger && fits(literalValue(arg), pType)
+                arg is FunctionLit -> matchesLambda(arg, pType)
+                else -> sameType(argTypes[i]!!, pType)
+            }
+        }
+
+        val contextual = arityIndices.filter { matchesContextual(candidates[it]) }
+        if (contextual.size == 1) {
+            val chosen = contextual.single()
+            val params = candidates[chosen].params
+            expr.args.forEachIndexed { i, arg ->
+                if (isContextualIntLiteral(arg) || arg is FunctionLit) {
+                    checkExpr(arg, params[i].type)
+                }
+            }
+            return chosen
+        }
+        if (contextual.size > 1) {
+            throw SemaException("Ambiguous overload for call to $name")
+        }
+        val argDesc = expr.args.indices.joinToString(", ") { i -> argTypes[i]?.toString() ?: "lambda" }
+        throw SemaException("No matching overload for call to $name($argDesc)")
+    }
+
     private fun checkCallArgs(expr: Call, name: String, params: List<Param>) {
         if (params.size != expr.args.size) {
             throw SemaException(
@@ -2116,6 +2398,26 @@ class TypeChecker {
                 throw SemaException("Attempt reassign ${params[index].type} $argumentType")
             }
         }
+    }
+
+    private fun isScalarConstType(t: WolinType): Boolean = when (t.kind) {
+        TypeKind.UBYTE, TypeKind.BYTE, TypeKind.UWORD, TypeKind.WORD,
+        TypeKind.BOOL, TypeKind.FLOAT -> true
+        else -> false
+    }
+
+    /** Type-checks an array generator `{ index -> ... }` against `(indexType) -> elementType`. */
+    private fun checkArrayGenerator(lit: FunctionLit, arrayType: WolinType, line: Int?) {
+        val elem = arrayType.elementType
+        if (elem == null || !isScalarConstType(elem)) {
+            throw SemaException("Array generator requires a scalar element type", line)
+        }
+        if (lit.params.size != 1) {
+            throw SemaException("Array generator must take 1 index parameter", line)
+        }
+        val indexType = arrayType.indexType ?: Types.ubyte
+        val fnType = WolinType(TypeKind.FUNCTION, params = listOf(indexType), retType = elem)
+        checkFunctionLiteral(lit, fnType)
     }
 
     private fun checkFunctionLiteral(expr: FunctionLit, expected: WolinType?): WolinType {
@@ -2141,15 +2443,13 @@ class TypeChecker {
                 )
             }
             currentReturnType = retType
-            expr.body.forEach { checkStmt(it) }
-            // The literal's value is its last expression, so that expression
-            // must have the expected return type.
-            val last = expr.body.lastOrNull()
-            if (last is ExprStmt && retType.kind != TypeKind.UNIT) {
-                val valueType = last.expr.type
+            if (retType.kind != TypeKind.UNIT) {
+                val valueType = checkBranch(expr.body, retType)
                 if (!sameType(valueType, retType)) {
                     throw SemaException("Attempt reassign $retType $valueType")
                 }
+            } else {
+                expr.body.forEach { checkStmt(it) }
             }
         } finally {
             scope = outer
@@ -2325,6 +2625,37 @@ class TypeChecker {
     private fun maskLiteral(value: Expr): Long? = when (value) {
         is IntLit -> value.value
         is UnaryOp -> if (value.op == "-") (value.operand as? IntLit)?.value else null
+        else -> null
+    }
+
+    /**
+     * Rejects a shift count that is a compile-time constant outside
+     * `0 until width`. The count has the value's type, so the width is the
+     * value's width. A count that is not a constant is masked at runtime.
+     */
+    private fun checkShiftCount(count: Expr, type: WolinType) {
+        val value = shiftCountValue(count) ?: return
+        val width = if (type.kind == TypeKind.UBYTE || type.kind == TypeKind.BYTE) 8 else 16
+        if (value < 0) throw SemaException("Shift count $value is negative")
+        if (value >= width) throw SemaException("Shift count $value is not less than the width $width")
+    }
+
+    /**
+     * The signed value of a constant shift count, or null when it is not a
+     * compile-time constant. A sign prefix is read as `-`/`+` applies, so
+     * `b shl -1` is the count -1; a `const` is read from its declared value.
+     */
+    private fun shiftCountValue(count: Expr): Long? = when (count) {
+        is IntLit -> count.value
+        is UnaryOp -> when (count.op) {
+            "-" -> (count.operand as? IntLit)?.let { -it.value }
+            "+" -> (count.operand as? IntLit)?.value
+            else -> null
+        }
+        is VarRef -> {
+            val const = (lookup(count.name) as? Symbol.DataSymbol)?.constValue
+            (const as? ConstValue.IntValue)?.spelling?.toLongOrNull()
+        }
         else -> null
     }
 

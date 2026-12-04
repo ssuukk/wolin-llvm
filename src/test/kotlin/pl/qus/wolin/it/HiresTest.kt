@@ -234,7 +234,9 @@ class HiresTest {
     private fun expectedBytes(pixels: List<Pair<Int, Int>>): ByteArray {
         val mem = ByteArray(8000)
         for ((x, y) in pixels) {
-            val at = y * 40 + x / 8
+            // VIC hi-res fetch layout: 8x8 cells, eight consecutive bytes
+            // per cell, not linear 40-byte rows.
+            val at = (y / 8) * 320 + (x / 8) * 8 + y % 8
             mem[at] = (mem[at].toInt() or (0x80 shr (x % 8))).toByte()
         }
         return mem

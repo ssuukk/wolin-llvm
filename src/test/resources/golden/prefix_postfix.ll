@@ -1,6 +1,6 @@
 target triple = "mos-c64"
 
-define i8 @"t.f"() {
+define i8 @"t.f$"() {
 entry:
   %v0 = alloca i8
   %v1 = alloca i8

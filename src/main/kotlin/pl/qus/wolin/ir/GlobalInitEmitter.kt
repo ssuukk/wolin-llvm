@@ -11,6 +11,7 @@ import pl.qus.wolin.ast.Program
 import pl.qus.wolin.ast.StructDecl
 import pl.qus.wolin.ast.UnaryOp
 import pl.qus.wolin.ast.VarRef
+import pl.qus.wolin.driver.Mangler
 import pl.qus.wolin.sema.ConstValue
 import pl.qus.wolin.sema.Symbol
 import pl.qus.wolin.sema.TypeKind
@@ -186,9 +187,10 @@ class GlobalInitEmitter(
                 // The function is emitted under the prefix of the file that
                 // declares it, which is not necessarily this file's.
                 val prefix = if (v.prefix.isEmpty()) mangledName else v.prefix
+                val symbol = Mangler.mangle(prefix, "", v.symbol)
                 val addr = b.instr(
                     IrType.I16,
-                    "ptrtoint i8* @\"${prefix}.${v.name}\" to i16"
+                    "ptrtoint i8* @\"$symbol\" to i16"
                 )
                 b.instr(IrType.Void, "store i16 ${addr.name}, $target")
             }

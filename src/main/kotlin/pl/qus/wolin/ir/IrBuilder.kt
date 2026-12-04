@@ -232,6 +232,7 @@ class IrBuilder {
     /** The whole module text: every function, in the order they were opened. */
     fun render(): String {
         val out = StringBuilder()
+        val attrGroups = LinkedHashMap<List<String>, Int>()
         for ((index, fn) in functions.withIndex()) {
             if (index > 0) out.append('\n')
             val linkage = fn.linkage
@@ -241,10 +242,19 @@ class IrBuilder {
             out.append(renderTarget(fn.name)).append('(')
             out.append(fn.params.joinToString(", ") { "${it.type.llvmName()} ${it.name}" })
             out.append(')')
-            // A function with an attribute group names it after the parameter
-            // list: `define void @"f"() #0 {`. The group itself is emitted
-            // after the closing brace.
-            if (fn.attributes.isNotEmpty()) out.append(" #0")
+            // A function with an attribute group names its group ID after the
+            // parameter list: `define void @"f"() #0 {`. Each distinct attribute
+            // list gets its own ID (`#0`, `#1`, …) and is emitted once after
+            // the first function that uses it.
+            var newGroupId: Int? = null
+            if (fn.attributes.isNotEmpty()) {
+                val existing = attrGroups[fn.attributes]
+                val groupId = existing ?: attrGroups.size.also {
+                    attrGroups[fn.attributes] = it
+                    newGroupId = it
+                }
+                out.append(" #").append(groupId)
+            }
             out.append(" {\n")
             for (block in fn.blocks) {
                 out.append(block.label).append(":\n")
@@ -256,13 +266,21 @@ class IrBuilder {
                 out.append("  ").append(terminator).append('\n')
             }
             out.append("}\n")
-            if (fn.attributes.isNotEmpty()) {
-                out.append("attributes #0 = { ")
-                out.append(fn.attributes.joinToString(", ") { "\"$it\"" })
+            if (newGroupId != null) {
+                out.append("attributes #").append(newGroupId).append(" = { ")
+                out.append(fn.attributes.joinToString(" ") { formatAttribute(it) })
                 out.append(" }\n")
             }
         }
         return out.toString()
+    }
+
+    /** Standard LLVM enum attributes are bare keywords; target attributes are quoted strings. */
+    private fun formatAttribute(attr: String): String =
+        if (attr in KEYWORD_ATTRIBUTES) attr else "\"$attr\""
+
+    companion object {
+        private val KEYWORD_ATTRIBUTES = setOf("alwaysinline", "noinline")
     }
 
     private fun requireFunction(): Function = open ?: throw IllegalStateException("no function is open")

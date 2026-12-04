@@ -288,7 +288,9 @@ class AstBuilder {
         val modifiers = ctx.modifierList()?.modifier().orEmpty()
         for (m in modifiers) {
             val fm = m.functionModifier()
-            val allowed = fm != null && (fm.INTERRUPT() != null || fm.EXTERNAL() != null)
+            val pm = m.parameterModifier()
+            val allowed = (fm != null && (fm.INTERRUPT() != null || fm.EXTERNAL() != null || fm.INLINE() != null)) ||
+                (pm != null && pm.NOINLINE() != null)
             if (!allowed) {
                 val kw = m.children?.firstOrNull()?.text ?: "function modifier"
                 unsupported("function modifier '$kw'")
@@ -296,6 +298,8 @@ class AstBuilder {
         }
         val isInterrupt = modifiers.any { it.functionModifier()?.INTERRUPT() != null }
         val isExternal = modifiers.any { it.functionModifier()?.EXTERNAL() != null }
+        val isInline = modifiers.any { it.functionModifier()?.INLINE() != null }
+        val isNoinline = modifiers.any { it.parameterModifier()?.NOINLINE() != null }
         val fixedAddress = ctx.locationReference()?.let { locationAddress(it) }
         val params = ctx.functionValueParameters()?.functionValueParameter().orEmpty().map { buildParam(it) }
         val retInfo = ctx.type().lastOrNull { type ->
@@ -326,6 +330,8 @@ class AstBuilder {
             name, params, retType, body, isInterrupt, fixedAddress, returnAt,
             retLocation = retInfo?.location,
             isExternal = isExternal,
+            isInline = isInline,
+            isNoinline = isNoinline,
         )
     }
 
@@ -378,6 +384,17 @@ class AstBuilder {
      * file whatever the order the files are compiled in.
      */
     private fun checkConstDeclaration(global: GlobalDecl, line: Int?) {
+        if (global.declaredType?.kind == TypeKind.ARRAY) {
+            if (!global.isVal) throw SemaException("A const declaration must be a val", line)
+            if (global.location != null) {
+                throw SemaException("A const declaration cannot have a fixed address", line)
+            }
+            if (global.init == null) {
+                throw SemaException("A const array must have an initialiser", line)
+            }
+            global.type = global.declaredType
+            return
+        }
         val init = constInit(
             isVal = global.isVal,
             location = global.location,
@@ -525,7 +542,7 @@ class AstBuilder {
 
     private fun buildInfixCall(ctx: KotlinParser.InfixFunctionCallContext): Expr {
         val ops = ctx.simpleIdentifier().map { it.text }
-        val other = ops.firstOrNull { it != "xor" }
+        val other = ops.firstOrNull { it !in infixOperators }
         if (other != null) unsupported("infix function call '$other'")
         return if (ops.isEmpty()) {
             buildRange(ctx.rangeExpression()[0])
@@ -1064,6 +1081,9 @@ class AstBuilder {
         }
         return result
     }
+
+    /** The infix names the language defines as operators; any other is unsupported. */
+    private val infixOperators = setOf("xor", "shl", "shr", "ushr")
 
     private fun unsupported(what: String): Nothing =
         throw SemaException("Unsupported construct: $what")
