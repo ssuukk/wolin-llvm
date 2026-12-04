@@ -15,11 +15,11 @@ package c64.sid
 
 // --- Voice 1: frequency, pulse width, control, envelope ---
 
-// Voice 1 frequency, low byte; the high 4 bits are in voice1FrequencyHigh.
+// Voice 1 frequency, low byte; the high byte is in voice1FrequencyHigh.
+// The pair is a 16-bit phase increment, not a 12-bit value.
 var voice1FrequencyLow: ubyte^0xd400
 
-// Voice 1 frequency, high bits 0-2. The frequency is a 12-bit value, so
-// the register holds three bits of it.
+// Voice 1 frequency, high byte.
 var voice1FrequencyHigh: ubyte^0xd401
 
 // Voice 1 pulse width, low byte; the high 4 bits are in

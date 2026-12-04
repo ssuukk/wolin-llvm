@@ -871,11 +871,11 @@ fun main() {
 
 ## Standard library
 
-Five files ship in `stdlib/`; pass the ones you use on the command
+Eight files ship in `stdlib/`; pass the ones you use on the command
 line before your own files:
 
 ```
-wolinc stdlib/c64/kernal.wtk stdlib/c64/vic.wtk stdlib/c64/sid.wtk stdlib/c64/cia.wtk stdlib/wolin/screen.wtk myprog.wtk -o myprog.prg
+wolinc stdlib/c64/kernal.wtk stdlib/c64/vic.wtk stdlib/c64/sid.wtk stdlib/c64/cia.wtk stdlib/c64/ultimate.wtk stdlib/wolin/screen.wtk myprog.wtk -o myprog.prg
 ```
 
 - `c64/kernal.wtk` (`package c64.kernal`) — kernal entry points as
@@ -909,7 +909,7 @@ wolinc stdlib/c64/kernal.wtk stdlib/c64/vic.wtk stdlib/c64/sid.wtk stdlib/c64/ci
   waveform bits of a voice control register), `VoiceControl` (its TEST, RING,
   SYNC and GATE bits), `FilterRouting` (which voices the filter takes),
   `FilterMode` (the lowpass, bandpass, highpass and voice-3-off bits) and
-  `Volume` (the sixteen master volume steps).
+  `Volume` (the sixteen master volume steps). 
 - `c64/cia.wtk` (`package c64.cia`) — both MOS 6526 interface adapters, CIA 1
   at $dc00 and CIA 2 at $dd00, in one file: the sixteen registers of each
   chip (ports and their directions, the two timers, the time-of-day clock,
@@ -924,14 +924,29 @@ wolinc stdlib/c64/kernal.wtk stdlib/c64/vic.wtk stdlib/c64/sid.wtk stdlib/c64/ci
   what was written: the control registers show the timers' running state in
   their start bit, and the interrupt control register is a flag register
   that clears its flags when read.
+- `c64/ultimate.wtk` (`package c64.ultimate`) — the Ultimate 64 turbo
+  control registers: `turboControl` ($d031, the speed index in bits 3-0 and
+  the badline timing in bit 7), `turboEnableBit` ($d030, write bit 0 to
+  choose 1 MHz or the menu settings, read it for the turbo state), the
+  write-only SuperCPU speed-select registers ($d07a normal, $d07b turbo)
+  and the read-only SuperCPU mode detect register ($d0bc). The registers
+  are only decoded when the Turbo Mode selector in the Ultimate menu is
+  set to `U64 Turbo Registers` or `Turbo Enable Bit`; otherwise they read
+  $FF. The enums name the values: `TurboBadline` (bit 7 of $d031),
+  `TurboSpeedU64` and `TurboSpeedU64E2` (the two speed-index tables, which
+  differ above 4 MHz), `TurboEnableWrite` (the $d030 write values) and
+  `TurboEnableRead` (its read values). `setTurbo(speed, badline)` writes
+  the speed index and the badline bit in one store to $d031.
 - `c64/hires.wtk` (`package c64.hires`) and `c64/hires_tables.wtk` — the
   bitmap library and its lookup tables. They require `--hires`: code lives
   in `$0801-$BFFF`, the stack in `$C000-$CFFF`, I/O stays at
   `$D000-$DFFF`, and the bitmap occupies `$E000-$FFFF` (8000 bytes from
-  `$E000`, with `$FF40-$FFFF` reserved). `hiresInit(border, background,
-  foreground)` selects VIC bank 3, bitmap mode and the `$DC00` screen
-  matrix, and saves `$01`, `$D011`, `$D016`, `$D018`, `$D020`, `$D021`,
-  `$DD00` and `$CC`; `hiresDone()` restores them. `clear()` zeroes the
+  `$E000`, with `$FF40-$FFFF` reserved). In standard bitmap mode the screen
+  matrix holds each 8×8 cell's colours: high nibble foreground, low nibble
+  background. `hiresInit(border, background, foreground)` selects VIC bank 3,
+  bitmap mode and fills that matrix; it saves `$01`, `$D011`, `$D015`, `$D016`,
+  `$D018`, `$D020`, `$D021`, `$DD00` and `$CC`; `hiresDone()` restores them.
+  `clear()` zeroes the
   8000 bitmap bytes and works with the KERNAL mapped in or out.
   `plot(x, y)` and `line(x0, y0, x1, y1)` read the bitmap, so the KERNAL
   must be out: call `setKernal(false)` before the drawing batch and

@@ -162,13 +162,17 @@ fun clear() {
 }
 
 // Set one pixel. Assumes the caller has called setKernal(false).
+//
+// The VIC does not fetch the bitmap as a linear 40-byte rows. It addresses
+// it as 25 rows of 40 character cells, each cell holding eight consecutive
+// bytes for its eight pixel rows. So byte offset is
+//   (y / 8) * 320 + (x / 8) * 8 + (y % 8)
+// and the bit inside the byte is 7 - (x % 8).
 fun plotRaw(x: uword, y: ubyte) {
-    var xl: ubyte = x.toUbyte()
-    var at: uword = rowTable[y] + xTable[xl].toUword()
-    if (x >= 256) {
-        at = at + 32
-    }
-    bitmap[at] = bitmap[at] | bitMask[xl]
+    var cellRow: uword = (y / 8).toUword()
+    var cellCol: uword = x / 8
+    var at: uword = cellRow * 320 + cellCol * 8 + (y & 7).toUword()
+    bitmap[at] = bitmap[at] | bitMask[(x & 7).toUbyte()]
 }
 
 // Set one pixel. The caller must wrap the drawing batch:
