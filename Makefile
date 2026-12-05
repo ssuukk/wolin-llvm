@@ -12,7 +12,7 @@
 
 GRADLE := ./gradlew
 MAIN := pl.qus.wolin.driver.MainKt
-STDLIB := stdlib/c64/kernal.wtk stdlib/c64/vic.wtk stdlib/c64/cia.wtk stdlib/wolin/screen.wtk
+STDLIB := stdlib/c64/kernal.wtk stdlib/c64/vic.wtk stdlib/c64/cia.wtk stdlib/wolin/screen.wtk stdlib/wolin/mem.wtk stdlib/wolin/input.wtk
 HIRES_STDLIB := stdlib/c64/hires_tables.wtk stdlib/c64/hires.wtk
 COMPILER_SRC := $(wildcard build.gradle.kts settings.gradle.kts gradle.properties) \
                 $(shell find src/main -type f 2>/dev/null)

@@ -114,6 +114,98 @@ class InterruptTest {
         )
     }
 
+    @Test fun `kernal chained interrupt handler with helper calls preserves main zero-page state`() {
+        val bytes = runProgram("""
+            volatile var irqTicks: ubyte = 0
+            var scratch: uword[8]
+
+            noinline fun irqWork(a: uword, b: uword): uword {
+                scratch[0] = a + b
+                scratch[1] = a xor b
+                return scratch[0] + scratch[1]
+            }
+
+            interrupt fun handler() {
+                val r: uword = irqWork(0x1234, 0x5678)
+                scratch[2] = r
+                irqTicks++
+                return@0xea31
+            }
+
+            fun main() {
+                var mask: bool^CPU.I = true
+                var vector: uword^0x314 = 0
+                var out: uword^0x400 = 0
+                vector = handler
+                mask = false
+
+                // Exercise 16-bit values across multiple loop iterations while IRQs fire.
+                var acc: uword = 0
+                var i: uword = 1
+                while (irqTicks < 3 || i <= 200) {
+                    if (i <= 200) {
+                        acc = acc + i
+                        i++
+                    }
+                }
+                out = acc
+                while (true) {}
+            }
+        """)
+        // Sum 1..200 = 20100 = 0x4E84
+        val result = (bytes[0].toInt() and 0xFF) or ((bytes[1].toInt() and 0xFF) shl 8)
+        assertEquals(20100, result)
+    }
+
+    @Test fun `interrupt handler with mixed return@0xea81 and return@0xea31 runs both paths`() {
+        val bytes = runProgram("""
+            volatile var ticks: ubyte = 0
+            var cia1Icr: ubyte^0xdc0d
+
+            interrupt fun handler() {
+                ticks++
+                if ((ticks & 1) == 0) {
+                    val ack: ubyte = cia1Icr
+                    return@0xea81
+                }
+                return@0xea31
+            }
+
+            fun main() {
+                var mask: bool^CPU.I = true
+                var vector: uword^0x314 = 0
+                var out: ubyte^0x400 = 0
+                vector = handler
+                mask = false
+                while (ticks < 4) {}
+                out = 55
+                while (true) {}
+            }
+        """)
+        assertEquals(55, bytes[0].toInt() and 0xFF)
+    }
+
+    @Test fun `naked interrupt handler with inline asm runs under VICE`() {
+        val bytes = runProgram("""
+            naked interrupt fun irq() {
+                asm("inc ${'$'}0400")
+                return@0xea31
+            }
+
+            fun main() {
+                var mask: bool^CPU.I = true
+                var vector: uword^0x314 = 0
+                var out: ubyte^0x400 = 0
+                out = 0
+                vector = irq
+                mask = false
+                while (out == 0) {}
+                while (true) {}
+            }
+        """)
+        assertTrue((bytes[0].toInt() and 0xFF) >= 1)
+    }
+
     private fun compile(src: String): Ast.Program =
         TypeChecker().check(AstBuilder().build(ParserFacade(Diagnostics()).parse(src, "t.ktk")!!))
 }

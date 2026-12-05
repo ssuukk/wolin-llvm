@@ -41,10 +41,14 @@ object Mangler {
             "T${name.length}_$name"
         }
         TypeKind.ARRAY -> {
-            val len = type.count?.toString() ?: "d"
             val elem = type.elementType?.let { typeTag(it) } ?: "unit"
-            val idx = type.indexType?.let { typeTag(it) } ?: "u8"
-            "A${len}_$elem$idx"
+            if (type.isSlice) {
+                "V_$elem"
+            } else {
+                val len = type.count?.toString() ?: "d"
+                val idx = type.indexType?.let { typeTag(it) } ?: "u8"
+                "A${len}_$elem$idx"
+            }
         }
         TypeKind.FUNCTION -> {
             val params = type.params.joinToString("") { typeTag(it) }

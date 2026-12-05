@@ -1,13 +1,20 @@
 package pl.qus.wolin.ir
 
 import pl.qus.wolin.ast.Ast
+import pl.qus.wolin.ast.AddrOf
 import pl.qus.wolin.ast.ArrayAccess
+import pl.qus.wolin.ast.ArrayLiteral
+import pl.qus.wolin.ast.AsmExpr
 import pl.qus.wolin.ast.Assign
 import pl.qus.wolin.ast.BinaryOp
 import pl.qus.wolin.ast.BlockStmt
+import pl.qus.wolin.ast.BoolLit
+import pl.qus.wolin.ast.BreakStmt
 import pl.qus.wolin.ast.Call
+import pl.qus.wolin.ast.ContinueStmt
 import pl.qus.wolin.ast.CpuRegister
 import pl.qus.wolin.ast.Convert
+import pl.qus.wolin.ast.DynamicAddress
 import pl.qus.wolin.ast.Expr
 import pl.qus.wolin.ast.ExprStmt
 import pl.qus.wolin.ast.FixedAddress
@@ -17,11 +24,14 @@ import pl.qus.wolin.ast.FunctionLit
 import pl.qus.wolin.ast.GlobalDecl
 import pl.qus.wolin.ast.IfExpr
 import pl.qus.wolin.ast.IfStmt
+import pl.qus.wolin.ast.LabelStmt
 import pl.qus.wolin.ast.LocalDecl
 import pl.qus.wolin.ast.Location
 import pl.qus.wolin.ast.MemberAccess
 import pl.qus.wolin.ast.Program
+import pl.qus.wolin.ast.ReturnAtStmt
 import pl.qus.wolin.ast.ReturnStmt
+import pl.qus.wolin.ast.SliceExpr
 import pl.qus.wolin.ast.Stmt
 import pl.qus.wolin.ast.StructDecl
 import pl.qus.wolin.ast.StringTemplate
@@ -108,10 +118,21 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
                 emitFixedFunction(fn, fixed, params, mangledPrefix)
                 continue
             }
-            // Handlers that exit with a plain ret get the backend's
-            // interrupt prologue + epilogue (RTI). Handlers that exit via
-            // return@<address> emit a plain tail-jump themselves, so the
-            // unbalanced prologue they would never pop is suppressed.
+            if (fn.isInterrupt && fn.isNaked) {
+                b.startFunction(
+                    Mangler.functionSymbol(mangledPrefix, fn),
+                    TypeMapper.irReturn(fn.retType ?: Types.unit),
+                    params,
+                    attributes = listOf("naked"),
+                )
+                stmt.startFunction(mangledPrefix, params, program.globals, fn, program.visibleGlobals, isNaked = true)
+                b.endFunction()
+                continue
+            }
+            if (fn.isInterrupt && fn.returnAt.isNotEmpty()) {
+                emitInterruptWithReturnAt(fn, params, program, mangledPrefix, constants, stmt)
+                continue
+            }
             val attributes = functionAttributes(fn)
             b.startFunction(
                 Mangler.functionSymbol(mangledPrefix, fn),
@@ -220,7 +241,7 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
             if (location is CpuRegister) continue
             // A trait value is a 4-byte cell: data pointer + vtable pointer.
             if (g.type.kind == TypeKind.TRAIT) {
-                constants += "@\"$prefix.${g.name}\" = global [4 x i8] zeroinitializer"
+                constants += placedGlobal(g, isZeroInit = true, "@\"$prefix.${g.name}\" = global [4 x i8] zeroinitializer")
                 continue
             }
             // A string global is a pointer slot; the pointer points at the
@@ -230,12 +251,12 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
             if (g.type.kind == TypeKind.STRING) {
                 val init = (g.constValue as? ConstValue.StringValue)
                     ?.let { stringPointer(it.bytes) } ?: "null"
-                constants += "@\"$prefix.${g.name}\" = global ptr $init"
+                constants += placedGlobal(g, isZeroInit = init == "null", "@\"$prefix.${g.name}\" = global ptr $init")
                 continue
             }
             if (g.type.kind == TypeKind.STRUCT) {
                 val size = structOf(g.type).size
-                constants += "@\"$prefix.${g.name}\" = global [$size x i8] zeroinitializer"
+                constants += placedGlobal(g, isZeroInit = true, "@\"$prefix.${g.name}\" = global [$size x i8] zeroinitializer")
                 continue
             }
             if (g.type.kind == TypeKind.ARRAY) {
@@ -243,8 +264,11 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
                 val count = arrayCount(g.type)
                 if (ety.kind == TypeKind.STRUCT) {
                     val size = structOf(ety).size
-                    constants +=
-                        "@\"$prefix.${g.name}\" = global [$count x [$size x i8]] zeroinitializer"
+                    constants += placedGlobal(
+                        g,
+                        isZeroInit = true,
+                        "@\"$prefix.${g.name}\" = global [$count x [$size x i8]] zeroinitializer",
+                    )
                     continue
                 }
                 val ty = TypeMapper.ir(ety).llvmName()
@@ -253,12 +277,19 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
                     else -> "zeroinitializer"
                 }
                 if (ety.kind == TypeKind.TRAIT) {
-                    constants +=
-                        "@\"$prefix.${g.name}\" = global [$count x [4 x i8]] zeroinitializer"
+                    constants += placedGlobal(
+                        g,
+                        isZeroInit = true,
+                        "@\"$prefix.${g.name}\" = global [$count x [4 x i8]] zeroinitializer",
+                    )
                     continue
                 }
                 val linkage = if (g.isConst) "constant" else "global"
-                constants += "@\"$prefix.${g.name}\" = $linkage [$count x $ty] $body"
+                constants += placedGlobal(
+                    g,
+                    isZeroInit = body == "zeroinitializer",
+                    "@\"$prefix.${g.name}\" = $linkage [$count x $ty] $body",
+                )
                 continue
             }
             // A pure-literal initialiser is static data; one that references
@@ -269,8 +300,23 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
                 if (referencesAnotherEntity(it, program.resolved)) zeroFor(TypeMapper.ir(g.type))
                 else g.constValue!!.spelling
             } ?: zeroFor(TypeMapper.ir(g.type))
-            constants += "@\"$prefix.${g.name}\" = global ${TypeMapper.ir(g.type).llvmName()} $init"
+            val isZero = init == "0" || init == "0.0" || init == "false" || init == "null"
+            constants += placedGlobal(g, isZeroInit = isZero, "@\"$prefix.${g.name}\" = global ${TypeMapper.ir(g.type).llvmName()} $init")
         }
+    }
+
+    /** Appends `@section`, `@zeropage`, and `@align` attributes to an LLVM global definition. */
+    private fun placedGlobal(g: GlobalDecl, isZeroInit: Boolean, decl: String): String {
+        val sec = when {
+            g.section != null -> g.section
+            g.isZeroPage && g.isConst -> ".zp.rodata"
+            g.isZeroPage && isZeroInit -> ".zp.bss"
+            g.isZeroPage -> ".zp.data"
+            else -> null
+        }
+        val secAttr = sec?.let { ", section \"$it\"" } ?: ""
+        val alignAttr = g.align?.let { ", align $it" } ?: ""
+        return decl + secAttr + alignAttr
     }
 
     /**
@@ -369,6 +415,9 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
             is MemberAccess -> collectVarRefs(expr.receiver, out)
             is FunctionLit -> expr.body.forEach { collectStmtVarRefs(it, out) }
             is Convert -> collectVarRefs(expr.value, out)
+            is AsmExpr -> expr.args.forEach { collectVarRefs(it, out) }
+            is AddrOf -> collectVarRefs(expr.target, out)
+            is SliceExpr -> { collectVarRefs(expr.array, out); collectVarRefs(expr.offset, out) }
             is StringTemplate -> expr.parts.forEach {
                 if (it is Ast.StringTemplate.Value) collectVarRefs(it.expr, out)
             }
@@ -379,7 +428,10 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
     /** Every variable reference in [stmt]. */
     private fun collectStmtVarRefs(stmt: Stmt, out: MutableList<VarRef>) {
         when (stmt) {
-            is LocalDecl -> stmt.init?.let { collectVarRefs(it, out) }
+            is LocalDecl -> {
+                (stmt.location as? DynamicAddress)?.expr?.let { collectVarRefs(it, out) }
+                stmt.init?.let { collectVarRefs(it, out) }
+            }
             is ExprStmt -> collectVarRefs(stmt.expr, out)
             is BlockStmt -> stmt.body.forEach { collectStmtVarRefs(it, out) }
             is IfStmt -> {
@@ -443,6 +495,186 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
         if (fn.isInline) add("alwaysinline")
         if (fn.isNoinline) add("noinline")
         if (fn.isInterrupt && fn.returnAt.isEmpty()) add("interrupt")
+    }
+
+    /**
+     * Emits an `interrupt fun` that contains `return@<address>` sites as an
+     * internal `"interrupt"` body behind a `naked` trampoline.
+     *
+     * The `"interrupt"` body saves and restores `A`, `X`, `Y`, `__rc0`/`__rc1`,
+     * and every `__rc*` clobbered by the handler or its callees, then returns via
+     * `rti` to the trampoline. The trampoline leaves the original entry stack
+     * intact and either jumps directly to the single target address or dispatches
+     * among `rti` and each `return@<address>` target.
+     */
+    private fun emitInterruptWithReturnAt(
+        fn: FunDecl,
+        params: List<IrValue>,
+        program: Program,
+        mangledPrefix: String,
+        constants: MutableList<String>,
+        stmt: StmtEmitter,
+    ) {
+        val symbol = Mangler.functionSymbol(mangledPrefix, fn)
+        val bodySymbol = "$symbol.__body"
+        val safeId = symbol.replace(Regex("[^A-Za-z0-9_]"), "_")
+        val distinctAddresses = fn.returnAt.map { it.address }.distinct()
+        val hasRti = hasPlainReturnOrFallthrough(fn.body)
+        val exits = buildList<Int?> {
+            if (hasRti) add(null)
+            distinctAddresses.forEach { add(it) }
+        }
+        val targetGlobal = if (exits.size > 1) "$symbol.__irq_target" else null
+        if (targetGlobal != null) {
+            constants += "@\"$targetGlobal\" = internal global i8 0"
+        }
+        val plainReturnIndex = if (hasRti) 0 else null
+        val addressIndices = distinctAddresses.withIndex().associate { (i, addr) ->
+            addr to (i + if (hasRti) 1 else 0)
+        }
+        val dispatch = IrqExitDispatch(targetGlobal, plainReturnIndex, addressIndices)
+        val bodyAttrs = buildList {
+            add("interrupt")
+            if (fn.isNoinline) add("noinline")
+        }
+        b.startFunction(
+            bodySymbol,
+            IrType.Void,
+            params,
+            linkage = "internal",
+            attributes = bodyAttrs,
+        )
+        stmt.startFunction(mangledPrefix, params, program.globals, fn, program.visibleGlobals, irqDispatch = dispatch)
+        b.endFunction()
+
+        b.startFunction(
+            symbol,
+            IrType.Void,
+            params,
+            attributes = listOf("naked"),
+        )
+        emitIrqTrampoline(safeId, bodySymbol, targetGlobal, exits)
+        b.endFunction()
+    }
+
+    private fun emitIrqTrampoline(
+        safeId: String,
+        bodySymbol: String,
+        targetGlobal: String?,
+        exits: List<Int?>,
+    ) {
+        val afterLabel = ".L__wolin_irq_${safeId}_after"
+        val lines = mutableListOf(
+            "lda #>($afterLabel)",
+            "pha",
+            "lda #<($afterLabel)",
+            "pha",
+            "php",
+            "jmp \${0:c}",
+            "$afterLabel:",
+        )
+        if (exits.size == 1) {
+            val hex = exits.single()!!.toString(16).padStart(4, '0')
+            lines += "jmp \$\$$hex"
+            b.instr(
+                IrType.Void,
+                "call void asm sideeffect \"${lines.joinToString("\\0A")}\", \"s\"(ptr @\"$bodySymbol\")",
+            )
+        } else {
+            lines += "pha"
+            lines += "lda \${1:c}"
+            for (i in 0 until exits.lastIndex) {
+                val nextLabel = ".L__wolin_irq_${safeId}_chk_${i + 1}"
+                if (i > 0) lines += "cmp #$i"
+                lines += "bne $nextLabel"
+                lines += "pla"
+                lines += irqExitInstruction(exits[i])
+                lines += "$nextLabel:"
+            }
+            lines += "pla"
+            lines += irqExitInstruction(exits.last())
+            b.instr(
+                IrType.Void,
+                "call void asm sideeffect \"${lines.joinToString("\\0A")}\", \"s,s\"(ptr @\"$bodySymbol\", ptr @\"$targetGlobal\")",
+            )
+        }
+        b.unreachable()
+    }
+
+    private fun irqExitInstruction(address: Int?): String =
+        if (address == null) "rti"
+        else "jmp \$\$${address.toString(16).padStart(4, '0')}"
+
+    private fun hasPlainReturnOrFallthrough(stmts: List<Stmt>): Boolean =
+        containsReturnStmt(stmts) || canFallThrough(stmts)
+
+    private fun containsReturnStmt(stmts: List<Stmt>): Boolean = stmts.any { s ->
+        when (s) {
+            is ReturnStmt -> true
+            is BlockStmt -> containsReturnStmt(s.body)
+            is IfStmt -> containsReturnStmt(s.then) || containsReturnStmt(s.otherwise)
+            is WhileStmt -> containsReturnStmt(s.body)
+            is WhenStmt -> s.entries.any { containsReturnStmt(it.body) }
+            is LocalDecl ->
+                (s.location as? DynamicAddress)?.expr?.let { containsReturnInExpr(it) } == true ||
+                    s.init?.let { containsReturnInExpr(it) } == true
+            is ExprStmt -> containsReturnInExpr(s.expr)
+            else -> false
+        }
+    }
+
+    private fun containsReturnInExpr(e: Expr): Boolean = when (e) {
+        is IfExpr -> containsReturnInExpr(e.cond) || containsReturnStmt(e.then) || containsReturnStmt(e.otherwise)
+        is WhenExpr -> (e.subject?.let { containsReturnInExpr(it) } == true) ||
+            e.entries.any { containsReturnStmt(it.body) }
+        is UnaryOp -> containsReturnInExpr(e.operand)
+        is BinaryOp -> containsReturnInExpr(e.left) || containsReturnInExpr(e.right)
+        is Call -> containsReturnInExpr(e.callee) || e.args.any { containsReturnInExpr(it) }
+        is Assign -> containsReturnInExpr(e.target) || containsReturnInExpr(e.value)
+        is ArrayAccess -> containsReturnInExpr(e.array) || containsReturnInExpr(e.index)
+        is MemberAccess -> containsReturnInExpr(e.receiver)
+        is Convert -> containsReturnInExpr(e.value)
+        is AsmExpr -> e.args.any { containsReturnInExpr(it) }
+        is AddrOf -> containsReturnInExpr(e.target)
+        is SliceExpr -> containsReturnInExpr(e.array) || containsReturnInExpr(e.offset)
+        is ArrayLiteral -> e.elements.any { containsReturnInExpr(it) }
+        is StringTemplate -> e.parts.any {
+            it is Ast.StringTemplate.Value && containsReturnInExpr(it.expr)
+        }
+        else -> false
+    }
+
+    private fun canFallThrough(stmts: List<Stmt>): Boolean {
+        var reachable = true
+        for (s in stmts) {
+            if (s is LabelStmt) {
+                reachable = true
+                continue
+            }
+            if (!reachable) continue
+            reachable = stmtCanFallThrough(s)
+        }
+        return reachable
+    }
+
+    private fun stmtCanFallThrough(s: Stmt): Boolean = when (s) {
+        is ReturnStmt, is ReturnAtStmt, is BreakStmt, is ContinueStmt -> false
+        is BlockStmt -> canFallThrough(s.body)
+        is IfStmt -> s.otherwise.isEmpty() || canFallThrough(s.then) || canFallThrough(s.otherwise)
+        is WhenStmt -> s.entries.none { it.isElse } || s.entries.any { canFallThrough(it.body) }
+        is WhileStmt -> !(s.cond is BoolLit && s.cond.value && !containsBreak(s.body))
+        else -> true
+    }
+
+    private fun containsBreak(stmts: List<Stmt>): Boolean = stmts.any { s ->
+        when (s) {
+            is BreakStmt -> true
+            is BlockStmt -> containsBreak(s.body)
+            is IfStmt -> containsBreak(s.then) || containsBreak(s.otherwise)
+            is WhileStmt -> containsBreak(s.body)
+            is WhenStmt -> s.entries.any { containsBreak(it.body) }
+            else -> false
+        }
     }
 
     /**

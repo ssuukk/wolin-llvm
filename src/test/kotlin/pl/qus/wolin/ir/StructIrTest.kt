@@ -132,4 +132,14 @@ class StructIrTest {
         )
         assertTrue(out.contains("store volatile i8 1"), out)
     }
+
+    @Test fun `an array field of a fixed-address struct is volatile`() {
+        val out = ir(
+            "struct Vic { var regs: ubyte[48] }\n" +
+                "var vic: Vic^0xd000\n" +
+                "fun main() { var r: ubyte = vic.regs[0x12]; vic.regs[0x20] = r; vic.regs[0x21]++; while (true) {} }"
+        )
+        assertTrue(out.contains("load volatile i8"), out)
+        assertTrue(out.contains("store volatile i8"), out)
+    }
 }

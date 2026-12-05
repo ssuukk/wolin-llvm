@@ -46,4 +46,9 @@ class ValTest {
         // The `val` is the reference, not the elements.
         check("val a: ubyte[4]\nfun f() { a[0] = 1 }")
     }
+
+    @Test fun `incrementing a string element is rejected`() {
+        rejects("fun f() { var s: string = \"ab\"\n s[0]++ }", "Cannot increment a value that is not an array")
+        rejects("fun f() { var s: string = \"ab\"\n s[0]-- }", "Cannot decrement a value that is not an array")
+    }
 }

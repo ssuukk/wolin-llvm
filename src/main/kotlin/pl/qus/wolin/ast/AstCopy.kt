@@ -28,6 +28,7 @@ private fun copyType(t: WolinType): WolinType = WolinType(
     retType = t.retType?.let { copyType(it) },
     structName = t.structName,
     traitName = t.traitName,
+    isSlice = t.isSlice,
 )
 
 private fun copyEntry(e: WhenEntry): WhenEntry = WhenEntry(
@@ -42,10 +43,12 @@ private fun copyStmt(s: Stmt): Stmt = when (s) {
         type = copyType(s.type),
         init = s.init?.let { copyExpr(it) },
         isVal = s.isVal,
-        location = s.location,
+        location = (s.location as? DynamicAddress)?.let { DynamicAddress(copyExpr(it.expr), it.isArray) }
+            ?: s.location,
         declaredType = s.declaredType?.let { copyType(it) },
         line = s.line,
         isConst = s.isConst,
+        isVolatile = s.isVolatile,
     )
     is ExprStmt -> ExprStmt(copyExpr(s.expr))
     is IfStmt -> IfStmt(copyExpr(s.cond), copyBody(s.then), copyBody(s.otherwise))
@@ -95,7 +98,10 @@ private fun copyExpr(e: Expr): Expr = when (e) {
         copyType(e.type),
     )
     is ArrayAccess -> ArrayAccess(copyExpr(e.array), copyExpr(e.index), copyType(e.type))
-    is ArrayLiteral -> ArrayLiteral(e.elements.map { copyExpr(it) }, copyType(e.type))
+    is ArrayLiteral -> ArrayLiteral(e.elements.map { copyExpr(it) }, copyType(e.type), e.isIncbin)
     is Convert -> Convert(copyExpr(e.value), copyType(e.to), copyType(e.type))
     is NullLit -> NullLit(copyType(e.type))
+    is AsmExpr -> AsmExpr(e.template, e.constraints, e.args.map { copyExpr(it) }, copyType(e.type))
+    is AddrOf -> AddrOf(copyExpr(e.target), copyType(e.type))
+    is SliceExpr -> SliceExpr(copyExpr(e.array), copyExpr(e.offset), copyType(e.type))
 }

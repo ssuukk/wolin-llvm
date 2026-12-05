@@ -260,7 +260,59 @@ class GoldenIrTest {
             }
         """.trimIndent()
         val ir2 = CompilerPipeline().compileToIr(address, "t.wtk")
-        assertFalse(ir2.contains("attributes #0"), "an address-form return drops the attribute (today's rule):\n$ir2")
+        assertTrue(ir2.contains("attributes #0 = { \"interrupt\" }"), "body must carry interrupt attribute:\n$ir2")
+        assertTrue(ir2.contains("attributes #1 = { naked }"), "wrapper must be naked:\n$ir2")
+        assertTrue(ir2.contains("define internal void @\"t.h2$.__body\"() #0"), ir2)
+        assertTrue(ir2.contains("jmp \$\$ea31"), ir2)
+    }
+
+    @Test fun `an interrupt handler mixing return and return@address dispatches rti and jmp`() {
+        val mixed = """
+            volatile var fast: bool = false
+            interrupt fun h() {
+                if (fast) return@0xea31
+                return
+            }
+        """.trimIndent()
+        val ir = CompilerPipeline().compileToIr(mixed, "t.wtk")
+        assertTrue(ir.contains("@\"t.h$.__irq_target\" = internal global i8 0"), ir)
+        assertTrue(ir.contains("define internal void @\"t.h$.__body\"() #0"), ir)
+        assertTrue(ir.contains("attributes #0 = { \"interrupt\" }"), ir)
+        assertTrue(ir.contains("attributes #1 = { naked }"), ir)
+        assertTrue(ir.contains("store volatile i8 0, ptr @\"t.h$.__irq_target\""), ir)
+        assertTrue(ir.contains("store volatile i8 1, ptr @\"t.h$.__irq_target\""), ir)
+        assertTrue(ir.contains("rti"), ir)
+        assertTrue(ir.contains("jmp \$\$ea31"), ir)
+    }
+
+    @Test fun `an interrupt handler falling off the end alongside return@address uses rti`() {
+        val fallthrough = """
+            volatile var fast: bool = false
+            interrupt fun h() {
+                if (fast) return@0xea31
+            }
+        """.trimIndent()
+        val ir = CompilerPipeline().compileToIr(fallthrough, "t.wtk")
+        assertTrue(ir.contains("@\"t.h$.__irq_target\" = internal global i8 0"), ir)
+        assertTrue(ir.contains("store volatile i8 0, ptr @\"t.h$.__irq_target\""), ir)
+        assertTrue(ir.contains("store volatile i8 1, ptr @\"t.h$.__irq_target\""), ir)
+        assertTrue(ir.contains("rti"), ir)
+        assertTrue(ir.contains("jmp \$\$ea31"), ir)
+    }
+
+    @Test fun `an interrupt handler with multiple return@address sites dispatches each`() {
+        val multi = """
+            volatile var fast: bool = false
+            interrupt fun h() {
+                if (fast) return@0xea81
+                return@0xea31
+            }
+        """.trimIndent()
+        val ir = CompilerPipeline().compileToIr(multi, "t.wtk")
+        assertTrue(ir.contains("@\"t.h$.__irq_target\" = internal global i8 0"), ir)
+        assertTrue(ir.contains("jmp \$\$ea81"), ir)
+        assertTrue(ir.contains("jmp \$\$ea31"), ir)
+        assertFalse(ir.contains("\\0Arti"), ir)
     }
 
     @Test fun `a label named like an internal block resolves`() {

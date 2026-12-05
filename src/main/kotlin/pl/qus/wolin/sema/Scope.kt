@@ -32,6 +32,10 @@ sealed class Symbol {
         val constValue: ConstValue? = null,
         /** Whether the declaration is a compile-time `const` (scalar or array). */
         val isConst: Boolean = false,
+        /** Whether the declaration is `volatile`. */
+        val isVolatile: Boolean = false,
+        /** Whether this symbol represents a function/lambda parameter. */
+        val isParam: Boolean = false,
     ) : Symbol()
 
     /**

@@ -280,7 +280,7 @@ class IrBuilder {
         if (attr in KEYWORD_ATTRIBUTES) attr else "\"$attr\""
 
     companion object {
-        private val KEYWORD_ATTRIBUTES = setOf("alwaysinline", "noinline")
+        private val KEYWORD_ATTRIBUTES = setOf("alwaysinline", "noinline", "naked")
     }
 
     private fun requireFunction(): Function = open ?: throw IllegalStateException("no function is open")

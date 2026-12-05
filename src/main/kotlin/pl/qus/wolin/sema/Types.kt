@@ -21,6 +21,8 @@ data class WolinType(
     var structName: String? = null,
     /** The trait this type names, for [TypeKind.TRAIT]. */
     var traitName: String? = null,
+    /** Whether an array type is an unsized slice/view (`T[]`). */
+    val isSlice: Boolean = false,
 ) {
     /** True for the four integer types, which take part in arithmetic. */
     val isInteger: Boolean
@@ -33,8 +35,11 @@ data class WolinType(
 
     override fun toString(): String = when (kind) {
         TypeKind.ARRAY -> {
-            val suffix = count?.let { ", $it" } ?: ""
-            "${elementType ?: "?"}[${indexType ?: "?"}$suffix]"
+            if (isSlice) "${elementType ?: "?"}[]"
+            else {
+                val suffix = count?.let { ", $it" } ?: ""
+                "${elementType ?: "?"}[${indexType ?: "?"}$suffix]"
+            }
         }
         TypeKind.FUNCTION -> "(${params.joinToString(", ")})->${retType ?: "unit"}"
         TypeKind.STRUCT -> structName ?: "struct?"
@@ -60,9 +65,16 @@ fun sizeOf(t: WolinType): Int = when (t.kind) {
 /** Whether two types are identical for assignment and call checking. */
 fun sameType(a: WolinType, b: WolinType): Boolean =
     a.kind == b.kind && when (a.kind) {
-        TypeKind.ARRAY -> sameType(a.elementType ?: Types.unit, b.elementType ?: Types.unit) &&
-            sameType(a.indexType ?: Types.ubyte, b.indexType ?: Types.ubyte) &&
-            a.count == b.count
+        TypeKind.ARRAY -> {
+            if (a.isSlice || b.isSlice) {
+                a.isSlice == b.isSlice &&
+                    sameType(a.elementType ?: Types.unit, b.elementType ?: Types.unit)
+            } else {
+                sameType(a.elementType ?: Types.unit, b.elementType ?: Types.unit) &&
+                    sameType(a.indexType ?: Types.ubyte, b.indexType ?: Types.ubyte) &&
+                    a.count == b.count
+            }
+        }
         TypeKind.FUNCTION ->
             a.params.size == b.params.size &&
                 a.params.zip(b.params).all { (x, y) -> sameType(x, y) } &&
@@ -70,6 +82,19 @@ fun sameType(a: WolinType, b: WolinType): Boolean =
         TypeKind.STRUCT -> a.structName == b.structName
         TypeKind.TRAIT -> a.traitName == b.traitName
         else -> true
+    }
+
+/**
+ * Whether [source] can be passed or assigned to [target].
+ *
+ * Unsized slice/view targets (`T[]`) accept any array whose element type is `T`.
+ */
+fun assignableTo(source: WolinType, target: WolinType): Boolean =
+    if (target.kind == TypeKind.ARRAY && target.isSlice) {
+        source.kind == TypeKind.ARRAY &&
+            sameType(source.elementType ?: Types.unit, target.elementType ?: Types.unit)
+    } else {
+        sameType(source, target)
     }
 
 /**
@@ -108,6 +133,10 @@ object Types {
     /** The array type `element[index]` or `element[index, count]`. */
     fun array(element: WolinType, index: WolinType, count: Int? = null): WolinType =
         WolinType(TypeKind.ARRAY, elementType = element, indexType = index, count = count)
+
+    /** An unsized array slice/view type `element[]`. */
+    fun slice(element: WolinType): WolinType =
+        WolinType(TypeKind.ARRAY, elementType = element, indexType = uword, count = null, isSlice = true)
 
     /** The function type `(params)->ret`. */
     fun function(params: List<WolinType>, ret: WolinType): WolinType =

@@ -109,7 +109,7 @@ class ImportResolver {
                     return Symbol.DataSymbol(
                         global.type, global.location, global.init, global.isVal,
                         scope.mangledPrefix, global.enumValue, global.constValue.takeIf { global.isConst },
-                        global.isConst,
+                        global.isConst, global.isVolatile,
                     )
                 }
                 continue
@@ -127,7 +127,7 @@ class ImportResolver {
                 return Symbol.DataSymbol(
                     global.type, global.location, global.init, global.isVal,
                     scope.mangledPrefix, global.enumValue, global.constValue.takeIf { global.isConst },
-                    global.isConst,
+                    global.isConst, global.isVolatile,
                 )
             }
         }

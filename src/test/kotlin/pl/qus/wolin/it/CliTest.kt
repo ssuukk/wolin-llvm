@@ -144,6 +144,42 @@ class CliTest {
         assertTrue(dir.resolve("t.prg.map").exists(), "the map must be written into the spaced directory")
     }
 
+    @Test fun `all-ram profile allows programs larger than default 50K region`() {
+        val dir = tempDir()
+        val src = dir.resolve("t.wtk")
+        src.writeText(
+            """
+            var pad: ubyte[uword, 53000]
+            var src: ubyte^0x0401
+            var src2: ubyte^0x0402
+            var out: ubyte^0x0400
+            fun main() {
+                var i: uword = src.toUword()
+                var j: uword = src2.toUword()
+                pad[i] = 1
+                out = pad[j]
+                while (true) {}
+            }
+            """.trimIndent(),
+        )
+        val prg = dir.resolve("t.prg")
+        assertNotEquals(0, runCli(listOf("-o", prg.toString(), src.toString())))
+        val rcAllRam = runCli(listOf("--all-ram", "-o", prg.toString(), src.toString()))
+        assertEquals(0, rcAllRam, errOutput)
+    }
+
+    @Test fun `linker-script accepts a custom ld file and rejects conflicting flags`() {
+        val dir = tempDir()
+        val src = dir.resolve("t.wtk")
+        src.writeText("fun main() { while (true) {} }")
+        val ld = dir.resolve("custom.ld")
+        ld.writeText(Path.of("stdlib/link/c64-hires.ld").toFile().readText())
+        val prg = dir.resolve("t.prg")
+        val rc = runCli(listOf("--linker-script", ld.toString(), "-o", prg.toString(), src.toString()))
+        assertEquals(0, rc, errOutput)
+        assertNotEquals(0, runCli(listOf("--hires", "--linker-script", ld.toString(), "-o", prg.toString(), src.toString())))
+    }
+
     /** A temporary directory for the test's files. */
     private fun tempDir(): Path = Files.createTempDirectory("wolinc-cli")
 

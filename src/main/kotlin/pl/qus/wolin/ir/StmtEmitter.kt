@@ -2,7 +2,11 @@ package pl.qus.wolin.ir
 
 import pl.qus.wolin.ast.Ast
 import pl.qus.wolin.ast.ArrayAccess
+import pl.qus.wolin.ast.AddrOf
 import pl.qus.wolin.ast.ArrayLiteral
+import pl.qus.wolin.ast.AsmExpr
+import pl.qus.wolin.ast.DynamicAddress
+import pl.qus.wolin.ast.BoolLit
 import pl.qus.wolin.ast.IntLit
 import pl.qus.wolin.ast.StringLit
 import pl.qus.wolin.ast.StringTemplate
@@ -30,6 +34,7 @@ import pl.qus.wolin.ast.ReturnAtAddress
 import pl.qus.wolin.ast.ReturnAtLabel
 import pl.qus.wolin.ast.ReturnAtStmt
 import pl.qus.wolin.ast.ReturnStmt
+import pl.qus.wolin.ast.SliceExpr
 import pl.qus.wolin.ast.Stmt
 import pl.qus.wolin.ast.StructDecl
 import pl.qus.wolin.ast.UnaryOp
@@ -41,6 +46,20 @@ import pl.qus.wolin.sema.TypeKind
 import pl.qus.wolin.sema.WolinType
 import pl.qus.wolin.sema.arrayLength
 import java.util.IdentityHashMap
+
+/**
+ * Exit-target dispatch for an `interrupt fun` emitted as an internal
+ * `"interrupt"` body behind a `naked` trampoline.
+ *
+ * When [targetGlobal] is non-null, every exit path stores its exit index
+ * into [targetGlobal] before returning with `ret void` (`rti` to the
+ * trampoline).
+ */
+data class IrqExitDispatch(
+    val targetGlobal: String?,
+    val plainReturnIndex: Int?,
+    val addressIndices: Map<Int, Int>,
+)
 
 /**
  * Emits statements into the current function of [b].
@@ -102,6 +121,11 @@ class StmtEmitter(
      */
     private val traitBranchCells = IdentityHashMap<Expr, List<IrValue>>()
 
+    /** Active IRQ exit-target dispatch when emitting an `interrupt fun` body behind a trampoline. */
+    private var irqDispatch: IrqExitDispatch? = null
+    /** Whether the current function is a `naked interrupt fun`. */
+    private var isNaked: Boolean = false
+
     /**
      * Prepares the function: records file-scope variables and parameters,
      * allocates a stack slot for every local (all `alloca`s sit at the top of
@@ -115,8 +139,12 @@ class StmtEmitter(
         fn: FunDecl,
         foreignGlobals: List<ForeignGlobal> = emptyList(),
         thisValue: IrValue? = null,
+        irqDispatch: IrqExitDispatch? = null,
+        isNaked: Boolean = false,
     ) {
         this.thisValue = thisValue
+        this.irqDispatch = irqDispatch
+        this.isNaked = isNaked
         vars.reset()
         usedLabels.clear()
         usedLabels += "entry"
@@ -139,7 +167,7 @@ class StmtEmitter(
                 is FixedAddress -> VarStorage.Fixed(loc.address)
                 is FixedArray -> VarStorage.Fixed(loc.address)
                 is CpuRegister -> VarStorage.CpuFlag(loc.name)
-                else -> VarStorage.Global("${foreign.prefix}.${foreign.decl.name}")
+                else -> VarStorage.Global("${foreign.prefix}.${foreign.decl.name}", foreign.decl.isVolatile)
             }
             vars.declare(foreign.decl.name, storage)
         }
@@ -150,7 +178,7 @@ class StmtEmitter(
                 is FixedAddress -> VarStorage.Fixed(loc.address)
                 is FixedArray -> VarStorage.Fixed(loc.address)
                 is CpuRegister -> VarStorage.CpuFlag(loc.name)
-                else -> VarStorage.Global("$prefix.${g.name}")
+                else -> VarStorage.Global("$prefix.${g.name}", g.isVolatile)
             }
             vars.declare(g.name, storage)
         }
@@ -158,14 +186,18 @@ class StmtEmitter(
 
         val decls = mutableListOf<LocalDecl>()
         collectLocalDecls(fn.body, decls)
-        decls.filter { it.location !is FixedAddress && it.location !is FixedArray && it.location !is CpuRegister }
+        decls.filter {
+            it.location !is FixedAddress && it.location !is FixedArray &&
+                it.location !is CpuRegister && it.location !is DynamicAddress
+        }
              .filter { !it.isConst }
              .forEach { local ->
                  localSlots[local] = when (local.type.kind) {
                      TypeKind.STRUCT ->
                          b.alloca(IrType.Array(IrType.I8, structOf(local.type).size))
                      TypeKind.TRAIT -> b.alloca(IrType.Array(IrType.I8, 4))
-                     TypeKind.ARRAY -> b.alloca(arraySlotType(local.type))
+                     TypeKind.ARRAY ->
+                         if (local.type.isSlice) b.alloca(IrType.Ptr) else b.alloca(arraySlotType(local.type))
                      else -> b.alloca(TypeMapper.ir(local.type))
                  }
              }
@@ -213,7 +245,18 @@ class StmtEmitter(
 
         if (!terminated) {
             val void = fn.retType == null || fn.retType.kind == TypeKind.UNIT
-            if (void) b.ret(null) else if (!returnsLastExpression) {
+            if (void) {
+                if (isNaked) {
+                    emitNakedRti()
+                } else {
+                    irqDispatch?.let { dispatch ->
+                        val idx = dispatch.plainReturnIndex
+                            ?: error("fall-through in single-target return@ interrupt handler")
+                        emitIrqTargetStore(dispatch, idx)
+                    }
+                    b.ret(null)
+                }
+            } else if (!returnsLastExpression) {
                 throw error("Function ${fn.name} must return a value")
             }
         }
@@ -256,6 +299,19 @@ class StmtEmitter(
             is WhileStmt -> emitWhile(s)
             is WhenStmt -> emitWhen(s)
             is ReturnStmt -> {
+                if (isNaked) {
+                    emitNakedRti()
+                    terminated = true
+                    return
+                }
+                irqDispatch?.let { dispatch ->
+                    val idx = dispatch.plainReturnIndex
+                        ?: error("plain return in single-target return@ interrupt handler")
+                    emitIrqTargetStore(dispatch, idx)
+                    b.ret(null)
+                    terminated = true
+                    return
+                }
                 val value = s.value
                 val ret = when {
                     value == null -> null
@@ -274,7 +330,15 @@ class StmtEmitter(
             is ReturnAtStmt -> {
                 when (val target = s.target) {
                     is ReturnAtAddress -> {
-                        ReturnAtEmitter(b).emit(target.address)
+                        val dispatch = irqDispatch
+                        if (dispatch != null) {
+                            val idx = dispatch.addressIndices[target.address]
+                                ?: error("missing IRQ dispatch index for address ${target.address}")
+                            emitIrqTargetStore(dispatch, idx)
+                            b.ret(null)
+                        } else {
+                            ReturnAtEmitter(b).emit(target.address)
+                        }
                         terminated = true
                     }
                     is ReturnAtLabel -> {
@@ -304,6 +368,17 @@ class StmtEmitter(
                 terminated = true
             }
             else -> throw error("Unknown statement ${s::class.simpleName}")
+        }
+    }
+
+    private fun emitNakedRti() {
+        b.instr(IrType.Void, "call void asm sideeffect \"rti\", \"\"()")
+        b.unreachable()
+    }
+
+    private fun emitIrqTargetStore(dispatch: IrqExitDispatch, index: Int) {
+        dispatch.targetGlobal?.let { global ->
+            b.instr(IrType.Void, "store volatile i8 $index, ptr @\"$global\"")
         }
     }
 
@@ -343,29 +418,65 @@ class StmtEmitter(
                 }
                 vars.declare(d.name, VarStorage.CpuFlag(loc.name))
             }
+            is DynamicAddress -> {
+                val addr = expr.emit(loc.expr)
+                val ptr = b.instr(IrType.Ptr, "inttoptr i16 ${addr.name} to ptr")
+                vars.declare(d.name, VarStorage.Dynamic(ptr))
+                d.init?.let { init ->
+                    if (d.type.kind == TypeKind.ARRAY) {
+                        emitLocalArrayInit(init, ptr, d.type, volatile = true)
+                    } else {
+                        val v = expr.emit(init)
+                        val ty = TypeMapper.ir(d.type)
+                        b.instr(IrType.Void, "store volatile ${ty.llvmName()} ${v.name}, ptr ${ptr.name}")
+                    }
+                }
+                val element = d.type.elementType
+                if (d.type.kind == TypeKind.STRUCT) {
+                    val decl = structOf(d.type)
+                    if (expr.structNeedsInitialisation(decl)) {
+                        expr.emitStructDefaults(ptr, decl, volatile = true)
+                    }
+                } else if (d.type.kind == TypeKind.ARRAY && element?.kind == TypeKind.STRUCT) {
+                    val decl = structOf(element)
+                    if (expr.structNeedsInitialisation(decl)) {
+                        expr.emitArrayStructDefaults(ptr, d.type, volatile = true)
+                    }
+                }
+            }
             else -> {
                 val ptr = localSlots[d] ?: throw error("Local ${d.name} has no slot")
+                val localStorage = VarStorage.Local(ptr, d.isVolatile)
                 if (d.type.kind == TypeKind.ARRAY) {
-                    vars.declare(d.name, VarStorage.Local(ptr))
-                    d.init?.let { init -> emitLocalArrayInit(init, ptr, d.type) }
-                    expr.emitArrayStructDefaults(ptr, d.type, volatile = false)
+                    if (d.type.isSlice) {
+                        vars.declare(d.name, localStorage)
+                        val v = d.init?.let { expr.emit(it) }
+                            ?: error("Slice local ${d.name} has no initialiser")
+                        val vol = if (d.isVolatile) "volatile " else ""
+                        b.instr(IrType.Void, "store ${vol}ptr ${v.name}, ptr ${ptr.name}")
+                        return
+                    }
+                    vars.declare(d.name, localStorage)
+                    d.init?.let { init -> emitLocalArrayInit(init, ptr, d.type, d.isVolatile) }
+                    expr.emitArrayStructDefaults(ptr, d.type, volatile = d.isVolatile)
                     return
                 }
                 if (d.type.kind == TypeKind.STRUCT) {
-                    vars.declare(d.name, VarStorage.Local(ptr))
-                    expr.emitStructDefaults(ptr, structOf(d.type), volatile = false)
+                    vars.declare(d.name, localStorage)
+                    expr.emitStructDefaults(ptr, structOf(d.type), volatile = d.isVolatile)
                     return
                 }
                 if (d.type.kind == TypeKind.TRAIT) {
-                    vars.declare(d.name, VarStorage.Local(ptr))
+                    vars.declare(d.name, localStorage)
                     d.init?.let { expr.storeTraitRef(ptr, d.type, it) }
                     return
                 }
                 d.init?.let { init ->
                     val v = expr.emit(init)
-                    b.instr(IrType.Void, "store ${TypeMapper.ir(d.type).llvmName()} ${v.name}, ptr ${ptr.name}")
+                    val vol = if (d.isVolatile) "volatile " else ""
+                    b.instr(IrType.Void, "store $vol${TypeMapper.ir(d.type).llvmName()} ${v.name}, ptr ${ptr.name}")
                 }
-                vars.declare(d.name, VarStorage.Local(ptr))
+                vars.declare(d.name, localStorage)
             }
 }
     }
@@ -394,9 +505,10 @@ class StmtEmitter(
     }
 
     /** Stores a local stack array's list or string initialiser at [base]. */
-    private fun emitLocalArrayInit(init: Expr, base: IrValue, type: WolinType) {
+    private fun emitLocalArrayInit(init: Expr, base: IrValue, type: WolinType, volatile: Boolean = false) {
         val element = type.elementType ?: throw error("Array $type has no element type")
         val ty = TypeMapper.ir(element)
+        val vol = if (volatile) "volatile " else ""
         val elements: List<Expr> = when (init) {
             is ArrayLiteral -> init.elements
             is StringLit -> init.bytes.map { IntLit(it.toLong(), element) } + IntLit(0, element)
@@ -408,7 +520,7 @@ class StmtEmitter(
                 "getelementptr ${ty.llvmName()}, ptr ${base.name}, i16 $index",
             )
             val value = expr.emit(expression)
-            b.instr(IrType.Void, "store ${ty.llvmName()} ${value.name}, ptr ${p.name}")
+            b.instr(IrType.Void, "store $vol${ty.llvmName()} ${value.name}, ptr ${p.name}")
         }
     }
 
@@ -420,6 +532,19 @@ class StmtEmitter(
             is ArrayLiteral -> init.elements
             is StringLit -> init.bytes.map { IntLit(it.toLong(), ety) } + IntLit(0, ety)
             else -> throw error("fixed array locals take no initialiser")
+        }
+        if (elements.size > 4) {
+            val spellings = elements.map { elem ->
+                when (elem) {
+                    is IntLit -> elem.value.toString()
+                    is BoolLit -> if (elem.value) "1" else "0"
+                    else -> null
+                }
+            }
+            if (spellings.all { it != null }) {
+                expr.emitFixedArrayConstantLoop(address, ity, spellings.filterNotNull())
+                return
+            }
         }
         elements.forEachIndexed { i, e ->
             val v = expr.emit(e)
@@ -677,6 +802,7 @@ class StmtEmitter(
             when (s) {
                 is LocalDecl -> {
                     out += s
+                    (s.location as? DynamicAddress)?.expr?.let { collectLocalDeclsInExpr(it, out) }
                     s.init?.let { collectLocalDeclsInExpr(it, out) }
                 }
                 is BlockStmt -> collectLocalDecls(s.body, out)
@@ -736,6 +862,12 @@ class StmtEmitter(
                 collectLocalDeclsInExpr(e.index, out)
             }
             is Convert -> collectLocalDeclsInExpr(e.value, out)
+            is AsmExpr -> e.args.forEach { collectLocalDeclsInExpr(it, out) }
+            is AddrOf -> collectLocalDeclsInExpr(e.target, out)
+            is SliceExpr -> {
+                collectLocalDeclsInExpr(e.array, out)
+                collectLocalDeclsInExpr(e.offset, out)
+            }
             is ArrayLiteral -> e.elements.forEach { collectLocalDeclsInExpr(it, out) }
             is StringTemplate -> e.parts.forEach {
                 if (it is Ast.StringTemplate.Value) collectLocalDeclsInExpr(it.expr, out)
@@ -773,7 +905,10 @@ class StmtEmitter(
     private fun collectTraitCellsIn(stmts: List<Stmt>, out: MutableList<Expr>) {
         for (s in stmts) {
             when (s) {
-                is LocalDecl -> s.init?.let { collectTraitCellsInExpr(it, out) }
+                is LocalDecl -> {
+                    (s.location as? DynamicAddress)?.expr?.let { collectTraitCellsInExpr(it, out) }
+                    s.init?.let { collectTraitCellsInExpr(it, out) }
+                }
                 is BlockStmt -> collectTraitCellsIn(s.body, out)
                 is IfStmt -> {
                     collectTraitCellsInExpr(s.cond, out)
@@ -847,6 +982,12 @@ class StmtEmitter(
             // A member access's receiver can be a call: `pick().held()`.
             is MemberAccess -> collectTraitCellsInExpr(e.receiver, out)
             is Convert -> collectTraitCellsInExpr(e.value, out)
+            is AsmExpr -> e.args.forEach { collectTraitCellsInExpr(it, out) }
+            is AddrOf -> collectTraitCellsInExpr(e.target, out)
+            is SliceExpr -> {
+                collectTraitCellsInExpr(e.array, out)
+                collectTraitCellsInExpr(e.offset, out)
+            }
             is ArrayLiteral -> e.elements.forEach { collectTraitCellsInExpr(it, out) }
             is StringTemplate -> e.parts.forEach {
                 if (it is Ast.StringTemplate.Value) collectTraitCellsInExpr(it.expr, out)
@@ -868,7 +1009,10 @@ class StmtEmitter(
         for (s in stmts) {
             when (s) {
                 is LabelStmt -> out += s.name
-                is LocalDecl -> s.init?.let { collectLabelNamesInExpr(it, out) }
+                is LocalDecl -> {
+                    (s.location as? DynamicAddress)?.expr?.let { collectLabelNamesInExpr(it, out) }
+                    s.init?.let { collectLabelNamesInExpr(it, out) }
+                }
                 is BlockStmt -> collectLabelNamesIn(s.body, out)
                 is IfStmt -> {
                     collectLabelNamesInExpr(s.cond, out)
@@ -920,6 +1064,12 @@ class StmtEmitter(
                 collectLabelNamesInExpr(e.index, out)
             }
             is Convert -> collectLabelNamesInExpr(e.value, out)
+            is AsmExpr -> e.args.forEach { collectLabelNamesInExpr(it, out) }
+            is AddrOf -> collectLabelNamesInExpr(e.target, out)
+            is SliceExpr -> {
+                collectLabelNamesInExpr(e.array, out)
+                collectLabelNamesInExpr(e.offset, out)
+            }
             is StringTemplate -> e.parts.forEach {
                 if (it is Ast.StringTemplate.Value) collectLabelNamesInExpr(it.expr, out)
             }

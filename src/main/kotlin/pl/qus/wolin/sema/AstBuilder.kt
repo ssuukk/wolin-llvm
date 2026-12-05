@@ -3,6 +3,8 @@ package pl.qus.wolin.sema
 import org.antlr.v4.runtime.tree.TerminalNode
 import pl.qus.wolin.ast.*
 import pl.qus.wolin.parser.KotlinParser
+import java.nio.file.Files
+import java.nio.file.Path
 
 /** A declaration's type together with the location it is pinned to, if any. */
 private data class TypeInfo(val type: WolinType, val location: Location?)
@@ -119,7 +121,7 @@ private class StmtSignal(val stmt: Stmt) : RuntimeException(null, null, false, f
  *
  * Every type slot is left unset — the [TypeChecker] fills them in.
  */
-class AstBuilder {
+class AstBuilder(private val baseDir: Path? = null) {
     /** Collects the `return@<address>` sites of the function being built. */
     private var returnAtSink: MutableList<ReturnAt>? = null
 
@@ -183,30 +185,86 @@ class AstBuilder {
 
     // ---- declarations -----------------------------------------------------
 
+    private data class PropertyModifiers(
+        val isConst: Boolean = false,
+        val isVolatile: Boolean = false,
+        val align: Int? = null,
+        val section: String? = null,
+        val isZeroPage: Boolean = false,
+    ) {
+        val hasPlacement: Boolean get() = align != null || section != null || isZeroPage
+    }
+
+    private fun resolveDeclaredTypeForInit(
+        declaredType: WolinType?,
+        init: Expr?,
+        line: Int,
+    ): WolinType? {
+        if (init !is ArrayLiteral || !init.isIncbin) return declaredType
+        if (declaredType == null) return init.type
+        if (declaredType.kind != TypeKind.ARRAY) {
+            throw SemaException("incbin can only initialise an array declaration, got $declaredType", line)
+        }
+        if (declaredType.elementType != Types.ubyte) {
+            throw SemaException("incbin requires a ubyte array element type, got ${declaredType.elementType}", line)
+        }
+        return if (declaredType.isSlice) init.type else declaredType
+    }
+
     private fun buildGlobal(ctx: KotlinParser.PropertyDeclarationContext): GlobalDecl {
         val decl = ctx.variableDeclaration() ?: unsupported("multiple variable declaration")
         val info = decl.type()?.let { buildType(it) }
         val init = ctx.expression()?.let { buildExpression(it) }
         checkAccessors(ctx)
-        val isConst = checkPropertyModifiers(ctx)
+        val mods = checkPropertyModifiers(ctx)
+        val isVal = ctx.VAL() != null
+        if (mods.isVolatile && isVal) {
+            throw SemaException("A volatile declaration must be a var", ctx.start.line)
+        }
+        val declaredType = resolveDeclaredTypeForInit(info?.type, init, ctx.start.line)
+        if (info?.location != null && mods.hasPlacement) {
+            throw SemaException(
+                "Placement annotations (@align, @section, @zeropage) cannot be combined with a fixed-address location",
+                ctx.start.line,
+            )
+        }
+        if (mods.isConst && declaredType?.kind != TypeKind.ARRAY && mods.hasPlacement) {
+            throw SemaException(
+                "Placement annotations cannot be applied to a scalar const declaration",
+                ctx.start.line,
+            )
+        }
         val global = GlobalDecl(
             name = decl.simpleIdentifier().text,
-            type = info?.type ?: Types.unit,
+            type = declaredType ?: Types.unit,
             init = init,
             location = info?.location,
-            isVal = ctx.VAL() != null,
-            declaredType = info?.type,
+            isVal = isVal,
+            declaredType = declaredType,
             line = ctx.start.line,
-            isConst = isConst,
+            isConst = mods.isConst,
+            isVolatile = mods.isVolatile,
+            align = mods.align,
+            section = mods.section,
+            isZeroPage = mods.isZeroPage,
         )
-        if (isConst) checkConstDeclaration(global, ctx.start.line)
+        if (mods.isConst) checkConstDeclaration(global, ctx.start.line)
         return global
     }
 
     private fun buildStruct(ctx: KotlinParser.StructDeclarationContext): StructDecl =
         StructDecl(
             name = ctx.simpleIdentifier().text,
-            fields = ctx.structBody().propertyDeclaration().map { buildGlobal(it) },
+            fields = ctx.structBody().propertyDeclaration().map { prop ->
+                val field = buildGlobal(prop)
+                if (field.align != null || field.section != null || field.isZeroPage) {
+                    throw SemaException(
+                        "Placement annotations (@align, @section, @zeropage) cannot be used on struct fields",
+                        field.line,
+                    )
+                }
+                field
+            },
         )
 
     private data class BuiltEnum(
@@ -267,18 +325,30 @@ class AstBuilder {
         val info = decl.type()?.let { buildType(it) }
         val init = ctx.expression()?.let { buildExpression(it) }
         checkAccessors(ctx)
-        val isConst = checkPropertyModifiers(ctx)
+        val mods = checkPropertyModifiers(ctx)
+        if (mods.hasPlacement) {
+            throw SemaException(
+                "Placement annotations (@align, @section, @zeropage) apply only to file-scope variables",
+                ctx.start.line,
+            )
+        }
+        val isVal = ctx.VAL() != null
+        if (mods.isVolatile && isVal) {
+            throw SemaException("A volatile declaration must be a var", ctx.start.line)
+        }
+        val declaredType = resolveDeclaredTypeForInit(info?.type, init, ctx.start.line)
         val local = LocalDecl(
             name = decl.simpleIdentifier().text,
-            type = info?.type ?: Types.unit,
+            type = declaredType ?: Types.unit,
             init = init,
-            isVal = ctx.VAL() != null,
+            isVal = isVal,
             location = info?.location,
-            declaredType = info?.type,
+            declaredType = declaredType,
             line = ctx.start.line,
-            isConst = isConst,
+            isConst = mods.isConst,
+            isVolatile = mods.isVolatile,
         )
-        if (isConst) checkConstDeclaration(local, ctx.start.line)
+        if (mods.isConst) checkConstDeclaration(local, ctx.start.line)
         return local
     }
 
@@ -289,7 +359,7 @@ class AstBuilder {
         for (m in modifiers) {
             val fm = m.functionModifier()
             val pm = m.parameterModifier()
-            val allowed = (fm != null && (fm.INTERRUPT() != null || fm.EXTERNAL() != null || fm.INLINE() != null)) ||
+            val allowed = (fm != null && (fm.INTERRUPT() != null || fm.NAKED() != null || fm.EXTERNAL() != null || fm.INLINE() != null)) ||
                 (pm != null && pm.NOINLINE() != null)
             if (!allowed) {
                 val kw = m.children?.firstOrNull()?.text ?: "function modifier"
@@ -297,6 +367,7 @@ class AstBuilder {
             }
         }
         val isInterrupt = modifiers.any { it.functionModifier()?.INTERRUPT() != null }
+        val isNaked = modifiers.any { it.functionModifier()?.NAKED() != null }
         val isExternal = modifiers.any { it.functionModifier()?.EXTERNAL() != null }
         val isInline = modifiers.any { it.functionModifier()?.INLINE() != null }
         val isNoinline = modifiers.any { it.parameterModifier()?.NOINLINE() != null }
@@ -332,6 +403,7 @@ class AstBuilder {
             isExternal = isExternal,
             isInline = isInline,
             isNoinline = isNoinline,
+            isNaked = isNaked,
         )
     }
 
@@ -354,26 +426,85 @@ class AstBuilder {
     }
 
     /**
-     * The property's modifier list: `const` is supported, everything else
-     * is rejected by name.
+     * The property's modifier list: `const` and `volatile` are supported,
+     * everything else is rejected by name.
      *
      * A modifier that is parsed and ignored is a silent acceptance, so the
-     * list is closed: only `const` has a meaning in this language.
+     * list is closed: only `const` and `volatile` have a meaning in this language.
      */
-    private fun checkPropertyModifiers(ctx: KotlinParser.PropertyDeclarationContext): Boolean {
-        val modifiers = ctx.modifierList() ?: return false
-        modifiers.annotations().forEach { unsupported("annotation") }
+    private fun checkPropertyModifiers(ctx: KotlinParser.PropertyDeclarationContext): PropertyModifiers {
+        val modifiers = ctx.modifierList() ?: return PropertyModifiers()
+        var align: Int? = null
+        var section: String? = null
+        var isZeroPage = false
+        for (annGroup in modifiers.annotations()) {
+            val ann = annGroup.annotation() ?: unsupported("annotation")
+            val labelRef = ann.LabelReference() ?: unsupported("annotation")
+            val name = labelRef.text.removePrefix("@")
+            val valueArgs = ann.valueArguments()?.valueArgument().orEmpty()
+            val line = ann.start.line
+            when (name) {
+                "align" -> {
+                    if (ann.typeArguments() != null || valueArgs.size != 1) {
+                        throw SemaException("@align requires 1 positive power-of-two integer argument", line)
+                    }
+                    val alignVal = (buildExpression(valueArgs[0].expression()) as? IntLit)?.value
+                        ?: throw SemaException("@align requires a positive power-of-two integer argument", line)
+                    if (alignVal !in 1..65536 || (alignVal and (alignVal - 1)) != 0L) {
+                        throw SemaException("@align argument must be a positive power of two, got $alignVal", line)
+                    }
+                    align = alignVal.toInt()
+                }
+                "section" -> {
+                    if (ann.typeArguments() != null || valueArgs.size != 1) {
+                        throw SemaException("@section requires 1 ASCII string literal argument", line)
+                    }
+                    val sec = unwrapStringLiteral(valueArgs[0].expression())?.let(::rawAsciiString)
+                        ?: throw SemaException("@section requires a constant ASCII string literal", line)
+                    if (sec.isEmpty()) {
+                        throw SemaException("@section name cannot be empty", line)
+                    }
+                    section = sec
+                }
+                "zeropage" -> {
+                    if (ann.typeArguments() != null || valueArgs.isNotEmpty()) {
+                        throw SemaException("@zeropage takes no arguments", line)
+                    }
+                    isZeroPage = true
+                }
+                else -> unsupported("annotation")
+            }
+        }
+        if (isZeroPage && section != null) {
+            throw SemaException("Cannot combine @zeropage with @section", ctx.start.line)
+        }
         var isConst = false
+        var isVolatile = false
         for (modifier in modifiers.modifier()) {
             val property = modifier.propertyModifier()
-            if (property != null && property.CONST() != null) {
-                isConst = true
-                continue
+            if (property != null) {
+                if (property.CONST() != null) {
+                    isConst = true
+                    continue
+                }
+                if (property.VOLATILE() != null) {
+                    isVolatile = true
+                    continue
+                }
             }
             val kw = modifier.children?.firstOrNull()?.text ?: "property modifier"
             unsupported("property modifier '$kw'")
         }
-        return isConst
+        if (isConst && isVolatile) {
+            throw SemaException("A declaration cannot be both const and volatile", ctx.start.line)
+        }
+        return PropertyModifiers(
+            isConst = isConst,
+            isVolatile = isVolatile,
+            align = align,
+            section = section,
+            isZeroPage = isZeroPage,
+        )
     }
 
     /**
@@ -674,8 +805,101 @@ class AstBuilder {
     }
 
     private fun buildCall(callee: Expr, ctx: KotlinParser.CallSuffixContext): Expr {
+        if (callee is VarRef && callee.name == "asm") {
+            return buildAsmCall(ctx)
+        }
+        if (callee is VarRef && callee.name == "addrOf") {
+            if (ctx.annotatedLambda().isNotEmpty() || ctx.typeArguments() != null) {
+                throw SemaException("addrOf does not accept lambdas or type arguments", ctx.start.line)
+            }
+            val args = ctx.valueArguments()?.valueArgument().orEmpty().map { buildExpression(it.expression()) }
+            if (args.size != 1) {
+                throw SemaException("addrOf expects 1 argument, got ${args.size}", ctx.start.line)
+            }
+            return AddrOf(args[0], Types.uword)
+        }
+        if (callee is VarRef && callee.name == "slice") {
+            if (ctx.annotatedLambda().isNotEmpty() || ctx.typeArguments() != null) {
+                throw SemaException("slice does not accept lambdas or type arguments", ctx.start.line)
+            }
+            val args = ctx.valueArguments()?.valueArgument().orEmpty().map { buildExpression(it.expression()) }
+            if (args.size != 2) {
+                throw SemaException("slice expects 2 arguments (array, offset), got ${args.size}", ctx.start.line)
+            }
+            return SliceExpr(args[0], args[1], Types.unit)
+        }
+        if (callee is VarRef && callee.name == "incbin") {
+            return buildIncbin(ctx)
+        }
         val args = ctx.valueArguments()?.valueArgument().orEmpty().map { buildExpression(it.expression()) }
         return Call(callee, args, Types.unit)
+    }
+
+    private fun buildAsmCall(ctx: KotlinParser.CallSuffixContext): AsmExpr {
+        if (ctx.annotatedLambda().isNotEmpty() || ctx.typeArguments() != null) {
+            throw SemaException("Inline asm does not accept lambdas or type arguments", ctx.start.line)
+        }
+        val valArgs = ctx.valueArguments()?.valueArgument().orEmpty()
+        if (valArgs.isEmpty()) {
+            throw SemaException("Inline asm must be a constant ASCII string literal", ctx.start.line)
+        }
+        val template = unwrapStringLiteral(valArgs[0].expression())?.let(::rawAsciiString)
+            ?: throw SemaException("Inline asm must be a constant ASCII string literal", ctx.start.line)
+        if (valArgs.size == 1) {
+            return AsmExpr(template, constraints = null, args = emptyList(), type = Types.unit)
+        }
+        val constraints = unwrapStringLiteral(valArgs[1].expression())?.let(::rawAsciiString)
+            ?: throw SemaException("Inline asm constraints must be a constant ASCII string literal", ctx.start.line)
+        val operands = valArgs.drop(2).map { buildExpression(it.expression()) }
+        return AsmExpr(template, constraints, operands, Types.unit)
+    }
+
+    private fun buildIncbin(ctx: KotlinParser.CallSuffixContext): ArrayLiteral {
+        val line = ctx.start.line
+        if (ctx.annotatedLambda().isNotEmpty() || ctx.typeArguments() != null) {
+            throw SemaException("incbin does not accept lambdas or type arguments", line)
+        }
+        val valArgs = ctx.valueArguments()?.valueArgument().orEmpty()
+        if (valArgs.size !in 1..3) {
+            throw SemaException("incbin expects 1 to 3 arguments (path[, offset[, length]]), got ${valArgs.size}", line)
+        }
+        val pathStr = unwrapStringLiteral(valArgs[0].expression())?.let(::rawAsciiString)
+            ?: throw SemaException("incbin path must be a constant ASCII string literal", line)
+        val resolved = (baseDir ?: Path.of(".")).resolve(pathStr).normalize()
+        if (!Files.isRegularFile(resolved)) {
+            throw SemaException("incbin file not found: $pathStr", line)
+        }
+        val allBytes = Files.readAllBytes(resolved)
+        fun intArg(arg: KotlinParser.ValueArgumentContext, name: String): Long =
+            when (val e = buildExpression(arg.expression())) {
+                is IntLit -> e.value
+                is UnaryOp -> if (e.op == "-" && e.operand is IntLit) -e.operand.value else {
+                    throw SemaException("incbin $name must be a constant integer literal", line)
+                }
+                else -> throw SemaException("incbin $name must be a constant integer literal", line)
+            }
+        val offset = if (valArgs.size >= 2) intArg(valArgs[1], "offset") else 0L
+        if (offset < 0 || offset > allBytes.size) {
+            throw SemaException("incbin offset $offset out of bounds for ${allBytes.size}-byte file $pathStr", line)
+        }
+        val length = if (valArgs.size == 3) intArg(valArgs[2], "length") else allBytes.size - offset
+        if (length < 1) {
+            throw SemaException("incbin length must be at least 1, got $length", line)
+        }
+        if (offset + length > allBytes.size) {
+            throw SemaException("incbin range [$offset..${offset + length}) exceeds ${allBytes.size}-byte file $pathStr", line)
+        }
+        if (length > 65536) {
+            throw SemaException("incbin length $length exceeds 64 KiB address space", line)
+        }
+        val slice = allBytes.copyOfRange(offset.toInt(), (offset + length).toInt())
+        val indexType = if (slice.size <= 256) Types.ubyte else Types.uword
+        val arrayType = Types.array(Types.ubyte, indexType, slice.size)
+        return ArrayLiteral(
+            slice.map { b -> IntLit((b.toInt() and 0xFF).toLong(), Types.ubyte) },
+            arrayType,
+            isIncbin = true,
+        )
     }
 
     private fun buildArrayAccess(array: Expr, ctx: KotlinParser.ArrayAccessContext): Expr {
@@ -850,6 +1074,8 @@ class AstBuilder {
         val array = ctx.arrayDeclaration()
         val type = if (array == null) {
             base
+        } else if (array.userType() == null && array.arrayLength() == null) {
+            Types.slice(base)
         } else {
             val indexType = array.userType()?.let { baseType(qualifiedName(it)) } ?: Types.ubyte
             val count = array.arrayLength()?.let { arrayLengthValue(it) }
@@ -892,14 +1118,21 @@ class AstBuilder {
         ctx.userType()?.let { userType ->
             val name = qualifiedName(userType)
             if (name.startsWith("CPU.")) return CpuRegister(name)
+            if (userType.simpleUserType().size == 1 && userType.simpleUserType(0).typeArguments() == null) {
+                return DynamicAddress(VarRef(name, Types.unit), type.kind == TypeKind.ARRAY)
+            }
             unsupported("location '$name'")
+        }
+        ctx.expression()?.let { expr ->
+            return DynamicAddress(buildExpression(expr), type.kind == TypeKind.ARRAY)
         }
         unsupported("location")
     }
 
     /** The fixed address of a function or a fixed-address declaration. */
     private fun locationAddress(ctx: KotlinParser.LocationReferenceContext): Int? {
-        val literal = ctx.literalConstant() ?: return null
+        val literal = ctx.literalConstant()
+            ?: throw SemaException("Function address must be an integer literal", ctx.start.line)
         return literalAddress(literal)
     }
 
@@ -1028,6 +1261,94 @@ class AstBuilder {
             return StringLit(bytes, Types.string)
         }
         return StringTemplate(parts, Types.string)
+    }
+
+    /** Unwraps [ctx] when it is a plain string-literal expression with no operators or suffixes. */
+    private fun unwrapStringLiteral(ctx: KotlinParser.ExpressionContext): KotlinParser.StringLiteralContext? {
+        if (ctx.assignmentOperator().isNotEmpty() || ctx.disjunction().size != 1) return null
+        val d = ctx.disjunction(0)
+        if (d.conjunction().size != 1) return null
+        val c = d.conjunction(0)
+        if (c.equalityComparison().size != 1) return null
+        val eq = c.equalityComparison(0)
+        if (eq.comparison().size != 1) return null
+        val cmp = eq.comparison(0)
+        if (cmp.namedInfix().size != 1) return null
+        val inf = cmp.namedInfix(0)
+        if (inf.inOperator().isNotEmpty() || inf.isOperator() != null || inf.elvisExpression().size != 1) {
+            return null
+        }
+        val elv = inf.elvisExpression(0)
+        if (elv.infixFunctionCall().size != 1) return null
+        val ifc = elv.infixFunctionCall(0)
+        if (ifc.rangeExpression().size != 1) return null
+        val rng = ifc.rangeExpression(0)
+        if (rng.additiveExpression().size != 1) return null
+        val add = rng.additiveExpression(0)
+        if (add.multiplicativeExpression().size != 1) return null
+        val mul = add.multiplicativeExpression(0)
+        if (mul.typeRHS().size != 1) return null
+        val tr = mul.typeRHS(0)
+        if (tr.prefixUnaryExpression().size != 1) return null
+        val pre = tr.prefixUnaryExpression(0)
+        if (pre.prefixUnaryOperation().isNotEmpty()) return null
+        val post = pre.postfixUnaryExpression()
+        if (post.postfixUnaryOperation().isNotEmpty()) return null
+        return post.atomicExpression()?.literalConstant()?.stringLiteral()
+    }
+
+    /**
+     * Decodes a [StringLiteralContext] as raw ASCII text (never PETSCII-converted),
+     * treating `$name` references literally and returning null if `${...}` interpolation appears.
+     */
+    private fun rawAsciiString(ctx: KotlinParser.StringLiteralContext): String? {
+        val sb = StringBuilder()
+        fun decodeEscape(text: String): Char {
+            if (!text.startsWith("\\") || text.length < 2) return text.firstOrNull() ?: '\u0000'
+            return when (val e = text[1]) {
+                'n' -> '\n'
+                't' -> '\t'
+                'r' -> '\r'
+                '0' -> '\u0000'
+                '\\' -> '\\'
+                '"' -> '"'
+                '\'' -> '\''
+                '$' -> '$'
+                'u' -> text.drop(2).toIntOrNull(16)?.toChar()
+                    ?: throw SemaException("Unsupported escape \\u${text.drop(2)} in string literal")
+                else -> throw SemaException("Unsupported escape \\$e in string literal")
+            }
+        }
+        fun visitLine(lit: KotlinParser.LineStringLiteralContext): Boolean {
+            for (child in lit.children) when (child) {
+                is KotlinParser.LineStringContentContext -> {
+                    child.LineStrText()?.let { sb.append(it.text) }
+                    child.LineStrEscapedChar()?.let { sb.append(decodeEscape(it.text)) }
+                    child.LineStrRef()?.let { sb.append(it.text) }
+                }
+                is KotlinParser.LineStringExpressionContext -> return false
+                else -> Unit
+            }
+            return true
+        }
+        fun visitMulti(lit: KotlinParser.MultiLineStringLiteralContext): Boolean {
+            for (child in lit.children) when (child) {
+                is KotlinParser.MultiLineStringContentContext -> {
+                    child.MultiLineStrText()?.let { sb.append(it.text) }
+                    child.MultiLineStrEscapedChar()?.let { sb.append(decodeEscape(it.text)) }
+                    child.MultiLineStrRef()?.let { sb.append(it.text) }
+                }
+                is KotlinParser.MultiLineStringExpressionContext -> return false
+                is KotlinParser.LineStringLiteralContext -> if (!visitLine(child)) return false
+                is TerminalNode -> if (child.symbol.type == KotlinParser.MultiLineStringQuote) sb.append(child.text)
+                else -> Unit
+            }
+            return true
+        }
+        val ok = ctx.lineStringLiteral()?.let(::visitLine)
+            ?: ctx.multiLineStringLiteral()?.let(::visitMulti)
+            ?: false
+        return if (ok) sb.toString() else null
     }
 
     /**

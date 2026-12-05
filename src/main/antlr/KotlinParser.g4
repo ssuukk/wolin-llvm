@@ -317,6 +317,7 @@ simpleUserType
 locationReference
     : literalConstant
     | userType
+    | LPAREN expression RPAREN
     ;
 
 //parameters for functionType
@@ -743,11 +744,13 @@ functionModifier
     | EXTERNAL
     | SUSPEND
     | INTERRUPT
+    | NAKED
     | CC65
     ;
 
 propertyModifier
     : CONST
+    | VOLATILE
     ;
 
 inheritanceModifier
@@ -819,6 +822,7 @@ simpleIdentifier
     | ENUM
     | EXTERNAL
     | INTERRUPT
+    | NAKED
     | CC65
     | FINAL
     | FINALLY
@@ -843,6 +847,7 @@ simpleIdentifier
     | TAILREC
     | SETTER
     | VARARG
+    | VOLATILE
     | WHERE
     //strong keywords
     | CONST

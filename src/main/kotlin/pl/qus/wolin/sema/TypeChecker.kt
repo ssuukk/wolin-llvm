@@ -275,6 +275,9 @@ class TypeChecker {
                 if (!seen.add(field.name)) {
                     throw SemaException("Duplicate field ${field.name}", field.line)
                 }
+                if (field.location is DynamicAddress) {
+                    throw SemaException("Dynamic address is only allowed on local declarations", field.line)
+                }
                 if (field.location != null) {
                     throw SemaException("Struct field ${field.name} cannot have a fixed address", field.line)
                 }
@@ -292,6 +295,9 @@ class TypeChecker {
                     )
                 }
                 field.type = type
+                if (type.isSlice) {
+                    throw SemaException("Unsized array type $type can only be a parameter or local view", field.line)
+                }
                 if (type.kind == TypeKind.ARRAY) {
                     validateArrayType(type, null, "field ${field.name}", field.line)
                 }
@@ -598,6 +604,9 @@ class TypeChecker {
         if (method.isInterrupt) {
             throw SemaException("Method ${method.name} cannot be an interrupt handler")
         }
+        if (method.isNaked) {
+            throw SemaException("Method ${method.name} cannot be naked")
+        }
         if (method.isExternal) {
             throw SemaException("Method ${method.name} cannot be external")
         }
@@ -609,6 +618,9 @@ class TypeChecker {
         }
         method.params.forEach { param ->
             resolveType(param.type)
+            if (param.location is DynamicAddress) {
+                throw SemaException("Dynamic address is only allowed on local declarations")
+            }
             if (param.location != null) {
                 throw SemaException("Method ${method.name} takes no register parameter ${param.name}")
             }
@@ -618,6 +630,12 @@ class TypeChecker {
         }
         method.retType?.let { ret ->
             resolveType(ret)
+            if (ret.isSlice) {
+                throw SemaException("Unsized array type $ret can only be a parameter or local view")
+            }
+            if (method.retLocation is DynamicAddress) {
+                throw SemaException("Dynamic address is only allowed on local declarations")
+            }
             if (ret.kind == TypeKind.STRUCT) {
                 throw SemaException("A struct value is not first class: return type")
             }
@@ -810,6 +828,7 @@ class TypeChecker {
                             other.mangledPrefix, global.enumValue,
                             global.constValue.takeIf { global.isConst },
                             global.isConst,
+                            global.isVolatile,
                         ),
                     )
                 }
@@ -822,6 +841,7 @@ class TypeChecker {
                     fileScope.mangledPrefix, global.enumValue,
                     global.constValue.takeIf { global.isConst },
                     global.isConst,
+                    global.isVolatile,
                 ),
             )
         }
@@ -925,6 +945,9 @@ class TypeChecker {
         constSoFar: MutableMap<String, ConstValue>,
         functionNames: Map<String, List<Symbol.FunSymbol>>,
     ) {
+        if (global.location is DynamicAddress) {
+            throw SemaException("Dynamic address is only allowed on local declarations", global.line)
+        }
         val declared = global.declaredType
         // Resolve the annotation first: a named enum is a ubyte alias, and
         // `var s: Status = Status.PENDING` must compare ubyte with ubyte.
@@ -974,6 +997,9 @@ class TypeChecker {
         }
         val type = declared ?: initType
             ?: throw SemaException("Variable ${global.name} has no type!")
+        if (type.isSlice) {
+            throw SemaException("Unsized array type $type can only be a parameter or local view", global.line)
+        }
         global.type = type
         resolveType(type, global.line)
         validateArrayType(type, global.location, global.name, global.line)
@@ -1000,6 +1026,7 @@ class TypeChecker {
                 enumValue = global.enumValue,
                 constValue = global.constValue.takeIf { global.isConst },
                 isConst = global.isConst,
+                isVolatile = global.isVolatile,
             ),
         )
         val constValue = global.constValue
@@ -1033,6 +1060,9 @@ class TypeChecker {
             }
             is FunctionLit -> walkBodyVarRefs(expr.body, out, shadowed + expr.params)
             is Convert -> varRefs(expr.value, out, shadowed)
+            is AsmExpr -> expr.args.forEach { varRefs(it, out, shadowed) }
+            is AddrOf -> varRefs(expr.target, out, shadowed)
+            is SliceExpr -> { varRefs(expr.array, out, shadowed); varRefs(expr.offset, out, shadowed) }
             is ArrayLiteral -> expr.elements.forEach { varRefs(it, out, shadowed) }
             is StringTemplate -> expr.parts.forEach {
                 if (it is Ast.StringTemplate.Value) varRefs(it.expr, out, shadowed)
@@ -1088,6 +1118,15 @@ class TypeChecker {
                 "An external function cannot be an interrupt handler: ${fn.name}",
             )
         }
+        if (fn.isNaked && !fn.isInterrupt) {
+            throw SemaException("A naked function must be an interrupt handler: ${fn.name}")
+        }
+        if (fn.isNaked && fn.isInline) {
+            throw SemaException("A naked function cannot be inline: ${fn.name}")
+        }
+        if (fn.isExternal && fn.isNaked) {
+            throw SemaException("An external function cannot be naked: ${fn.name}")
+        }
         if (fn.isInline && fn.isNoinline) {
             throw SemaException("Function ${fn.name} cannot be both inline and noinline")
         }
@@ -1102,12 +1141,21 @@ class TypeChecker {
         }
         fn.params.forEach { param ->
             resolveType(param.type)
+            if (param.location is DynamicAddress) {
+                throw SemaException("Dynamic address is only allowed on local declarations")
+            }
             if (param.type.kind == TypeKind.STRUCT) {
                 throw SemaException("A struct value is not first class: parameter ${param.name}")
             }
         }
         fn.retType?.let { ret ->
             resolveType(ret)
+            if (ret.isSlice) {
+                throw SemaException("Unsized array type $ret can only be a parameter or local view")
+            }
+            if (fn.retLocation is DynamicAddress) {
+                throw SemaException("Dynamic address is only allowed on local declarations")
+            }
             if (ret.kind == TypeKind.STRUCT) {
                 throw SemaException("A struct value is not first class: return type")
             }
@@ -1126,7 +1174,7 @@ class TypeChecker {
                 // A parameter is a `val`: reassigning it is not allowed.
                 functionScope.declare(
                     param.name,
-                    Symbol.DataSymbol(param.type, param.location, null, isVal = true),
+                    Symbol.DataSymbol(param.type, param.location, null, isVal = true, isParam = true),
                 )
             }
             fn.body.forEach { checkStmt(it) }
@@ -1174,7 +1222,7 @@ class TypeChecker {
                 // A parameter is a `val`: reassigning it is not allowed.
                 methodScope.declare(
                     param.name,
-                    Symbol.DataSymbol(param.type, param.location, null, isVal = true),
+                    Symbol.DataSymbol(param.type, param.location, null, isVal = true, isParam = true),
                 )
             }
             fn.body.forEach { checkStmt(it) }
@@ -1292,7 +1340,7 @@ class TypeChecker {
         type: WolinType,
         line: Int?,
     ) {
-        if (location !is FixedAddress && location !is FixedArray) return
+        if (location !is FixedAddress && location !is FixedArray && location !is DynamicAddress) return
         val structType = when (type.kind) {
             TypeKind.STRUCT -> type
             TypeKind.ARRAY -> type.elementType?.takeIf { it.kind == TypeKind.STRUCT }
@@ -1312,6 +1360,13 @@ class TypeChecker {
     private fun checkStmt(stmt: Stmt) {
         when (stmt) {
             is LocalDecl -> {
+                val loc = stmt.location
+                if (loc is DynamicAddress) {
+                    val addrType = checkExpr(loc.expr, Types.uword)
+                    if (!sameType(addrType, Types.uword)) {
+                        throw SemaException("Dynamic address must be uword, not $addrType", stmt.line)
+                    }
+                }
                 val declared = stmt.declaredType
                 declared?.let { resolveType(it, stmt.line) }
                 val init = stmt.init
@@ -1329,14 +1384,23 @@ class TypeChecker {
                         declared
                     } else checkExpr(ini, declared)
                 }
-                if (declared != null && initType != null && !sameType(initType, declared)) {
+                if (declared != null && initType != null && !assignableTo(initType, declared)) {
                     throw SemaException("Attempt reassign $declared $initType")
                 }
                 val type = declared ?: initType
                     ?: throw SemaException("Variable ${stmt.name} has no type!")
                 stmt.type = type
                 resolveType(type, stmt.line)
+                if (type.isSlice && stmt.init == null &&
+                    stmt.location !is FixedArray && stmt.location !is DynamicAddress
+                ) {
+                    throw SemaException(
+                        "Unsized array type $type can only be a parameter or local view",
+                        stmt.line,
+                    )
+                }
                 if (type.kind == TypeKind.ARRAY &&
+                    !type.isSlice &&
                     stmt.init != null &&
                     stmt.init !is Ast.ArrayLiteral &&
                     stmt.init !is StringLit
@@ -1355,6 +1419,7 @@ class TypeChecker {
                         type, stmt.location, stmt.init, stmt.isVal,
                         constValue = stmt.constValue.takeIf { stmt.isConst },
                         isConst = stmt.isConst,
+                        isVolatile = stmt.isVolatile,
                     ),
                 )
             }
@@ -1430,7 +1495,10 @@ class TypeChecker {
         when (s) {
             is LabelStmt ->
                 if (!out.add(s.name)) throw SemaException("Label ${s.name} already defined")
-            is LocalDecl -> s.init?.let { visitLabelExpr(it, out) }
+            is LocalDecl -> {
+                (s.location as? DynamicAddress)?.expr?.let { visitLabelExpr(it, out) }
+                s.init?.let { visitLabelExpr(it, out) }
+            }
             is BlockStmt -> s.body.forEach { visitLabelStmts(it, out) }
             is IfStmt -> {
                 visitLabelExpr(s.cond, out)
@@ -1489,6 +1557,9 @@ class TypeChecker {
                 if (it is Ast.StringTemplate.Value) visitLabelExpr(it.expr, out)
             }
             is Convert -> visitLabelExpr(e.value, out)
+            is AsmExpr -> e.args.forEach { visitLabelExpr(it, out) }
+            is AddrOf -> visitLabelExpr(e.target, out)
+            is SliceExpr -> { visitLabelExpr(e.array, out); visitLabelExpr(e.offset, out) }
             is ArrayLiteral -> e.elements.forEach { visitLabelExpr(it, out) }
             else -> Unit
         }
@@ -1693,7 +1764,13 @@ class TypeChecker {
         is ArrayAccess -> checkArrayAccess(expr)
         is MemberAccess -> checkMemberAccess(expr)
         is Convert -> checkConvert(expr)
-        is ArrayLiteral -> throw SemaException("Array literal can only initialise a declaration")
+        is AsmExpr -> checkAsm(expr, expected)
+        is AddrOf -> checkAddrOf(expr)
+        is SliceExpr -> checkSlice(expr)
+        is ArrayLiteral -> throw SemaException(
+            if (expr.isIncbin) "incbin can only initialise a declaration"
+            else "Array literal can only initialise a declaration"
+        )
         }
         if (type.kind == TypeKind.STRUCT && !allowStruct) {
             throw SemaException("A struct value is not first class")
@@ -2051,6 +2128,9 @@ class TypeChecker {
      * not the elements.
      */
     private fun rejectUpdate(target: Expr, what: String) {
+        if (target is ArrayAccess && target.array.type.kind != TypeKind.ARRAY) {
+            throw SemaException("Cannot $what a value that is not an array")
+        }
         val name = when (target) {
             is VarRef -> target.name
             is MemberAccess, is ArrayAccess -> valRootOf(target) ?: return
@@ -2160,7 +2240,7 @@ class TypeChecker {
         when (expr.op) {
             "=" -> {
                 val valueType = checkExpr(expr.value, targetType)
-                if (!sameType(valueType, targetType)) {
+                if (!assignableTo(valueType, targetType)) {
                     throw SemaException("Attempt reassign $targetType $valueType")
                 }
             }
@@ -2229,7 +2309,16 @@ class TypeChecker {
             throw SemaException("Unsupported call target")
         }
         val symbol = lookup(callee.name)
-            ?: throw SemaException("Unknown function ${callee.name}")
+        if (symbol == null) {
+            if (callee.name == "nop" || callee.name == "brk") {
+                if (expr.args.isNotEmpty()) {
+                    throw SemaException("Function ${callee.name} expects 0 arguments but got ${expr.args.size}")
+                }
+                expr.type = Types.unit
+                return Types.unit
+            }
+            throw SemaException("Unknown function ${callee.name}")
+        }
         when (symbol) {
             is Symbol.StructSymbol ->
                 throw SemaException("Struct ${symbol.decl.name} is a type, not a function")
@@ -2300,6 +2389,69 @@ class TypeChecker {
         }
     }
 
+    private fun checkAsm(expr: AsmExpr, expected: WolinType?): WolinType {
+        for (arg in expr.args) {
+            val argType = checkExpr(arg, if (isContextualIntLiteral(arg)) Types.ubyte else null)
+            if (!argType.isInteger && argType.kind != TypeKind.BOOL && argType.kind != TypeKind.STRING) {
+                throw SemaException("Unsupported inline asm operand type $argType")
+            }
+        }
+        val hasOutput = expr.constraints != null &&
+            expr.constraints.split(',').any { it.trim().startsWith("=") }
+        val retType = if (hasOutput) {
+            expected?.takeIf { it.isInteger || it.kind == TypeKind.BOOL } ?: Types.ubyte
+        } else {
+            Types.unit
+        }
+        expr.type = retType
+        return retType
+    }
+
+    private fun checkAddrOf(expr: AddrOf): WolinType {
+        checkExpr(expr.target, null, allowStruct = true)
+        when (val target = expr.target) {
+            is VarRef -> {
+                val sym = resolved[target]
+                if (sym is Symbol.DataSymbol) {
+                    if ((sym.isConst && sym.type.kind != TypeKind.ARRAY) || sym.enumValue != null) {
+                        throw SemaException("Cannot take address of constant ${target.name}")
+                    }
+                    if (sym.location is CpuRegister) {
+                        throw SemaException("Cannot take address of CPU register ${target.name}")
+                    }
+                    if (sym.isParam &&
+                        sym.type.kind != TypeKind.ARRAY &&
+                        sym.type.kind != TypeKind.TRAIT &&
+                        sym.type.kind != TypeKind.STRING
+                    ) {
+                        throw SemaException("Cannot take address of parameter ${target.name}")
+                    }
+                }
+            }
+            is StringLit -> Unit
+            is MemberAccess -> {
+                if (target.enumValue != null) {
+                    throw SemaException("Cannot take address of constant ${target.name}")
+                }
+            }
+            is ArrayAccess -> Unit
+            else -> throw SemaException("Cannot take address of expression")
+        }
+        return Types.uword.also { expr.type = it }
+    }
+
+    private fun checkSlice(expr: SliceExpr): WolinType {
+        val arrayType = checkExpr(expr.array, null)
+        if (arrayType.kind != TypeKind.ARRAY) {
+            throw SemaException("slice target must be an array, not $arrayType")
+        }
+        val offsetType = checkExpr(expr.offset, null)
+        if (!offsetType.isInteger) {
+            throw SemaException("slice offset must be an integer, not $offsetType")
+        }
+        return Types.slice(arrayType.elementType ?: Types.unit).also { expr.type = it }
+    }
+
     private fun literalValue(expr: Expr): Long = when (expr) {
         is IntLit -> expr.value
         is UnaryOp -> when (expr.op) {
@@ -2364,7 +2516,7 @@ class TypeChecker {
             when {
                 isContextualIntLiteral(arg) -> pType.isInteger && fits(literalValue(arg), pType)
                 arg is FunctionLit -> matchesLambda(arg, pType)
-                else -> sameType(argTypes[i]!!, pType)
+                else -> assignableTo(argTypes[i]!!, pType)
             }
         }
 
@@ -2394,7 +2546,7 @@ class TypeChecker {
         }
         expr.args.forEachIndexed { index, argument ->
             val argumentType = checkExpr(argument, params[index].type)
-            if (!sameType(argumentType, params[index].type)) {
+            if (!assignableTo(argumentType, params[index].type)) {
                 throw SemaException("Attempt reassign ${params[index].type} $argumentType")
             }
         }
@@ -2439,7 +2591,7 @@ class TypeChecker {
                 // A parameter is a `val`: reassigning it is not allowed.
                 literalScope.declare(
                     name,
-                    Symbol.DataSymbol(paramTypes[index], null, null, isVal = true),
+                    Symbol.DataSymbol(paramTypes[index], null, null, isVal = true, isParam = true),
                 )
             }
             currentReturnType = retType
@@ -2533,7 +2685,7 @@ class TypeChecker {
      * capped here); an explicit count is a promise the compiler can check.
      */
     private fun validateArrayType(type: WolinType, location: Location?, name: String, line: Int?) {
-        if (type.kind != TypeKind.ARRAY) return
+        if (type.kind != TypeKind.ARRAY || type.isSlice) return
         val element = type.elementType ?: throw SemaException("Array $name has no element type", line)
         // A domain-sized scalar array keeps its historical sizing. A struct
         // or trait array is checked even without an explicit count: its

@@ -4,7 +4,9 @@ import java.util.IdentityHashMap
 import kotlin.math.abs
 import pl.qus.wolin.ast.Ast
 import pl.qus.wolin.ast.ArrayAccess
+import pl.qus.wolin.ast.AddrOf
 import pl.qus.wolin.ast.ArrayLiteral
+import pl.qus.wolin.ast.AsmExpr
 import pl.qus.wolin.ast.Assign
 import pl.qus.wolin.ast.BinaryOp
 import pl.qus.wolin.ast.BoolLit
@@ -20,6 +22,7 @@ import pl.qus.wolin.ast.IntLit
 import pl.qus.wolin.ast.MemberAccess
 import pl.qus.wolin.ast.NullLit
 import pl.qus.wolin.ast.RealLit
+import pl.qus.wolin.ast.SliceExpr
 import pl.qus.wolin.ast.StringLit
 import pl.qus.wolin.ast.StringTemplate
 import pl.qus.wolin.ast.StructDecl
@@ -48,13 +51,16 @@ sealed interface VarStorage {
     data class Param(val value: IrValue) : VarStorage
 
     /** A file-scope variable: a module global, named [name]. */
-    data class Global(val name: String) : VarStorage
+    data class Global(val name: String, val isVolatile: Boolean = false) : VarStorage
 
     /** A fixed-address variable: the [address] itself, no storage. */
     data class Fixed(val address: Int) : VarStorage
 
     /** A local variable: the entry-block [ptr] of its `alloca`. */
-    data class Local(val ptr: IrValue) : VarStorage
+    data class Local(val ptr: IrValue, val isVolatile: Boolean = false) : VarStorage
+
+    /** A runtime-computed address view (`var x: T^expr`): [ptr] from `inttoptr`. */
+    data class Dynamic(val ptr: IrValue) : VarStorage
 
     /**
      * A CPU status-flag variable: the [reg] register (`CPU.I` in v1), no
@@ -127,6 +133,7 @@ class ExprEmitter(
     private val stringConsts = LinkedHashMap<String, String>()
     private val interpBuffers = IdentityHashMap<StringTemplate, String>()
     private var nextInterp = 0
+    private var nextArrInit = 0
     internal val helperDeclarations = LinkedHashSet<String>()
     internal val usedInterpHelpers = LinkedHashSet<String>()
     var usesFloatInterpolation = false
@@ -155,6 +162,120 @@ class ExprEmitter(
         is WhenExpr -> emitWhenExpr(e)
         is FunctionLit -> emitFunctionLit(e)
         is Convert -> emitConvert(e)
+        is AsmExpr -> emitAsm(e)
+        is AddrOf -> emitAddrOf(e)
+        is SliceExpr -> emitSlice(e)
+    }
+
+    private fun emitSlice(e: SliceExpr): IrValue {
+        val elem = e.type.elementType ?: throw error("Slice has no element type")
+        val base = emitArrayBase(e.array)
+        val idx = promoteIndex(emit(e.offset), e.offset.type)
+        val gepType = when (elem.kind) {
+            TypeKind.STRUCT -> IrType.Array(IrType.I8, structOf(elem).size).llvmName()
+            TypeKind.TRAIT -> IrType.Array(IrType.I8, 4).llvmName()
+            else -> TypeMapper.ir(elem).llvmName()
+        }
+        return b.instr(IrType.Ptr, "getelementptr $gepType, ptr ${base.name}, i16 ${idx.name}")
+    }
+
+    private fun emitAddrOf(e: AddrOf): IrValue {
+        val ptr: IrValue = when (val t = e.target) {
+            is VarRef -> {
+                when (val sym = resolved[t]) {
+                    is Symbol.FunSymbol -> {
+                        val target = Mangler.functionSymbol(sym.prefix.ifEmpty { prefix }, sym.decl)
+                        return b.instr(IrType.I16, "ptrtoint i8* @\"$target\" to i16")
+                    }
+                    else -> {
+                        if (t.type.kind == TypeKind.STRING || t.type.kind == TypeKind.ARRAY ||
+                            t.type.kind == TypeKind.TRAIT
+                        ) {
+                            emit(t)
+                        } else if (t.type.kind == TypeKind.STRUCT) {
+                            structBase(t)
+                        } else {
+                            when (val s = stmt.vars.lookup(t.name) ?: throw error("Unresolved variable ${t.name}")) {
+                                is VarStorage.Global -> IrValue("@${s.name}", IrType.Ptr)
+                                is VarStorage.Local -> s.ptr
+                                is VarStorage.Fixed -> fixedPtr(s.address, IrType.I8)
+                                is VarStorage.Dynamic -> s.ptr
+                                else -> throw error("Cannot take address of ${t.name}")
+                            }
+                        }
+                    }
+                }
+            }
+            is StringLit -> emitStringLit(t)
+            is MemberAccess -> memberAddress(t)
+            is ArrayAccess -> when (t.type.kind) {
+                TypeKind.STRUCT -> structElementPtr(t)
+                TypeKind.TRAIT -> traitElementPtr(t)
+                else -> arrayElementPtr(t.array, t.index, TypeMapper.ir(t.type))
+            }
+            else -> throw error("Cannot take address of $t")
+        }
+        return b.instr(IrType.I16, "ptrtoint ptr ${ptr.name} to i16")
+    }
+
+    private fun emitAsm(e: AsmExpr): IrValue {
+        val hasConstraints = e.constraints != null
+        val escapedTemplate = escapeAsmTemplate(e.template, hasConstraints)
+        val constraints = e.constraints?.let { escapeAsmString(it) } ?: "~{a},~{x},~{y},~{flags},~{memory}"
+        val args = e.args.map { emit(it) }
+        val operands = args.joinToString(", ") { "${it.type.llvmName()} ${it.name}" }
+        val retType = TypeMapper.irReturn(e.type)
+        return b.instr(
+            retType,
+            "call ${retType.llvmName()} asm sideeffect \"$escapedTemplate\", \"$constraints\"($operands)",
+        )
+    }
+
+    private fun escapeAsmTemplate(raw: String, preserveOperandPlaceholders: Boolean): String {
+        val sb = StringBuilder(raw.length + 8)
+        var i = 0
+        while (i < raw.length) {
+            when (val c = raw[i]) {
+                '\n' -> sb.append("\\0A")
+                '\r' -> Unit
+                '\t' -> sb.append("\\09")
+                '"' -> sb.append("\\22")
+                '\\' -> sb.append("\\5C")
+                '$' -> {
+                    val next = raw.getOrNull(i + 1)
+                    if (preserveOperandPlaceholders && next == '$') {
+                        sb.append("$$")
+                        i += 2
+                        continue
+                    } else if (preserveOperandPlaceholders && next == '{') {
+                        sb.append('$')
+                    } else if (
+                        preserveOperandPlaceholders &&
+                        next != null &&
+                        next in '0'..'9' &&
+                        raw.getOrNull(i + 2)?.let { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' } != true
+                    ) {
+                        sb.append('$')
+                    } else {
+                        sb.append("$$")
+                    }
+                }
+                else -> sb.append(c)
+            }
+            i++
+        }
+        return sb.toString()
+    }
+
+    private fun escapeAsmString(raw: String): String = buildString {
+        for (c in raw) when (c) {
+            '\n' -> append("\\0A")
+            '\r' -> Unit
+            '\t' -> append("\\09")
+            '"' -> append("\\22")
+            '\\' -> append("\\5C")
+            else -> append(c)
+        }
     }
 
     /**
@@ -354,14 +475,19 @@ class ExprEmitter(
             is VarStorage.Global -> when {
                 // A string variable's slot holds the pointer; its value is
                 // the pointed-to bytes, not the slot.
-                e.type.kind == TypeKind.STRING -> b.instr(IrType.Ptr, "load ptr, ptr @${s.name}")
+                e.type.kind == TypeKind.STRING -> loadVar(s, IrType.Ptr)
                 addressed -> IrValue("@${s.name}", IrType.Ptr)
-                else -> b.instr(ty, "load ${ty.llvmName()}, ptr @${s.name}")
+                else -> loadVar(s, ty)
             }
             is VarStorage.Local -> when {
-                e.type.kind == TypeKind.STRING -> b.instr(IrType.Ptr, "load ptr, ptr ${s.ptr.name}")
+                e.type.kind == TypeKind.STRING || e.type.isSlice -> loadVar(s, IrType.Ptr)
                 addressed -> s.ptr
-                else -> b.instr(ty, "load ${ty.llvmName()}, ptr ${s.ptr.name}")
+                else -> loadVar(s, ty)
+            }
+            is VarStorage.Dynamic -> when {
+                e.type.kind == TypeKind.STRING -> loadVar(s, IrType.Ptr)
+                addressed -> s.ptr
+                else -> loadVar(s, ty)
             }
             is VarStorage.Fixed -> when {
                 // A fixed-address array is the data address itself; a string
@@ -376,22 +502,37 @@ class ExprEmitter(
     }
     private fun loadVar(s: VarStorage, ty: IrType): IrValue = when (s) {
         is VarStorage.Param -> s.value
-        is VarStorage.Global -> b.instr(ty, "load ${ty.llvmName()}, ptr @${s.name}")
-        is VarStorage.Local -> b.instr(ty, "load ${ty.llvmName()}, ptr ${s.ptr.name}")
+        is VarStorage.Global -> {
+            val vol = if (s.isVolatile) "volatile " else ""
+            b.instr(ty, "load $vol${ty.llvmName()}, ptr @${s.name}")
+        }
+        is VarStorage.Local -> {
+            val vol = if (s.isVolatile) "volatile " else ""
+            b.instr(ty, "load $vol${ty.llvmName()}, ptr ${s.ptr.name}")
+        }
         // A hardware register can change between reads; the raster wait
         // loop depends on seeing every new value.
         is VarStorage.Fixed -> b.instr(ty, "load volatile ${ty.llvmName()}, ptr ${fixedPtr(s.address, ty).name}")
+        is VarStorage.Dynamic -> b.instr(ty, "load volatile ${ty.llvmName()}, ptr ${s.ptr.name}")
         is VarStorage.CpuFlag -> CpuAccessors.flagRead(b, s.reg)
     }
 
     private fun storeVar(s: VarStorage, v: IrValue, ty: IrType) {
         when (s) {
             is VarStorage.Param -> throw error("Cannot assign to a parameter")
-            is VarStorage.Global -> b.instr(IrType.Void, "store ${ty.llvmName()} ${v.name}, ptr @${s.name}")
-            is VarStorage.Local -> b.instr(IrType.Void, "store ${ty.llvmName()} ${v.name}, ptr ${s.ptr.name}")
+            is VarStorage.Global -> {
+                val vol = if (s.isVolatile) "volatile " else ""
+                b.instr(IrType.Void, "store $vol${ty.llvmName()} ${v.name}, ptr @${s.name}")
+            }
+            is VarStorage.Local -> {
+                val vol = if (s.isVolatile) "volatile " else ""
+                b.instr(IrType.Void, "store $vol${ty.llvmName()} ${v.name}, ptr ${s.ptr.name}")
+            }
             // A plain store to a hardware register would be optimised away.
             is VarStorage.Fixed ->
                 b.instr(IrType.Void, "store volatile ${ty.llvmName()} ${v.name}, ptr ${fixedPtr(s.address, ty).name}")
+            is VarStorage.Dynamic ->
+                b.instr(IrType.Void, "store volatile ${ty.llvmName()} ${v.name}, ptr ${s.ptr.name}")
             is VarStorage.CpuFlag -> CpuAccessors.writeFlag(b, s.reg, v)
         }
     }
@@ -436,16 +577,37 @@ class ExprEmitter(
         }
         if (operand is MemberAccess) {
             val field = memberField(operand)
-            val fty = TypeMapper.ir(field.type)
-            val p = memberAddress(operand)
-            val vol = if (isFixedStorage(operand.receiver)) "volatile " else ""
-            val t = b.instr(fty, "load $vol${fty.llvmName()}, ptr ${p.name}")
-            val r = b.instr(fty, "$op ${fty.llvmName()} ${t.name}, ${abs(delta)}")
-            b.instr(IrType.Void, "store $vol${fty.llvmName()} ${r.name}, ptr ${p.name}")
-            return if (e.prefix) r else t
+            return emitRmwPointer(
+                memberAddress(operand),
+                TypeMapper.ir(field.type),
+                op,
+                delta,
+                isVolatileStorage(operand),
+                e.prefix,
+            )
+        }
+        if (operand is ArrayAccess) {
+            val ety = TypeMapper.ir(operand.type)
+            val p = arrayElementPtr(operand.array, operand.index, ety)
+            return emitRmwPointer(p, ety, op, delta, isVolatileStorage(operand.array), e.prefix)
         }
         val v = emit(operand)
         return if (e.prefix) b.instr(ty, "$op ${ty.llvmName()} ${v.name}, ${abs(delta)}") else v
+    }
+
+    private fun emitRmwPointer(
+        ptr: IrValue,
+        ty: IrType,
+        op: String,
+        delta: Long,
+        volatile: Boolean,
+        prefix: Boolean,
+    ): IrValue {
+        val vol = if (volatile) "volatile " else ""
+        val t = b.instr(ty, "load $vol${ty.llvmName()}, ptr ${ptr.name}")
+        val r = b.instr(ty, "$op ${ty.llvmName()} ${t.name}, ${abs(delta)}")
+        b.instr(IrType.Void, "store $vol${ty.llvmName()} ${r.name}, ptr ${ptr.name}")
+        return if (prefix) r else t
     }
 
     // ---- binary -----------------------------------------------------------
@@ -584,17 +746,16 @@ class ExprEmitter(
                     return cell
                 }
                 val ety = TypeMapper.ir(a.type)
-                val base = emitArrayBase(target.array)
-                val idx = promoteIndex(emit(target.index), target.index.type)
-                val p = b.instr(IrType.Ptr, "getelementptr ${ety.llvmName()}, ptr ${base.name}, i16 ${idx.name}")
+                val p = arrayElementPtr(target.array, target.index, ety)
+                val vol = if (isVolatileStorage(target.array)) "volatile " else ""
                 val v = fitTargetWidth(emit(a.value), a)
                 if (a.op == "=") {
-                    b.instr(IrType.Void, "store ${ety.llvmName()} ${v.name}, ptr ${p.name}")
+                    b.instr(IrType.Void, "store $vol${ety.llvmName()} ${v.name}, ptr ${p.name}")
                     return v
                 }
-                val t = b.instr(ety, "load ${ety.llvmName()}, ptr ${p.name}")
+                val t = b.instr(ety, "load $vol${ety.llvmName()}, ptr ${p.name}")
                 val r = compoundResult(a, t, v)
-                b.instr(IrType.Void, "store ${ety.llvmName()} ${r.name}, ptr ${p.name}")
+                b.instr(IrType.Void, "store $vol${ety.llvmName()} ${r.name}, ptr ${p.name}")
                 r
             }
 
@@ -611,7 +772,7 @@ class ExprEmitter(
                 }
                 val ty = TypeMapper.ir(field.type)
                 val p = memberAddress(target)
-                val vol = if (isFixedStorage(target.receiver)) "volatile " else ""
+                val vol = if (isVolatileStorage(target)) "volatile " else ""
                 val v = fitTargetWidth(emit(a.value), a)
                 if (a.op == "=") {
                     b.instr(IrType.Void, "store $vol${ty.llvmName()} ${v.name}, ptr ${p.name}")
@@ -681,6 +842,48 @@ class ExprEmitter(
         storeVar(VarStorage.Fixed(address), v, ty)
     }
 
+    /**
+     * Copies [elementSpellings] into volatile fixed memory starting at [address]
+     * using a `.rodata` constant pool and counted loop to avoid instruction bloat.
+     */
+    internal fun emitFixedArrayConstantLoop(
+        address: Int,
+        ty: IrType,
+        elementSpellings: List<String>,
+    ) {
+        val count = elementSpellings.size
+        val tyName = ty.llvmName()
+        val sym = "@\"__wolin_arr_init.${nextArrInit++}\""
+        val arrayType = "[$count x $tyName]"
+        val items = elementSpellings.joinToString(", ") { "$tyName $it" }
+        constants += "$sym = private unnamed_addr constant $arrayType [$items]"
+
+        val idxSlot = b.alloca(IrType.I16)
+        b.instr(IrType.Void, "store i16 0, ptr ${idxSlot.name}")
+        val loopL = b.labelFor("arrinit.loop")
+        val bodyL = b.labelFor("arrinit.body")
+        val endL = b.labelFor("arrinit.end")
+        b.branch(loopL)
+
+        b.addBlockAt(loopL)
+        val idx = b.instr(IrType.I16, "load i16, ptr ${idxSlot.name}")
+        val cond = b.instr(IrType.I1, "icmp ult i16 ${idx.name}, $count")
+        b.condBranch(cond, bodyL, endL)
+
+        b.addBlockAt(bodyL)
+        val curIdx = b.instr(IrType.I16, "load i16, ptr ${idxSlot.name}")
+        val srcPtr = b.instr(IrType.Ptr, "getelementptr $arrayType, ptr $sym, i16 0, i16 ${curIdx.name}")
+        val value = b.instr(ty, "load $tyName, ptr ${srcPtr.name}")
+        val dstBase = b.instr(IrType.Ptr, "inttoptr i64 $address to ptr")
+        val dstPtr = b.instr(IrType.Ptr, "getelementptr $tyName, ptr ${dstBase.name}, i16 ${curIdx.name}")
+        b.instr(IrType.Void, "store volatile $tyName ${value.name}, ptr ${dstPtr.name}")
+        val nextIdx = b.instr(IrType.I16, "add i16 ${curIdx.name}, 1")
+        b.instr(IrType.Void, "store i16 ${nextIdx.name}, ptr ${idxSlot.name}")
+        b.branch(loopL)
+
+        b.addBlockAt(endL)
+    }
+
     // ---- arrays -------------------------------------------------------------
 
     // ---- structs ------------------------------------------------------------
@@ -693,6 +896,7 @@ class ExprEmitter(
                 is VarStorage.Global -> IrValue("@${storage.name}", IrType.Ptr)
                 is VarStorage.Local -> storage.ptr
                 is VarStorage.Fixed -> fixedPtr(storage.address, IrType.I8)
+                is VarStorage.Dynamic -> storage.ptr
                 else -> throw error("Unsupported struct storage for ${expr.name}")
             }
         }
@@ -855,17 +1059,26 @@ class ExprEmitter(
             ?: throw error("Unknown field ${e.name} in ${owner.name}")
     }
 
-    /** A field of a fixed-address struct is a hardware register: volatile. */
-    private fun isFixedStorage(expr: Expr): Boolean = when (expr) {
-        is VarRef -> stmt.vars.lookup(expr.name) is VarStorage.Fixed
-        is ArrayAccess -> isFixedStorage(expr.array)
-        is MemberAccess -> isFixedStorage(expr.receiver)
-        // A method is shared by every instance, so it cannot know whether
-        // its receiver is a fixed-address struct. Treat `this` as volatile:
-        // a hardware field stays a hardware access, at the cost of the
-        // optimiser treating ordinary struct fields conservatively too.
-        is ThisRef -> true
-        else -> false
+    /** A fixed-address root, `volatile` declaration, or `T[]` slice requires volatile accesses. */
+    private fun isVolatileStorage(expr: Expr): Boolean {
+        if (expr.type.isSlice) return true
+        return when (expr) {
+            is VarRef -> when (val s = stmt.vars.lookup(expr.name)) {
+                is VarStorage.Fixed, is VarStorage.Dynamic -> true
+                is VarStorage.Global -> s.isVolatile
+                is VarStorage.Local -> s.isVolatile
+                is VarStorage.Param -> expr.type.kind == TypeKind.ARRAY
+                else -> false
+            }
+            is ArrayAccess -> isVolatileStorage(expr.array)
+            is MemberAccess -> memberField(expr).isVolatile || isVolatileStorage(expr.receiver)
+            // A method is shared by every instance, so it cannot know whether
+            // its receiver is a fixed-address struct. Treat `this` as volatile:
+            // a hardware field stays a hardware access, at the cost of the
+            // optimiser treating ordinary struct fields conservatively too.
+            is ThisRef -> true
+            else -> false
+        }
     }
 
     private fun emitMemberAccess(e: MemberAccess): IrValue {
@@ -883,7 +1096,7 @@ class ExprEmitter(
         }
         val ty = TypeMapper.ir(field.type)
         val p = memberAddress(e)
-        val vol = if (isFixedStorage(e.receiver)) "volatile " else ""
+        val vol = if (isVolatileStorage(e)) "volatile " else ""
         return b.instr(ty, "load $vol${ty.llvmName()}, ptr ${p.name}")
     }
 
@@ -932,11 +1145,11 @@ class ExprEmitter(
             )
             when (field.type.kind) {
                 TypeKind.STRUCT ->
-                    emitStructDefaults(fieldBase, structOf(field.type), volatile)
+                    emitStructDefaults(fieldBase, structOf(field.type), volatile || field.isVolatile)
                 TypeKind.ARRAY ->
-                    emitArrayFieldDefaults(fieldBase, field, volatile)
+                    emitArrayFieldDefaults(fieldBase, field, volatile || field.isVolatile)
                 else -> field.init?.let { init ->
-                    storeField(fieldBase, field.type, emit(init), volatile)
+                    storeField(fieldBase, field.type, emit(init), volatile || field.isVolatile)
                 }
             }
         }
@@ -1001,6 +1214,12 @@ class ExprEmitter(
         b.instr(IrType.Void, "store $vol${ty.llvmName()} ${value.name}, ptr ${p.name}")
     }
 
+    private fun arrayElementPtr(array: Expr, index: Expr, elementType: IrType): IrValue {
+        val base = emitArrayBase(array)
+        val idx = promoteIndex(emit(index), index.type)
+        return b.instr(IrType.Ptr, "getelementptr ${elementType.llvmName()}, ptr ${base.name}, i16 ${idx.name}")
+    }
+
     private fun emitArrayAccess(a: ArrayAccess): IrValue {
         if (a.type.kind == TypeKind.STRUCT) {
             throw error("A struct element is not a value; read a field")
@@ -1009,10 +1228,9 @@ class ExprEmitter(
             return traitElementPtr(a)
         }
         val ety = TypeMapper.ir(a.type)
-        val base = emitArrayBase(a.array)
-        val idx = promoteIndex(emit(a.index), a.index.type)
-        val p = b.instr(IrType.Ptr, "getelementptr ${ety.llvmName()}, ptr ${base.name}, i16 ${idx.name}")
-        return b.instr(ety, "load ${ety.llvmName()}, ptr ${p.name}")
+        val p = arrayElementPtr(a.array, a.index, ety)
+        val vol = if (isVolatileStorage(a.array)) "volatile " else ""
+        return b.instr(ety, "load $vol${ety.llvmName()}, ptr ${p.name}")
     }
 
     /**
@@ -1028,10 +1246,11 @@ class ExprEmitter(
         val ref = array as? VarRef
         val slot = ref?.let { stmt.vars.lookup(it.name) }
         if (slot is VarStorage.Local) {
-            // A local array's slot *is* its storage. A local string's slot
-            // holds the pointer, so the GEP runs on the loaded value.
-            if (ref.type.kind == TypeKind.STRING) {
-                return b.instr(IrType.Ptr, "load ptr, ptr ${slot.ptr.name}")
+            // A local array's slot *is* its storage. A local string or slice
+            // view holds the pointer, so the GEP runs on the loaded value.
+            if (ref.type.kind == TypeKind.STRING || ref.type.isSlice) {
+                val vol = if (slot.isVolatile) "volatile " else ""
+                return b.instr(IrType.Ptr, "load ${vol}ptr, ptr ${slot.ptr.name}")
             }
             return slot.ptr
         }
@@ -1120,8 +1339,12 @@ class ExprEmitter(
             return callWithResult(e, Mangler.methodSymbol(e.methodPrefix, method), args)
         }
         val callee = e.callee as? VarRef ?: throw error("Unsupported call target")
+        val symbol = resolved[callee]
+        if (symbol == null && (callee.name == "nop" || callee.name == "brk")) {
+            return b.instr(IrType.Void, "call void asm sideeffect \"${callee.name}\", \"\"()")
+        }
         val args = e.args.map { emit(it) }
-        return when (val symbol = resolved[callee]) {
+        return when (symbol) {
             is Symbol.FunSymbol -> callWithResult(
                 e,
                 Mangler.functionSymbol(symbol.prefix.ifEmpty { prefix }, symbol.decl),

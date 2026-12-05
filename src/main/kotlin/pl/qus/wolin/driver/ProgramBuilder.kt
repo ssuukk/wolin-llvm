@@ -8,9 +8,10 @@ import pl.qus.wolin.ast.Program
 import pl.qus.wolin.parser.ParserFacade
 import pl.qus.wolin.sema.AstBuilder
 import pl.qus.wolin.sema.SemaException
+import java.nio.file.Path
 
-/** One input file: its name and its source text. */
-data class SourceFile(val fileName: String, val source: String)
+/** One input file: its name, its source text, and optional directory for `incbin`. */
+data class SourceFile(val fileName: String, val source: String, val baseDir: Path? = null)
 
 /**
  * Builds the whole-program view of a set of files.
@@ -35,7 +36,7 @@ class ProgramBuilder {
                 ?: throw SemaException(
                     "parse error in ${file.fileName}: " + diag.messages.joinToString("; ")
                 )
-            val built = AstBuilder().build(tree)
+            val built = AstBuilder(file.baseDir).build(tree)
             val packageName = tree.preamble()?.packageHeader()?.identifier()?.text.orEmpty()
             val stem = file.fileName.removeSuffix(".wtk").removeSuffix(".ktk")
             scopes += FileScope(

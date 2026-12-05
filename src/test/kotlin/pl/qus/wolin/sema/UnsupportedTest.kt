@@ -197,4 +197,8 @@ class UnsupportedTest {
     @Test fun `an annotation on a property is rejected`() {
         assertRejected("fun f() { @Deprecated val x: ubyte = 1 }")
     }
+
+    @Test fun `volatile function modifier is rejected`() {
+        assertRejected("volatile fun f() { }")
+    }
 }

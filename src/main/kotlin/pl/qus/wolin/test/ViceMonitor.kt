@@ -42,15 +42,35 @@ class ViceMonitor(host: String = "127.0.0.1", port: Int = 6502) : Closeable {
      * The monitor pushes unsolicited event frames at any time; those carry
      * the request id `0xffffffff` and are skipped.
      */
-    fun memGet(start: Int, end: Int): ByteArray {
-        sendRequest(COMMAND_MEM_GET, memGetBody(start, end))
+    fun memGet(start: Int, end: Int): ByteArray =
+        execute(COMMAND_MEM_GET, memGetBody(start, end), "MEM_GET $start..$end")
+
+    /**
+     * Feeds raw PETSCII bytes [keys] into VICE's keyboard queue
+     * (at most 255 bytes per command).
+     */
+    fun keyboardFeed(keys: ByteArray) {
+        require(keys.size <= 255) { "KEYBOARD_FEED supports at most 255 bytes, got ${keys.size}" }
+        val body = ByteArray(1 + keys.size)
+        body[0] = keys.size.toByte()
+        keys.copyInto(body, destinationOffset = 1)
+        execute(COMMAND_KEYBOARD_FEED, body, "KEYBOARD_FEED")
+    }
+
+    /** Resumes emulator execution after monitor commands. */
+    fun exit() {
+        execute(COMMAND_EXIT, ByteArray(0), "EXIT")
+    }
+
+    private fun execute(commandType: Int, body: ByteArray, label: String): ByteArray {
+        sendRequest(commandType, body)
         while (true) {
             val frame = readFrame()
             if (frame.requestId == UNSOLICITED_REQUEST_ID) continue
             if (frame.requestId != REQUEST_ID) continue
             if (frame.errorCode != 0) {
                 throw IllegalStateException(
-                    "VICE binary monitor: MEM_GET $start..$end failed, error code " +
+                    "VICE binary monitor: $label failed, error code " +
                         "0x${frame.errorCode.toString(16).padStart(2, '0')} (${frame.errorCode})",
                 )
             }
@@ -115,6 +135,8 @@ class ViceMonitor(host: String = "127.0.0.1", port: Int = 6502) : Closeable {
         const val STX = 0x02
         const val API_VERSION = 0x02
         const val COMMAND_MEM_GET = 0x01
+        const val COMMAND_KEYBOARD_FEED = 0x72
+        const val COMMAND_EXIT = 0xAA
         const val REQUEST_ID = 1L
         const val UNSOLICITED_REQUEST_ID = 0xFFFFFFFFL
         const val REQUEST_HEADER_SIZE = 11

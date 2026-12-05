@@ -52,22 +52,50 @@ class ViceRunner(val vicePath: String = "/home/qus/.local/bin/x64sc") {
         readStart: Int,
         readEnd: Int,
         settleMillis: Long = RUN_SETTLE_MILLIS,
-    ): ByteArray {
+    ): ByteArray = runWithMonitor(prg, settleMillis) { monitor ->
+        readMemory(monitor, readStart, readEnd)
+    }
+
+    /**
+     * Runs [prg] under VICE, snapshots [readStart]..[readEnd] before
+     * feeding [keys] into the keyboard queue, resumes execution for
+     * [afterFeedMillis], and returns `(before, after)`.
+     */
+    fun runWithKeyboardFeed(
+        prg: Path,
+        keys: ByteArray,
+        readStart: Int,
+        readEnd: Int,
+        settleMillis: Long = RUN_SETTLE_MILLIS,
+        afterFeedMillis: Long = 1_000L,
+    ): Pair<ByteArray, ByteArray> = runWithMonitor(prg, settleMillis) { monitor ->
+        val before = readMemory(monitor, readStart, readEnd)
+        monitor.keyboardFeed(keys)
+        monitor.exit()
+        Thread.sleep(afterFeedMillis)
+        val after = readMemory(monitor, readStart, readEnd)
+        before to after
+    }
+
+    private fun <T> runWithMonitor(
+        prg: Path,
+        settleMillis: Long,
+        block: (ViceMonitor) -> T,
+    ): T {
         val emulator = start(prg)
         try {
             awaitMonitor(emulator.process, emulator.port)
             Thread.sleep(settleMillis)
-            val monitor = ViceMonitor(HOST, emulator.port)
-            val body = try {
-                monitor.memGet(readStart, readEnd)
-            } finally {
-                monitor.close()
+            ViceMonitor(HOST, emulator.port).use { monitor ->
+                return block(monitor)
             }
-            return readData(body, readStart, readEnd)
         } finally {
             emulator.cleanupNow()
         }
     }
+
+    private fun readMemory(monitor: ViceMonitor, readStart: Int, readEnd: Int): ByteArray =
+        readData(monitor.memGet(readStart, readEnd), readStart, readEnd)
 
     /**
      * Starts the emulator for [prg] and returns it.

@@ -24,6 +24,8 @@ wolinc [options] <file.wtk>...
       --target <name>     c64 (default)
       --keep-ir           keep the .ll next to the .prg
       --hires             link with the hi-res memory map
+      --all-ram           link with the all-RAM memory map (${'$'}0801-${'$'}FFFF)
+  -T, --linker-script <f> use a custom linker script
       --rust-archive <f>  link a Rust archive into the program (repeatable)
       --rust-map <file>   symbol map: '<wolin symbol> = <rust symbol>' per line
 """
@@ -42,6 +44,10 @@ private data class Options(
     val rustMap: Path? = null,
     /** Link with the hi-res memory map. */
     val hires: Boolean = false,
+    /** Link with the all-RAM memory map. */
+    val allRam: Boolean = false,
+    /** Custom linker script path. */
+    val linkerScript: Path? = null,
 )
 
 /**
@@ -78,6 +84,8 @@ private fun parseArgs(args: List<String>): Options? {
     var target = "c64"
     var keepIr = false
     var hires = false
+    var allRam = false
+    var linkerScript: Path? = null
     var rustMap: Path? = null
     var i = 0
     while (i < args.size) {
@@ -90,6 +98,8 @@ private fun parseArgs(args: List<String>): Options? {
             "--target" -> { if (i + 1 >= args.size) return null; i++; target = args[i] }
             "--keep-ir" -> keepIr = true
             "--hires" -> hires = true
+            "--all-ram" -> allRam = true
+            "-T", "--linker-script" -> { if (i + 1 >= args.size) return null; i++; linkerScript = Path.of(args[i]) }
             "--rust-archive" -> {
                 if (i + 1 >= args.size) return null
                 i++
@@ -103,7 +113,7 @@ private fun parseArgs(args: List<String>): Options? {
         }
         i++
     }
-    return Options(inputs, output, debug, emitIr, sdk, target, keepIr, rustArchives, rustMap, hires)
+    return Options(inputs, output, debug, emitIr, sdk, target, keepIr, rustArchives, rustMap, hires, allRam, linkerScript)
 }
 
 private fun run(opts: Options): Int {
@@ -135,8 +145,14 @@ private fun run(opts: Options): Int {
         return 0
     }
     val workDir = Files.createTempDirectory("wolinc")
+    val profileCount = listOf(opts.hires, opts.allRam, opts.linkerScript != null).count { it }
+    if (profileCount > 1) {
+        System.err.println("error: --hires, --all-ram, and --linker-script are mutually exclusive")
+        return 1
+    }
     val llFiles = compileToPrgFile(
-        opts.inputs, output, sdk, workDir, opts.rustArchives, opts.rustMap, opts.hires,
+        opts.inputs, output, sdk, workDir, opts.rustArchives, opts.rustMap,
+        opts.hires, opts.allRam, opts.linkerScript,
     )
     if (llFiles == null) {
         workDir.deleteRecursively()
@@ -169,6 +185,8 @@ internal fun compileToPrgFile(
     rustArchives: List<Path> = emptyList(),
     rustMap: Path? = null,
     hires: Boolean = false,
+    allRam: Boolean = false,
+    linkerScript: Path? = null,
 ): List<Path>? {
     val compiled = compileFiles(inputs) ?: return null
     val llFiles = writeIrFiles(compiled, workDir)
@@ -206,18 +224,34 @@ internal fun compileToPrgFile(
             return null
         }
     }
-    val hiresScript = if (hires) {
-        val script = Path.of("stdlib/link/c64-hires.ld")
-        if (!Files.exists(script)) {
-            System.err.println("error: hires linker script not found: $script")
-            return null
+    val resolvedScript = when {
+        linkerScript != null -> {
+            if (!Files.exists(linkerScript)) {
+                System.err.println("error: linker script not found: $linkerScript")
+                return null
+            }
+            linkerScript
         }
-        script
-    } else {
-        null
+        hires -> {
+            val script = Path.of("stdlib/link/c64-hires.ld")
+            if (!Files.exists(script)) {
+                System.err.println("error: hires linker script not found: $script")
+                return null
+            }
+            script
+        }
+        allRam -> {
+            val script = Path.of("stdlib/link/c64-allram.ld")
+            if (!Files.exists(script)) {
+                System.err.println("error: all-ram linker script not found: $script")
+                return null
+            }
+            script
+        }
+        else -> null
     }
     try {
-        linker.link(llFiles, output, workDir, rustArchives, map, hiresScript)
+        linker.link(llFiles, output, workDir, rustArchives, map, resolvedScript)
     } catch (e: IllegalStateException) {
         System.err.println(e.message)
         return null
@@ -244,7 +278,7 @@ private fun compileFiles(inputs: List<Path>): List<CompiledFile>? {
             System.err.println("error: cannot read $input")
             return null
         }
-        sources += SourceFile(input.fileName.toString(), source)
+        sources += SourceFile(input.fileName.toString(), source, input.toAbsolutePath().parent)
     }
     val program = try {
         ProgramBuilder().build(sources)

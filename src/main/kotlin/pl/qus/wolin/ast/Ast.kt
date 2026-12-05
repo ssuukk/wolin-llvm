@@ -178,6 +178,14 @@ sealed interface Ast {
          * inlined at every use and the declaration has no storage.
          */
         val isConst: Boolean = false,
+        /** A `volatile` declaration: every read/write emits LLVM `volatile`. */
+        val isVolatile: Boolean = false,
+        /** Explicit power-of-two byte alignment (`@align(n)`), or null for natural alignment. */
+        val align: Int? = null,
+        /** Explicit linker section name (`@section("...")`), or null for default section. */
+        val section: String? = null,
+        /** Place this global into C64 zero-page RAM (`@zeropage`). */
+        val isZeroPage: Boolean = false,
     ) : Ast
 
     data class FunDecl(
@@ -211,6 +219,8 @@ sealed interface Ast {
         val isInline: Boolean = false,
         /** `noinline fun`: marked `noinline` in LLVM IR. */
         val isNoinline: Boolean = false,
+        /** `naked interrupt fun`: emitted with LLVM `naked` and no prologue/epilogue. */
+        val isNaked: Boolean = false,
     ) : Ast
 
     data class Param(val name: String, val type: WolinType, val location: Location?) : Ast
@@ -220,6 +230,7 @@ sealed interface Ast {
     data class FixedAddress(val address: Int) : Location()
     data class CpuRegister(val name: String) : Location()      // "CPU.A", "CPU.X", "CPU.Y", "CPU.C", "CPU.I", "CPU.N", "CPU.Z", "CPU.AX", "CPU.XY"
     data class FixedArray(val address: Int) : Location()
+    data class DynamicAddress(val expr: Expr, val isArray: Boolean) : Location()
 
     data class IntLit(val value: Long, override var type: WolinType) : Expr
     data class RealLit(val value: Double, override var type: WolinType) : Expr
@@ -290,6 +301,8 @@ sealed interface Ast {
         val isConst: Boolean = false,
         /** The folded value of a `const` declaration. */
         var constValue: ConstValue? = null,
+        /** A `volatile` declaration: every read/write emits LLVM `volatile`. */
+        val isVolatile: Boolean = false,
     ) : Stmt
     data class ExprStmt(val expr: Expr) : Stmt
     data class IfStmt(val cond: Expr, val then: List<Stmt>, val otherwise: List<Stmt>) : Stmt
@@ -360,7 +373,11 @@ sealed interface Ast {
     data class ArrayAccess(val array: Expr, val index: Expr, override var type: WolinType) : Expr
 
     /** `[v1, v2, …]` — an array initialiser. The type is filled by the checker. */
-    data class ArrayLiteral(val elements: List<Expr>, override var type: WolinType) : Expr
+    data class ArrayLiteral(
+        val elements: List<Expr>,
+        override var type: WolinType,
+        val isIncbin: Boolean = false,
+    ) : Expr
 
     /**
      * An explicit integer conversion: `value.toByte()`, `.toUbyte()`, `.toWord()`
@@ -370,6 +387,25 @@ sealed interface Ast {
 
     /** The `null` literal. */
     data class NullLit(override var type: WolinType) : Expr
+
+    /**
+     * Inline 6502 assembly: `asm("template")` or
+     * `asm("template", "constraints", arg0, ...)`.
+     *
+     * [template] and [constraints] hold raw ASCII text (not PETSCII-converted).
+     */
+    data class AsmExpr(
+        val template: String,
+        val constraints: String?,
+        val args: List<Expr>,
+        override var type: WolinType,
+    ) : Expr
+
+    /** `addrOf(target)` yielding the 16-bit `uword` address of [target]. */
+    data class AddrOf(val target: Expr, override var type: WolinType) : Expr
+
+    /** `slice(array, offset)` yielding an offset `T[]` slice view. */
+    data class SliceExpr(val array: Expr, val offset: Expr, override var type: WolinType) : Expr
 }
 
 typealias Program = Ast.Program
@@ -388,6 +424,7 @@ typealias Location = Ast.Location
 typealias FixedAddress = Ast.FixedAddress
 typealias CpuRegister = Ast.CpuRegister
 typealias FixedArray = Ast.FixedArray
+typealias DynamicAddress = Ast.DynamicAddress
 typealias Expr = Ast.Expr
 typealias IntLit = Ast.IntLit
 typealias RealLit = Ast.RealLit
@@ -424,6 +461,9 @@ typealias ArrayAccess = Ast.ArrayAccess
 typealias ArrayLiteral = Ast.ArrayLiteral
 typealias Convert = Ast.Convert
 typealias NullLit = Ast.NullLit
+typealias AsmExpr = Ast.AsmExpr
+typealias AddrOf = Ast.AddrOf
+typealias SliceExpr = Ast.SliceExpr
 typealias WhenEntry = Ast.WhenEntry
 typealias WhenStmt = Ast.WhenStmt
 typealias FileScope = Ast.FileScope

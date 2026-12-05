@@ -65,6 +65,7 @@ var arr: ubyte[16]            // 16 elements, ubyte index
 var arr: uword[uword, 16]     // 16 elements, uword index
 var arr: ubyte[ubyte]^0x3000  // array at a fixed address
 val x: ubyte = 5              // cannot be assigned to
+volatile var flag: bool = false // volatile loads and stores (e.g. IRQ-shared)
 const val MAX: ubyte = 5      // compile-time constant: no storage, inlined at every use
 enum { PENDING = 0, RUNNING = 5 }    // anonymous ubyte constants
 enum Status { PENDING, RUNNING = 5 } // named; Status.PENDING, Status is a ubyte alias
@@ -73,7 +74,11 @@ fun f()                       // no return type = unit
 inline fun fast(x: ubyte): ubyte = x + 1    // alwaysinline in LLVM IR
 noinline fun heavy(x: ubyte) { }            // noinline in LLVM IR
 interrupt fun handler() { }   // 6502 interrupt handler: exits with rti, not rts
+naked interrupt fun fastIrq() { } // 6502 handler without automatic register save/restore
 fun chrout^0xffd2(c: ubyte^CPU.A)   // fixed-address function: a ROM call (no body)
+@zeropage var zpCounter: ubyte      // zero-page BSS ($0022-$008F)
+@align(256) var pageTable: ubyte[256] // 256-byte page alignment
+@section(".rodata") const val tbl: ubyte[] = incbin("table.bin") // raw binary file
 ```
 
 - **`val`** is immutable: it cannot be assigned to, incremented or
@@ -81,6 +86,11 @@ fun chrout^0xffd2(c: ubyte^CPU.A)   // fixed-address function: a ROM call (no bo
   storage, so they cannot be assigned either; a `val` array's *elements*
   stay writable, because the `val` is the reference. A parameter is a
   `val`.
+- **`volatile`** marks a `var` (global, local, or struct field) so every
+  load, store, compound assignment, and `++`/`--` emits LLVM `volatile`
+  accesses. Use it for flags or buffers shared with an `interrupt fun`
+  so `-O2` does not hoist reads out of a wait loop. `volatile val` and
+  `const volatile` are rejected; `volatile` is a soft keyword.
 - **`CPU`** is a reserved namespace: the only valid `CPU.*` names are the
   register locations. `CPU` as a type is an error.
 - A global's initialiser may reference **earlier globals** (their constant
@@ -383,6 +393,85 @@ fun main() {
   `arr = [1, 2]` in assignment position, a call argument — is a compile
   error.
 
+### Unsized array views (`T[]`) and `slice(arr, offset)`
+
+A function parameter or a local `val`/`var` view can use the unsized array
+view syntax `T[]` to accept any array whose element type is `T`, regardless
+of the caller's index type (`ubyte` or `uword`), explicit length, or
+location (`var` RAM, `const val` ROM, or `^0xADDR` fixed hardware):
+
+```kotlin
+fun fill(buf: ubyte[], len: ubyte, v: ubyte) {
+    var i: ubyte = 0
+    while (i < len) {
+        buf[i] = v
+        i++
+    }
+}
+
+var screen: ubyte[uword, 1000]^0x0400
+var sprites: ubyte[64]
+
+fun main() {
+    fill(screen, 40, 32)
+    fill(slice(screen, 40), 40, 160) // pointer view starting at screen[40]
+    val row2: ubyte[] = slice(screen, 80)
+    fill(row2, 40, 42)
+    fill(sprites, 64, 0)
+}
+```
+
+- **Representation.** A `T[]` value passes a 16-bit base pointer (`ptr`)
+  with no runtime length header and no bounds check. Indexing computes
+  `getelementptr` scaled by `sizeOf(T)`.
+- **Conservative `volatile`.** Because a `T[]` view can alias either
+  ordinary RAM or memory-mapped hardware (`^0xD000`, `^0x0400`), loads,
+  stores, and `++`/`--` through a `T[]` view emit `volatile` memory
+  operations so VIC-II/CIA writes are never optimised away.
+- **`slice(arr, offset)`.** Returns a `T[]` view pointing `offset`
+  elements into `arr` (where `arr` is any sized array or another `T[]`
+  view; `offset` is an integer promoted to `uword`). Does not copy bytes.
+- **Overload preference.** When a function has both an exact sized-array
+  overload (`fun draw(buf: ubyte[16])`) and a slice overload (`fun
+  draw(buf: ubyte[])`), calling it with a `ubyte[16]` selects the exact
+  sized overload; other array lengths fall back to `T[]`.
+- **Restrictions.** `T[]` is rejected on globals, struct fields, and return
+  types (`"Unsized array type T[] can only be a parameter or local view"`),
+  except when a `ubyte[]` declaration is initialised with `incbin(...)`
+  (see below). Assigning a `ubyte[]` from a `uword[4]` rejects with
+  `"Attempt reassign ubyte[] uword[ubyte, 4]"`.
+
+### Binary embedding with `incbin`
+
+`incbin(path[, offset[, length]])` embeds raw bytes from an external file at
+compile time as a `ubyte` array initialiser:
+
+```kotlin
+const val CHARSET: ubyte[] = incbin("assets/font.bin")       // length & index inferred
+var screen: ubyte[uword, 1000]^0x0400 = incbin("map.bin")    // fixed-address copy loop
+val frame2: ubyte[] = incbin("sprites.bin", 64, 64)          // 64-byte subrange from offset 64
+```
+
+- **Raw binary (no PETSCII conversion).** Bytes are read verbatim from disk.
+  The path string itself is also treated as raw ASCII (no PETSCII case swap).
+- **Relative path resolution.** Relative paths resolve against the
+  directory containing the `.wtk` source file that writes `incbin(...)`.
+- **Size inference (`ubyte[]` or omitted type).** Declaring `const val D:
+  ubyte[] = incbin(...)`, `val d = incbin(...)`, or `var s: ubyte[]^0x2000
+  = incbin(...)` infers `ubyte[ubyte, N]` for `N <= 256` or `ubyte[uword,
+  N]` for `N` in `257..65536`.
+- **Optional `offset` and `length`.** `offset` defaults to `0`; `length`
+  defaults to the remainder of the file from `offset`. Both must be
+  compile-time integer literals inside the file's bounds (`length >= 1`).
+- **Compact fixed-address copy.** Any fixed-address array initialised with
+  more than 4 constant elements (including `incbin` into `^0x2000` or
+  `^0x0400`) emits a `private unnamed_addr constant` table and a counted
+  `volatile` copy loop rather than hundreds of unrolled `store volatile`
+  instructions.
+- **Restrictions.** Target element type must be `ubyte`. `incbin` is only
+  valid as a declaration initialiser; using it in an expression or call
+  argument fails with `"incbin can only initialise a declaration"`.
+
 ## Structs
 
 A `struct` is a named packed layout. It is storage, not a first-class value:
@@ -578,8 +667,9 @@ fun pick(which: ubyte): Shape {   // a trait return
 ## Fixed addresses and hardware
 
 `var x: T^0xADDR` declares the variable *at* the address: reads and writes
-are direct (volatile) loads and stores of the variable's width, and the
-variable has no storage of its own.
+(including array element indexing and `++`/`--` on fixed-address arrays and
+fixed-address struct fields) are direct `volatile` loads and stores of the
+variable's width, and the variable has no storage of its own.
 
 A `string` variable is a pointer, so its fixed-address slot holds a 2-byte
 pointer; reads load that pointer and index the bytes it points at, exactly
@@ -594,6 +684,116 @@ fun main() {
     screen[10] = 13
 }
 ```
+
+### Dynamic memory-attached variables (`^expr`) and `addrOf`
+
+Global `^0xADDR` declarations fix a variable at a compile-time constant
+address. Inside a function, a local `var` or `val` may instead attach to any
+runtime `uword` address expression via `^(expr)` (or `^ident`), and
+`addrOf(target)` obtains the `uword` address of an existing variable, array,
+struct field, or element:
+
+```kotlin
+fun writeWordAt(addr: uword, value: uword) {
+    var cell: uword^(addr) = value   // volatile 16-bit write at runtime address
+}
+
+fun readOffset(base: uword, off: ubyte): ubyte {
+    val byteAt: ubyte^(base + off.toUword())
+    return byteAt                    // volatile 8-bit read
+}
+
+var spriteData: ubyte[64]
+
+fun main() {
+    val ptr: uword = addrOf(spriteData)
+    val elemAddr: uword = addrOf(spriteData[3])
+    val vicAddr: uword = addrOf(border) // works on fixed-address ^0xD020 too
+    writeWordAt(0x0400, ptr)
+}
+```
+
+- **Pointer capture at declaration.** `var x: T^(expr)` evaluates `expr`
+  once at the declaration site, stores the resulting `ptr`, and performs
+  `volatile` loads/stores on every subsequent read or write of `x`. Local
+  fixed-size arrays `var buf: T[N]^(expr)` and unsized views
+  `val v: T[]^(expr)` are also supported.
+- **No separate `peek`/`poke` compiler primitive.** Dynamic `^expr` locals
+  are the underlying language mechanism; `stdlib/wolin/mem.wtk` wraps them
+  into `inline fun peek`, `poke`, `peekWord`, and `pokeWord`.
+- **`addrOf(target)`.** Accepts a global/local scalar, array, struct,
+  fixed-address variable (`^0xD020`), dynamic `^expr` variable, array
+  element (`arr[i]`), or struct field (`s.f`) and returns its `uword`
+  address. Cannot take a `CPU.*` flag, `const` scalar, or function literal.
+- **Restrictions.** Runtime `^(expr)` is local-only (globals still require a
+  constant integer address), must type-check as `uword`, and cannot declare
+  a `const`, `CPU.*`, or `string` variable.
+
+### Placement attributes (`@zeropage`, `@align`, `@section`)
+
+File-scope declarations (`var`, `val`, and `const val` arrays) accept
+linker placement annotations to control zero-page usage, alignment, and
+custom sections:
+
+```kotlin
+@zeropage var irqFlag: bool          // .zp.bss (zero-initialised)
+@zeropage var pointer: uword = 0x0400 // .zp.data (initialised before main)
+@zeropage const val masks: ubyte[4] = [1, 2, 4, 8] // .zp.rodata
+
+@align(64) var sprite0: ubyte[64]    // 64-byte aligned VIC-II sprite block
+@align(256) const val sineTable: ubyte[256] = { i -> i } // page-aligned LUT
+@section(".myram") var custom: ubyte[16] // custom ELF/linker section
+```
+
+- **`@zeropage`.** Places the variable in LLVM-MOS zero-page (`$0022..$008F`,
+  avoiding LLVM-MOS's `__rc0..__rc31` virtual registers): `.zp.rodata` for
+  `const` arrays, `.zp.bss` for zero-initialised globals, and `.zp.data`
+  for non-zero initialisers. Pointers to `@zeropage` variables remain
+  uniform 16-bit pointers (`addrOf` works identically).
+- **`@align(n)`.** Emits LLVM `, align n` for a power of two `n` in
+  `1..65536`. On the 6502 this prevents hardware misalignments (such as 64-byte
+  VIC sprites or 2048-byte charsets) and eliminates `+1` cycle page-cross
+  penalties on hot indexed table reads (`@align(256)`).
+- **`@section("name")`.** Emits `, section "name"` verbatim in raw ASCII (not
+  PETSCII-converted), for custom memory maps via `--linker-script`.
+- **Restrictions.** Rejected on locals, struct fields, `^0xADDR`
+  fixed-address variables, and scalar `const` declarations. `@zeropage` takes
+  no arguments and cannot be combined with `@section`.
+
+### Inline assembly, `nop()`, and `brk()`
+
+Cycle-exact or privileged 6502 instructions can be emitted directly with
+`asm(...)`, `nop()`, and `brk()`:
+
+```kotlin
+fun waitBadline() {
+    nop()
+    asm("sta $d020\nlda #$06")   // raw ASCII, $hex preserved literally
+}
+
+fun incBorderViaAsm(color: ubyte) {
+    asm("sta $d020", "a", color) // pass operand in A
+}
+
+fun triggerMonitor() {
+    brk()
+}
+```
+
+- **Side-effect form `asm("template")`.** Emits an assembly block with type
+  `unit` and LLVM-MOS's full conservative clobber mask
+  (`"~{a},~{x},~{y},~{flags},~{memory}"`), forcing the backend to preserve any
+  live registers around the block.
+- **Constraint form `asm("template", "constraints", operands...)`.** Passes
+  additional arguments directly to LLVM `call ... asm sideeffect` with the
+  supplied constraint string.
+- **Raw ASCII & literal `$` (no PETSCII).** Unlike normal Wolin strings,
+  `asm` templates and constraints are **never** PETSCII-converted (so
+  lowercase mnemonics `lda`/`sta` stay lowercase) and `$` followed by hex
+  digits (`$d020`, `$0400`) is kept verbatim instead of expanding as string
+  interpolation. `${...}` interpolation inside inline `asm` is rejected.
+- **`nop()` and `brk()`.** Built-in `unit` intrinsics emitting single-word
+  `nop` and `brk` inline assembly with empty clobbers (`""`).
 
 ### CPU registers
 
@@ -688,8 +888,7 @@ Placement idiom: put `scan@` before a loop to retry it with `continue@scan`,
 and `done@` after the loop to leave it with `break@done`. One label cannot
 serve both: the continue target and the break target are different points.
 
-A `return@<label>` is an in-function return: unlike the address form, it does
-not strip the `interrupt` attribute from an interrupt handler. In an `if`
+A `return@<label>` is an in-function jump inside the handler. In an `if`
 or `when` expression, a branch that ends in a label is a `unit` branch: the
 other branch's value is used, and the jumping branch contributes none.
 
@@ -733,8 +932,12 @@ Two vectors, two exit styles:
 
 **`return@<address>`** turns the exit into a `jmp <address>` instead of the
 `rti`. Inside a handler the standard form is `return@0xea31`; outside
-handlers it tail-jumps into fixed ROM code. A plain `return` still exits an
-`interrupt fun` with `rti`; statements after a `return` are dead code.
+handlers it tail-jumps into fixed ROM code. Inside an `interrupt fun` that
+contains `return@<address>`, the compiler still preserves `A`, `X`, `Y`,
+`__rc0`/`__rc1`, and all clobbered `__rc*` zero-page virtual registers via an
+`"interrupt"` body behind a `naked` trampoline, leaving the original entry stack
+intact for `$EA31`/`$EA81`. Any plain `return` or fall-through path in the
+same `interrupt fun` still exits via `rti` (never `rts`).
 
 ```kotlin
 interrupt fun raster() {
@@ -742,6 +945,27 @@ interrupt fun raster() {
     return@0xea31   // jmp $EA31: the KERNAL finishes the IRQ
 }
 ```
+
+**`naked interrupt fun`.** Omits the automatic LLVM register-saving prologue
+and epilogue (emitting `naked` on the IR function). Normal fall-through and
+`return` still exit via `rti`, and `return@<address>` still emits `jmp
+<address>`. Use `naked interrupt fun` for cycle-exact raster handlers where
+you explicitly save and restore only the registers you use in inline `asm`,
+or perform a minimal state transition with no C/Wolin register clobbers.
+`naked` is rejected on non-interrupt functions (`"naked modifier is only
+allowed on interrupt functions"`) and cannot be combined with `inline`.
+
+**Custom linker scripts (`--linker-script`, `-T`, and `--all-ram`).** By
+default `wolinc` links against LLVM-MOS's standard C64 map. Two linker modes
+open up the rest of the 64 KiB address space:
+
+- `--all-ram`: selects `stdlib/link/c64-allram.ld`, expanding usable program
+  RAM across `$0800..$FFFF` (stack anchored in `$0200..$07FF`). Programs
+  enabling `--all-ram` are responsible for banking out BASIC, KERNAL, and
+  I/O via `$01` before reading or writing above `$9FFF` and for installing
+  their own `$FFFE`/`$FFFA` vectors if KERNAL is banked out.
+- `--linker-script <path>` / `-T <path>`: supplies a custom `.ld` script to
+  `mos-c64-clang`. Mutually exclusive with `--hires` and `--all-ram`.
 
 ## Functions and function pointers
 
@@ -930,12 +1154,20 @@ fun main() {
 
 ## Standard library
 
-Eight files ship in `stdlib/`; pass the ones you use on the command
+Ten files ship in `stdlib/`; pass the ones you use on the command
 line before your own files:
 
 ```
-wolinc stdlib/c64/kernal.wtk stdlib/c64/vic.wtk stdlib/c64/sid.wtk stdlib/c64/cia.wtk stdlib/c64/ultimate.wtk stdlib/wolin/screen.wtk myprog.wtk -o myprog.prg
+wolinc stdlib/c64/kernal.wtk stdlib/c64/vic.wtk stdlib/c64/sid.wtk stdlib/c64/cia.wtk stdlib/c64/ultimate.wtk stdlib/wolin/mem.wtk stdlib/wolin/screen.wtk stdlib/wolin/input.wtk myprog.wtk -o myprog.prg
 ```
+
+- `wolin/mem.wtk` (`package wolin`) — runtime memory access helpers built as
+  `inline fun` wrappers over dynamic `^expr` locals:
+  - `peek(addr: uword): ubyte` — volatile byte read at `addr`
+  - `poke(addr: uword, value: ubyte)` — volatile byte write to `addr`
+  - `peekWord(addr: uword): uword` — volatile 16-bit little-endian read at `addr`
+  - `pokeWord(addr: uword, value: uword)` — volatile 16-bit little-endian write to `addr`
+  Because all four are `inline fun`, they compile to zero call overhead.
 
 - `c64/kernal.wtk` (`package c64.kernal`) — kernal entry points as
   fixed-address declarations: `chrout^0xffd2(c: ubyte^CPU.A)` outputs the
@@ -949,6 +1181,9 @@ wolinc stdlib/c64/kernal.wtk stdlib/c64/vic.wtk stdlib/c64/sid.wtk stdlib/c64/ci
   PETSCII — see [PETSCII](#petscii)). Fixed-address windows `screen` ($0400)
   and `colorRam` ($D800) sit on top; `clearScreen^0xe544` clears the
   screen through the kernal.
+- `wolin/input.wtk` (`package wolin`) — keyboard input built on the kernal:
+  `waitKey(): ubyte` polls `getin` (`GETIN`, `$FFE4`) until a non-zero
+  PETSCII byte arrives from the keyboard buffer and returns it.
 - `c64/vic.wtk` (`package c64.vic`) — the VIC-II register map ($d000-$d02f) as
   fixed-address `ubyte` windows: `sprite0X`…`sprite7Y` (sprite
   coordinates), `rasterCounter`, `screenAddressHigh`/`screenAddressLow`,
@@ -1139,12 +1374,28 @@ Errors are `SemaException`s with a message that names the problem:
 | `A const declaration must be initialised with a literal` | a `const` with no initialiser, or one that is not a literal |
 | `A const declaration's type must match its value` | an integer literal on a `float`, a boolean literal on an integer type |
 | `Cannot increment a constant X` / `Cannot decrement a constant X` | `X++` or `X--` on a constant |
-| `Unsupported construct: property modifier '<kw>'` | a property modifier other than `const` |
-| `Unsupported construct: annotation` | an annotation on a property |
+| `Unsupported construct: property modifier '<kw>'` | a property modifier other than `const` or `volatile` |
+| `A declaration cannot be both const and volatile` | `const` and `volatile` combined on one declaration |
+| `A volatile declaration must be a var` | `volatile val x = ...` |
+| `Cannot increment a value that is not an array` / `Cannot decrement a value that is not an array` | `s[i]++` or `s[i]--` on a `string` |
+| `Unsupported construct: annotation` | an annotation other than `@align`, `@section`, or `@zeropage` |
 | `Function X cannot be both inline and noinline` / `Method X cannot be both inline and noinline` | `inline` and `noinline` combined on one declaration |
 | `An external function cannot be inline: X` / `An external function cannot be noinline: X` | `inline` or `noinline` on an `external fun` |
 | `An interrupt handler cannot be inline: X` | `inline` on an `interrupt fun` |
+| `naked modifier is only allowed on interrupt functions` | `naked` on a regular function or method |
 | `Abstract method X cannot be inline or noinline` | `inline` or `noinline` on a bodyless trait method |
+| `Inline asm must be a constant ASCII string literal` | `asm()` without a constant literal template |
+| `nop does not accept arguments` / `brk does not accept arguments` | arguments passed to `nop()` or `brk()` |
+| `addrOf expects 1 argument` / `Cannot take addrOf ...` | invalid `addrOf(...)` call or non-addressable target |
+| `Dynamic ^address is only supported on local variables` | `^expr` on a file-scope/global variable |
+| `Dynamic ^address must have type uword, got X` | `^expr` whose expression is not a `uword` |
+| `Unsized array type T[] can only be a parameter or local view` | `T[]` used on a global, struct field, return type, or uninitialised local |
+| `slice target must be an array, got X` / `slice offset must be an integer, got X` | non-array target or non-integer offset passed to `slice(...)` |
+| `@align requires 1 positive power-of-two integer argument` / `@align argument must be a positive power of two` | missing, non-constant, or non-power-of-two `@align(...)` argument |
+| `@section requires 1 ASCII string literal argument` / `@section name cannot be empty` / `@zeropage takes no arguments` | malformed `@section` or `@zeropage` annotation |
+| `Cannot combine @zeropage with @section` / `Placement annotations apply only to file-scope variables` | `@zeropage` + `@section` together, or placement annotation on local/field/fixed/scalar `const` |
+| `incbin file not found: <path>` / `incbin offset ... out of bounds` / `incbin range ... exceeds` | missing resource file or out-of-range `offset`/`length` |
+| `incbin requires a ubyte array element type` / `incbin can only initialise a declaration` | `incbin` used with non-`ubyte` array type or outside declaration initialiser |
 
 ## Semantics notes — where v1 differs from the old Wolin
 

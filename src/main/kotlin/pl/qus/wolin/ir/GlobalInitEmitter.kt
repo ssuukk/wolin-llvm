@@ -1,6 +1,8 @@
 package pl.qus.wolin.ir
 
+import pl.qus.wolin.ast.AddrOf
 import pl.qus.wolin.ast.BinaryOp
+import pl.qus.wolin.ast.SliceExpr
 import pl.qus.wolin.ast.Convert
 import pl.qus.wolin.ast.CpuRegister
 import pl.qus.wolin.ast.Expr
@@ -56,7 +58,7 @@ class GlobalInitEmitter(
                 val decl = structOf(g.type)
                 if (expr.structNeedsInitialisation(decl)) {
                     val base = storageBase(g, mangledName)
-                    expr.emitStructDefaults(base, decl, volatile = isFixed(g))
+                    expr.emitStructDefaults(base, decl, volatile = isFixed(g) || g.isVolatile)
                 }
                 continue
             }
@@ -64,7 +66,7 @@ class GlobalInitEmitter(
                 val decl = structOf(g.type.elementType!!)
                 if (expr.structNeedsInitialisation(decl)) {
                     val base = storageBase(g, mangledName)
-                    expr.emitArrayStructDefaults(base, g.type, volatile = isFixed(g))
+                    expr.emitArrayStructDefaults(base, g.type, volatile = isFixed(g) || g.isVolatile)
                 }
                 continue
             }
@@ -182,6 +184,7 @@ class GlobalInitEmitter(
 
     private fun store(g: GlobalDecl, mangledName: String) {
         val target = "ptr @\"$mangledName.${g.name}\""
+        val vol = if (g.isVolatile) "volatile " else ""
         when (val v = g.constValue) {
             is ConstValue.FunctionValue -> {
                 // The function is emitted under the prefix of the file that
@@ -192,9 +195,9 @@ class GlobalInitEmitter(
                     IrType.I16,
                     "ptrtoint i8* @\"$symbol\" to i16"
                 )
-                b.instr(IrType.Void, "store i16 ${addr.name}, $target")
+                b.instr(IrType.Void, "store ${vol}i16 ${addr.name}, $target")
             }
-            else -> b.instr(IrType.Void, "store ${TypeMapper.ir(g.type).llvmName()} ${v!!.spelling}, $target")
+            else -> b.instr(IrType.Void, "store $vol${TypeMapper.ir(g.type).llvmName()} ${v!!.spelling}, $target")
         }
     }
 
@@ -206,6 +209,10 @@ class GlobalInitEmitter(
     private fun storeArray(g: GlobalDecl, v: ConstValue.ArrayValue, mangledName: String) {
         val address = (g.location as FixedArray).address
         val ty = TypeMapper.ir(v.elementType)
+        if (v.elements.size > 4) {
+            expr.emitFixedArrayConstantLoop(address, ty, v.elements.map { it.spelling })
+            return
+        }
         v.elements.forEachIndexed { i, elem ->
             val target = b.instr(
                 IrType.Ptr,
@@ -235,5 +242,7 @@ internal fun referencesAnotherEntity(
     is UnaryOp -> referencesAnotherEntity(e.operand, resolved)
     is BinaryOp -> referencesAnotherEntity(e.left, resolved) || referencesAnotherEntity(e.right, resolved)
     is Convert -> referencesAnotherEntity(e.value, resolved)
+    is AddrOf -> true
+    is SliceExpr -> true
     else -> false
 }

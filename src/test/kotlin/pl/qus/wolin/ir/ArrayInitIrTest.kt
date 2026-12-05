@@ -51,4 +51,50 @@ class ArrayInitIrTest {
         assertTrue(out.contains("store volatile i8 73"), out)
         assertTrue(out.contains("store volatile i8 0"), out)
     }
+
+    @Test fun `a fixed-address array read and write are volatile`() {
+        val out = ir("""
+            var vic: ubyte[48]^0xd000
+            fun main() {
+                var r: ubyte = vic[0x12]
+                vic[0x20] = r
+                vic[0x19] += 1
+                while (true) {}
+            }
+        """.trimIndent())
+        assertTrue(out.contains("load volatile i8"), out)
+        assertTrue(out.contains("store volatile i8"), out)
+    }
+
+    @Test fun `array element increment and decrement write back and keep volatile on fixed arrays`() {
+        val out = ir("""
+            var arr: ubyte[4] = [1, 2, 3, 4]
+            var vic: ubyte[48]^0xd000
+            fun main() {
+                arr[1]++
+                ++arr[2]
+                vic[0x20]++
+                --vic[0x21]
+                while (true) {}
+            }
+        """.trimIndent())
+        assertTrue(out.contains("add i8"), out)
+        assertTrue(out.contains("store i8"), out)
+        assertTrue(out.contains("load volatile i8"), out)
+        assertTrue(out.contains("store volatile i8"), out)
+    }
+
+    @Test fun `large fixed-address array initialisers emit a constant pool and counted volatile loop`() {
+        val out = ir("""
+            var g: ubyte[8]^0x3000 = [1, 2, 3, 4, 5, 6, 7, 8]
+            fun main() {
+                var l: ubyte[8]^0x3100 = [10, 20, 30, 40, 50, 60]
+                while (true) {}
+            }
+        """.trimIndent())
+        assertTrue(out.contains("private unnamed_addr constant [8 x i8]"), out)
+        assertTrue(out.contains("private unnamed_addr constant [6 x i8]"), out)
+        assertTrue(out.contains("icmp ult i16"), out)
+        assertTrue(out.contains("store volatile i8"), out)
+    }
 }

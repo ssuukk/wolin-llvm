@@ -10,6 +10,7 @@ catalogue in `UnsupportedTest`, and a code audit of 2026-11-15.
 
 ## This cycle — open
 
+- [ ] **char literals** - looks like char literals are UTF8 and get converted to ASCII in compiled program. They should instead follow the string literal logic - be converted to PETSCII representation. Do remember to update ball_physics demo after fixing them!
 - [ ] **Trait hierarchy** — supertraits (`trait S : Base`) and several traits
       per impl (`impl P : A, B`). Needs grammar work (the trait and impl
       rules allow no supertype list and one trait only) plus a vtable slot
