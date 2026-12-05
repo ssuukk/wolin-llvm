@@ -12,7 +12,16 @@ package c64.hires
 
 const val HIRES_WIDTH: uword = 320
 const val HIRES_HEIGHT: ubyte = 200
-const val HIRES_BITMAP_BYTES: uword = 8000
+const val HIRES_BITMAP_BYTES: uword = (HIRES_WIDTH / 8) * HIRES_HEIGHT.toUword()
+const val HIRES_CELLS: uword = (HIRES_WIDTH / 8) * (HIRES_HEIGHT / 8).toUword()
+
+// CPU port ($01) banking bits: preserve bits 7-3, set bits 2-0 (LORAM/HIRAM/CHAREN).
+const val CPU_PORT_KEEP_MASK: ubyte = 0xf8
+const val CPU_PORT_IO_RAM: ubyte = 0x35     // BASIC & KERNAL out, I/O mapped
+const val CPU_PORT_ALL_RAM: ubyte = 0x34    // BASIC, KERNAL & I/O out (all RAM)
+
+// Bank 3 VIC layout: screen matrix at $dc00 (+$1c00 in bank -> %0111), bitmap at $e000 (+$2000 -> %1000).
+const val HIRES_MEM_POINTERS: ubyte = 0x78
 
 // --- Fixed windows ---
 
@@ -74,14 +83,14 @@ fun hiresInit(border: ubyte, background: ubyte, foreground: ubyte) {
     savedSpriteEnable = spriteEnable
 
     bankIn = savedPort
-    bankOut = (savedPort & 0xf8) | 0x35
-    allRam = (savedPort & 0xf8) | 0x34
+    bankOut = (savedPort & CPU_PORT_KEEP_MASK) | CPU_PORT_IO_RAM
+    allRam = (savedPort & CPU_PORT_KEEP_MASK) | CPU_PORT_ALL_RAM
 
     // Blank the display while the VIC layout changes.
     waitVblank()
     controlRegister1 = 0
     cia2PortA = cia2PortA & 0xfc
-    memoryPointers = 0x78
+    memoryPointers = HIRES_MEM_POINTERS
     borderColor = border
     backgroundColor0 = background
 
@@ -98,7 +107,7 @@ fun hiresInit(border: ubyte, background: ubyte, foreground: ubyte) {
     spriteEnable = 0
     cpuPort = allRam
     i = 0
-    while (i < 1000) {
+    while (i < HIRES_CELLS) {
         videoMatrix[i] = (foreground * 16) | background
         i++
     }

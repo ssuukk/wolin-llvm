@@ -93,4 +93,60 @@ class NamedEnumTest {
             "Unknown enum entry X in B",
         )
     }
+
+    @Test fun `named enum supports combined bitmask expressions referencing earlier entries`() {
+        val p = check(
+            """
+            enum SpriteMask {
+                SPRITE0 = 0x01,
+                SPRITE1 = 0x02,
+                BOTH = SPRITE0 | SPRITE1,
+                QUALIFIED = SpriteMask.SPRITE0 | SpriteMask.SPRITE1 | 0x04,
+            }
+            fun main() {
+                var m: SpriteMask = SpriteMask.BOTH
+            }
+            """.trimIndent(),
+        )
+        val entries = p.enums.single().entries.associate { it.name to it.value }
+        assertEquals(0x03L, entries["BOTH"])
+        assertEquals(0x07L, entries["QUALIFIED"])
+    }
+
+    @Test fun `typed uword named enum acts as uword alias and accepts expressions`() {
+        val p = check(
+            """
+            const val VIC_BASE: uword = 0xd000
+            enum VicReg : uword {
+                BORDER = VIC_BASE + 0x20,
+                BG0,
+                BG1 = 0xd000 + 0x22,
+            }
+            fun main() {
+                var r: VicReg = VicReg.BORDER
+                var addr: uword = r
+                addr = VicReg.BG0
+            }
+            """.trimIndent(),
+        )
+        val entries = p.enums.single().entries.associate { it.name to it.value }
+        assertEquals(0xd020L, entries["BORDER"])
+        assertEquals(0xd021L, entries["BG0"])
+        assertEquals(0xd022L, entries["BG1"])
+    }
+
+    @Test fun `forward or circular enum entry references are rejected`() {
+        assertRejected(
+            "enum E { A = B, B = 1 }\nfun main() {}",
+            "Unknown variable B",
+        )
+        assertRejected(
+            "enum E { A = E.B, B = 1 }\nfun main() {}",
+            "not yet defined",
+        )
+        assertRejected(
+            "enum A { X = B.Y }\nenum B { Y = A.X }\nfun main() {}",
+            "Circular constant dependency",
+        )
+    }
 }

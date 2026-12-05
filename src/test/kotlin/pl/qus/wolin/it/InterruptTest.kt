@@ -185,6 +185,25 @@ class InterruptTest {
         assertEquals(55, bytes[0].toInt() and 0xFF)
     }
 
+    /**
+     * A naked handler has no prologue to reserve a software-stack frame: a
+     * local would sit on top of the interrupted program's live frame.
+     */
+    @Test fun `a naked interrupt function cannot declare local variables`() {
+        val e = assertFailsWith<SemaException> {
+            compile("""
+                naked interrupt fun h() {
+                    val x: ubyte = 1
+                }
+                fun main() { }
+            """)
+        }
+        assertTrue(
+            e.message!!.contains("naked interrupt function cannot declare local variables"),
+            "message should name the naked-handler restriction, got: ${e.message}",
+        )
+    }
+
     @Test fun `naked interrupt handler with inline asm runs under VICE`() {
         val bytes = runProgram("""
             naked interrupt fun irq() {

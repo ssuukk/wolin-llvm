@@ -1,4 +1,4 @@
-// enums.wtk — simple enums: anonymous constants and a named enum.
+// enums.wtk — simple enums: anonymous, named, bitmask expressions, and `: uword` enums.
 //
 // Build:
 //   make examples/enums.prg
@@ -8,6 +8,8 @@ package demo.enums
 import wolin.println
 import wolin.clearScreen
 import c64.kernal.chrout
+
+const val VIC_BASE: uword = 0xd000
 
 // An anonymous enum: the entries are file-scope ubyte constants.
 enum {
@@ -23,6 +25,21 @@ enum Status {
     BOOTING = 2,
     READY,
     DONE = 10
+}
+
+// Combined bitmask entries can reference earlier entries directly.
+enum Flags {
+    READ = 0x01,
+    WRITE = 0x02,
+    EXEC = 0x04,
+    RW = READ | WRITE,
+    ALL = RW | EXEC
+}
+
+// Typed `uword` enum using constant expressions and autonumbering.
+enum VicReg : uword {
+    BORDER = VIC_BASE + 0x20,
+    BG0
 }
 
 // The current phase. `Status` is a ubyte, so this is one byte of storage.
@@ -51,6 +68,9 @@ fun main() {
     println("A NAMED ENUM GIVES ITS ENTRIES A NAME:")
     println("  Status.IDLE=${Status.IDLE} Status.BOOTING=${Status.BOOTING}")
     println("  Status.READY=${Status.READY} Status.DONE=${Status.DONE}")
+    println("  Flags.RW=${Flags.RW} Flags.ALL=${Flags.ALL}")
+    val borderAddr: VicReg = VicReg.BORDER
+    println("  VicReg.BORDER=${borderAddr} VicReg.BG0=${VicReg.BG0}")
     println("")
 
     // The named enum drives a small state machine.

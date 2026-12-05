@@ -76,5 +76,31 @@ class AddressPointerTest {
             "fun f(b: ubyte) { var p: ubyte^b }",
             "Dynamic address must be uword",
         )
+        rejects(
+            "const val B: ubyte = 5\nvar g: ubyte^B",
+            "Fixed address must be uword",
+        )
+    }
+
+    @Test fun `global and local fixed addresses accept const val, constant expressions, and uword enum entries`() {
+        val program = check("""
+            const val VIC_BASE: uword = 0xd000
+            const val SPRITE_ADDR: uword = 0x3000
+            enum VicReg : uword { BORDER = VIC_BASE + 0x20, BG0 }
+            var border: ubyte^VicReg.BORDER
+            var bg0: ubyte^(VIC_BASE + 0x21)
+            var sprite: ubyte[64]^SPRITE_ADDR = [1, 2, 3]
+            fun f() {
+                var locBorder: ubyte^VicReg.BORDER = 0
+                var locArr: ubyte[64]^SPRITE_ADDR
+            }
+        """.trimIndent())
+        val globals = program.globals.associateBy { it.name }
+        assertEquals(Ast.FixedAddress(0xd020), globals["border"]!!.location)
+        assertEquals(Ast.FixedAddress(0xd021), globals["bg0"]!!.location)
+        assertEquals(Ast.FixedArray(0x3000), globals["sprite"]!!.location)
+        val locals = program.functions.single().body.filterIsInstance<Ast.LocalDecl>()
+        assertEquals(Ast.FixedAddress(0xd020), locals[0].location)
+        assertEquals(Ast.FixedArray(0x3000), locals[1].location)
     }
 }

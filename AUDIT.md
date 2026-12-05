@@ -9,19 +9,13 @@ This document complements [TODO.md](TODO.md): `TODO.md` tracks Kotlin-parity fea
 ## Implementation Roadmap (Prioritized)
 
 ### Phase 3 — Finish Constant Expressions & Loops
-1. **`const val` expressions, `enum` bitmask/word support, and `for` loops** (Items 17, 18).
+1. **`for` loops** (Item 18).
 
 ---
 
 ## Detailed Findings
 
 ### 3. Constant Expressions and Loops
-
-#### 17. `const val` constant expressions and `enum` limitations
-- **Current state:**
-  - Scalar `const val` only accepts a single literal (`AstBuilder.kt:103-107`, `constInit`), rejecting expressions like `const val BORDER = VIC_BASE + 0x20` even though `ConstFolder` already folds expressions for `var` globals.
-  - `enum` entries only accept `0..255` integer literals (`AstBuilder.kt:229-234`), preventing `uword` register/address enums or combined bitmask entries (`BOTH = SPRITE0 | SPRITE1`).
-- **Implementation notes:** Route scalar `const val` initialisers through `ConstFolder.fold` (after checking constant-only dependencies), and allow constant expressions (and optionally `uword`-typed enums) in `enum`.
 
 #### 18. No `for` loop for tight hardware/screen loops
 - **Current state:** `for` loops are rejected (`AstBuilder.kt:796`).

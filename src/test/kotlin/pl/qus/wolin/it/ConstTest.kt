@@ -71,6 +71,35 @@ class ConstTest {
         assertEquals(9, bytes[0].toInt() and 0xFF)
     }
 
+    @Test fun `const val expressions fold across files regardless of order`() {
+        val bytes = runProgramFiles(
+            listOf(
+                SourceFile(
+                    "app.wtk",
+                    """
+                    package app
+                    import lib.BORDER
+                    const val BG0 = BORDER + 1
+                    fun main() {
+                        const val LOCAL_OFF: uword = 1
+                        const val BG1 = BG0 + LOCAL_OFF
+                        var out: uword^0x400 = 0
+                        out = BG1
+                        while (true) {}
+                    }
+                    """.trimIndent(),
+                ),
+                SourceFile(
+                    "lib.wtk",
+                    "package lib\nconst val VIC_BASE: uword = 0xd000\nconst val BORDER = VIC_BASE + 0x20",
+                ),
+            ),
+        )
+        val lo = bytes[0].toInt() and 0xFF
+        val hi = bytes[1].toInt() and 0xFF
+        assertEquals(0xd022, lo or (hi shl 8))
+    }
+
     /** Compiles [files] into one `.prg`, runs it under VICE, returns $0400-$040F. */
     private fun runProgramFiles(files: List<SourceFile>): ByteArray {
         val dir = Files.createTempDirectory("wolinc-const")

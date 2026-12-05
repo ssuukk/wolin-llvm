@@ -57,7 +57,7 @@ object ConstFolder {
                 else -> constSoFar[expr.name]
             }
         }
-        is MemberAccess -> expr.enumValue?.let { ConstValue.IntValue(it.toLong(), expr.type) }
+        is MemberAccess -> expr.enumValue?.let { ConstValue.IntValue(it, expr.type) }
             ?: if (expr.owner == null && (expr.name == "lo" || expr.name == "hi")) {
                 fold(expr.receiver, constSoFar, functionNames)?.let {
                     ConstOps.evalExtractPart(expr.name, it, expr.type)

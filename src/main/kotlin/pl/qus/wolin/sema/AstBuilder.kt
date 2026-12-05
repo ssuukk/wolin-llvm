@@ -9,107 +9,6 @@ import java.nio.file.Path
 /** A declaration's type together with the location it is pinned to, if any. */
 private data class TypeInfo(val type: WolinType, val location: Location?)
 
-/** The type and the folded value of a `const` declaration. */
-private data class ConstInit(val type: WolinType, val value: ConstValue)
-
-/** Whether [type] can hold a compile-time constant. */
-private fun isConstType(type: WolinType): Boolean = when (type.kind) {
-    TypeKind.UBYTE, TypeKind.BYTE, TypeKind.UWORD, TypeKind.WORD,
-    TypeKind.UDWORD, TypeKind.DWORD,
-    TypeKind.BOOL, TypeKind.FLOAT -> true
-    else -> false
-}
-
-/** The declaration's type does not match the value's kind. */
-private fun constTypeMismatch(line: Int?): Nothing =
-    throw SemaException("A const declaration's type must match its value", line)
-
-/**
- * The type and the value of a literal, checked against the declared type.
- *
- * Null when the expression is not a literal at all. The literal's kind
- * must match the declared type: an integer literal needs an integer type,
- * a real literal needs `float`, a boolean literal needs `bool` and a
- * character literal is always a `ubyte`.
- */
-private fun literalConst(
-    expr: Expr,
-    declared: WolinType?,
-    line: Int?,
-): Pair<WolinType, ConstValue>? {
-    val signed = expr as? UnaryOp
-    if (signed != null && (signed.op == "-" || signed.op == "+")) {
-        val operand = signed.operand
-        val negative = signed.op == "-"
-        return when (operand) {
-            is IntLit -> {
-                val value = if (negative) -operand.value else operand.value
-                val type = declared ?: smallestType(value)
-                if (!type.isInteger) constTypeMismatch(line)
-                if (!fits(value, type)) throw SemaException("Value out of range", line)
-                type to ConstValue.IntValue(value, type)
-            }
-            is RealLit -> {
-                if (declared != null && declared.kind != TypeKind.FLOAT) constTypeMismatch(line)
-                Types.float to ConstValue.FloatValue(if (negative) -operand.value else operand.value)
-            }
-            else -> null
-        }
-    }
-    return when (expr) {
-        is IntLit -> {
-            val type = declared ?: smallestType(expr.value)
-            if (!type.isInteger) constTypeMismatch(line)
-            if (!fits(expr.value, type)) throw SemaException("Value out of range", line)
-            type to ConstValue.IntValue(expr.value, type)
-        }
-        is CharLit -> {
-            if (declared != null && declared.kind != TypeKind.UBYTE) constTypeMismatch(line)
-            if (!fits(expr.value.toLong(), Types.ubyte)) {
-                throw SemaException("Value out of range", line)
-            }
-            Types.ubyte to ConstValue.IntValue(expr.value.toLong(), Types.ubyte)
-        }
-        is RealLit -> {
-            if (declared != null && declared.kind != TypeKind.FLOAT) constTypeMismatch(line)
-            Types.float to ConstValue.FloatValue(expr.value)
-        }
-        is BoolLit -> {
-            if (declared != null && declared.kind != TypeKind.BOOL) constTypeMismatch(line)
-            Types.bool to ConstValue.BoolValue(expr.value)
-        }
-        else -> null
-    }
-}
-
-/**
- * The type and the value of a `const` declaration.
- *
- * A constant is a compile-time alias for a literal: the value is folded
- * from the literal, and every use inlines it. The declaration itself has
- * no storage.
- */
-private fun constInit(
-    isVal: Boolean,
-    location: Location?,
-    declaredType: WolinType?,
-    init: Expr?,
-    line: Int?,
-): ConstInit {
-    if (!isVal) throw SemaException("A const declaration must be a val", line)
-    if (location != null) {
-        throw SemaException("A const declaration cannot have a fixed address", line)
-    }
-    if (declaredType != null && !isConstType(declaredType)) {
-        throw SemaException("A const declaration must have a scalar type", line)
-    }
-    val expr = init
-        ?: throw SemaException("A const declaration must be initialised with a literal", line)
-    val (type, value) = literalConst(expr, declaredType, line)
-        ?: throw SemaException("A const declaration must be initialised with a literal", line)
-    return ConstInit(type, value)
-}
-
 /**
  * The Kotlin grammar puts jumps and loops in expression position. The builder
  * converts them back into statements and hands them to the caller through this
@@ -146,20 +45,22 @@ class AstBuilder(private val baseDir: Path? = null) {
             top.enumDeclaration()?.let { declaration ->
                 val built = buildEnum(declaration)
                 if (built.name == null) {
+                    val enumDecl = EnumDecl(null, built.entries, built.line, built.type)
                     globals += built.entries.map { entry ->
                         GlobalDecl(
                             name = entry.name,
-                            type = Types.ubyte,
-                            init = IntLit(entry.value.toLong(), Types.ubyte),
+                            type = built.type,
+                            init = entry.init,
                             location = null,
                             isVal = true,
-                            declaredType = Types.ubyte,
+                            declaredType = built.type,
                             line = entry.line,
-                            enumValue = entry.value,
+                            enumDecl = enumDecl,
+                            enumEntry = entry,
                         )
                     }
                 } else {
-                    enums += EnumDecl(built.name, built.entries, built.line)
+                    enums += EnumDecl(built.name, built.entries, built.line, built.type)
                 }
                 return@forEach
             }
@@ -319,29 +220,33 @@ class AstBuilder(private val baseDir: Path? = null) {
         val name: String?,
         val entries: List<EnumEntry>,
         val line: Int,
+        val type: WolinType,
     )
 
     /**
-     * Computes the entries of a simple enum. Values are literal-only, so the
-     * builder resolves them; the checker sees only final values.
+     * Parses the entries and optional underlying integer type of a simple enum.
+     * Entry initialiser expressions and autonumbering are evaluated by [TypeChecker].
      */
     private fun buildEnum(ctx: KotlinParser.EnumDeclarationContext): BuiltEnum {
+        val type = ctx.type()?.let { typeCtx ->
+            val info = buildType(typeCtx)
+            if (info.location != null) {
+                throw SemaException("An enum cannot have a fixed address", ctx.start.line)
+            }
+            if (!info.type.isInteger || info.type.nullable) {
+                throw SemaException("Enum underlying type must be an integer type, not ${info.type}", ctx.start.line)
+            }
+            info.type
+        } ?: Types.ubyte
         val entries = mutableListOf<EnumEntry>()
         val seen = mutableSetOf<String>()
-        var next = 0
         for (entry in ctx.enumValueBody().enumValueEntry()) {
             val name = entry.simpleIdentifier().text
             if (!seen.add(name)) throw SemaException("Duplicate enum entry $name", entry.start.line)
-            val explicit = entry.expression()?.let { expression ->
-                (buildExpression(expression) as? IntLit)
-                    ?: throw SemaException("Enum value must be an integer literal", entry.start.line)
-            }
-            val value = explicit?.value ?: next.toLong()
-            if (value !in 0..255) throw SemaException("Enum value out of range", entry.start.line)
-            next = value.toInt() + 1
-            entries += EnumEntry(name, value.toInt(), entry.start.line)
+            val init = entry.expression()?.let { buildExpression(it) }
+            entries += EnumEntry(name, value = 0L, line = entry.start.line, init = init)
         }
-        return BuiltEnum(ctx.simpleIdentifier()?.text, entries, ctx.start.line)
+        return BuiltEnum(ctx.simpleIdentifier()?.text, entries, ctx.start.line, type)
     }
 
     private fun buildTrait(ctx: KotlinParser.TraitDeclarationContext): TraitDecl =
@@ -583,46 +488,28 @@ class AstBuilder(private val baseDir: Path? = null) {
     }
 
     /**
-     * Checks a `const` declaration and fills in its type and value.
-     *
-     * The value is folded from the literal here, in the builder: a constant's
-     * value is fixed by the source text alone, so it is available to every
-     * file whatever the order the files are compiled in.
+     * Checks syntactic invariants of a file-scope `const` declaration; expression
+     * typing and constant folding happen in [TypeChecker].
      */
     private fun checkConstDeclaration(global: GlobalDecl, line: Int?) {
-        if (global.declaredType?.kind == TypeKind.ARRAY) {
-            if (!global.isVal) throw SemaException("A const declaration must be a val", line)
-            if (global.location != null) {
-                throw SemaException("A const declaration cannot have a fixed address", line)
-            }
-            if (global.init == null) {
-                throw SemaException("A const array must have an initialiser", line)
-            }
-            global.type = global.declaredType
-            return
+        if (!global.isVal) throw SemaException("A const declaration must be a val", line)
+        if (global.location != null) {
+            throw SemaException("A const declaration cannot have a fixed address", line)
         }
-        val init = constInit(
-            isVal = global.isVal,
-            location = global.location,
-            declaredType = global.declaredType,
-            init = global.init,
-            line = line,
-        )
-        global.type = init.type
-        global.constValue = init.value
+        if (global.declaredType?.kind == TypeKind.ARRAY && global.init == null) {
+            throw SemaException("A const array must have an initialiser", line)
+        }
     }
 
-    /** Checks a `const` local and fills in its type and value. */
+    /** Checks syntactic invariants of a local `const` declaration. */
     private fun checkConstDeclaration(local: LocalDecl, line: Int?) {
-        val init = constInit(
-            isVal = local.isVal,
-            location = local.location,
-            declaredType = local.declaredType,
-            init = local.init,
-            line = line,
-        )
-        local.type = init.type
-        local.constValue = init.value
+        if (!local.isVal) throw SemaException("A const declaration must be a val", line)
+        if (local.location != null) {
+            throw SemaException("A const declaration cannot have a fixed address", line)
+        }
+        if (local.declaredType?.kind == TypeKind.ARRAY) {
+            throw SemaException("A const declaration must have a scalar type", line)
+        }
     }
 
     // ---- statements -------------------------------------------------------
@@ -1221,6 +1108,13 @@ class AstBuilder(private val baseDir: Path? = null) {
             if (name.startsWith("CPU.")) return CpuRegister(name)
             if (userType.simpleUserType().size == 1 && userType.simpleUserType(0).typeArguments() == null) {
                 return DynamicAddress(VarRef(name, Types.unit), type.kind == TypeKind.ARRAY)
+            }
+            if (userType.simpleUserType().size == 2 &&
+                userType.simpleUserType().all { it.typeArguments() == null }
+            ) {
+                val receiver = VarRef(userType.simpleUserType(0).simpleIdentifier().text, Types.unit)
+                val member = userType.simpleUserType(1).simpleIdentifier().text
+                return DynamicAddress(MemberAccess(receiver, member, Types.unit), type.kind == TypeKind.ARRAY)
             }
             unsupported("location '$name'")
         }

@@ -68,6 +68,17 @@ class TypeChecker {
     private val enumsByScope = IdentityHashMap<FileScope, MutableMap<String, EnumDecl>>()
     private val traitsByScope = IdentityHashMap<FileScope, MutableMap<String, TraitDecl>>()
 
+    /** State for order-independent constant and enum pre-resolution. */
+    private val enumOwners = IdentityHashMap<EnumDecl, FileScope>()
+    private val globalOwners = IdentityHashMap<GlobalDecl, FileScope>()
+    private val resolvedEnums = java.util.Collections.newSetFromMap(IdentityHashMap<EnumDecl, Boolean>())
+    private val visitingEnums = java.util.Collections.newSetFromMap(IdentityHashMap<EnumDecl, Boolean>())
+    private val resolvedEnumEntries = IdentityHashMap<EnumDecl, MutableSet<EnumEntry>>()
+    private val resolvedConstGlobals = java.util.Collections.newSetFromMap(IdentityHashMap<GlobalDecl, Boolean>())
+    private val visitingGlobals = java.util.Collections.newSetFromMap(IdentityHashMap<GlobalDecl, Boolean>())
+    private var resolvingConstantsScope: FileScope? = null
+    private var currentResolvingEnum: EnumDecl? = null
+
     fun check(file: Ast.Program): Ast.Program {
         resolved = IdentityHashMap()
         program = file
@@ -76,6 +87,15 @@ class TypeChecker {
         structsByScope.clear()
         enumsByScope.clear()
         traitsByScope.clear()
+        enumOwners.clear()
+        globalOwners.clear()
+        resolvedEnums.clear()
+        visitingEnums.clear()
+        resolvedEnumEntries.clear()
+        resolvedConstGlobals.clear()
+        visitingGlobals.clear()
+        resolvingConstantsScope = null
+        currentResolvingEnum = null
         methodsByStruct.clear()
         methodBindings.clear()
         vtableInfos.clear()
@@ -88,6 +108,8 @@ class TypeChecker {
             enumsByScope[scope] = visibleEnums(scope, file)
             traitsByScope[scope] = visibleTraits(scope, file)
             scope.structs.forEach { structScopes[it] = scope }
+            scope.enums.forEach { enumOwners[it] = scope }
+            scope.globals.forEach { globalOwners[it] = scope }
         }
         // A field may name another struct, so the layout of the named struct
         // is prepared first. The visiting set catches a containment cycle.
@@ -105,6 +127,10 @@ class TypeChecker {
         // Traits and impls must be known before any method call is checked,
         // because a call resolves against the method table, not the AST walk.
         scopes.forEach { prepareTraitsAndImpls(it, scopes, file) }
+        // Resolve all enums and `const val` declarations across all files before
+        // checking runtime globals and functions, so constants can reference each
+        // other and enums across files regardless of command-line order.
+        prepareConstantsAndEnums(scopes)
         scopes.forEach { fileScope ->
             checkFile(fileScope, file)
         }
@@ -745,6 +771,403 @@ class TypeChecker {
         a.params.size == b.params.size &&
             a.params.zip(b.params).all { (x, y) -> sameType(x.type, y.type) }
 
+    // ---- constant and enum resolution ------------------------------------
+
+    private fun prepareConstantsAndEnums(scopes: List<FileScope>) {
+        scopes.forEach { fileScope ->
+            fileScope.enums.forEach { decl -> ensureNamedEnumResolved(decl) }
+            fileScope.globals.forEach { global ->
+                if (global.isConst || global.enumDecl != null) {
+                    ensureConstGlobalResolved(global, fileScope)
+                }
+            }
+        }
+    }
+
+    private fun <T> withConstantScope(fileScope: FileScope, blockScope: Scope = constBaseScope(fileScope), block: () -> T): T {
+        val savedScope = scope
+        val savedImports = fileImports
+        val savedStructs = structTypes
+        val savedTraits = traitTypes
+        val savedEnums = enumTypes
+        val savedResolving = resolvingConstantsScope
+        scope = blockScope
+        fileImports = fileScope.imports
+        structTypes = structsByScope.getValue(fileScope)
+        traitTypes = traitsByScope.getValue(fileScope)
+        enumTypes = enumsByScope.getValue(fileScope)
+        resolvingConstantsScope = fileScope
+        return try {
+            block()
+        } finally {
+            scope = savedScope
+            fileImports = savedImports
+            structTypes = savedStructs
+            traitTypes = savedTraits
+            enumTypes = savedEnums
+            resolvingConstantsScope = savedResolving
+        }
+    }
+
+    private fun constBaseScope(fileScope: FileScope): Scope {
+        val s = Scope()
+        val prog = program
+        structsByScope.getValue(fileScope).values.forEach { s.declare(it.name, Symbol.StructSymbol(it)) }
+        enumsByScope.getValue(fileScope).values.forEach { s.declare(it.name!!, Symbol.EnumSymbol(it)) }
+        fileScope.functions.forEach { fn -> registerFunction(s, fn, fileScope.mangledPrefix) }
+        if (prog != null) {
+            prog.files.filter { it.packageName == fileScope.packageName && it !== fileScope }
+                .forEach { other ->
+                    other.functions.forEach { fn -> registerFunction(s, fn, other.mangledPrefix) }
+                }
+            fileScope.imports.forEach { import ->
+                if (!import.path.endsWith(".*")) {
+                    val imported = import.path.substringAfterLast('.')
+                    if (imported.isNotEmpty() && imported != import.path) {
+                        importResolver.resolveFunctions(imported, listOf(import), prog)
+                            .forEach { registerFunction(s, it.decl, it.prefix) }
+                        importResolver.resolveStruct(imported, listOf(import), prog)
+                            ?.let { s.declare(imported, it) }
+                        importResolver.resolveEnum(imported, listOf(import), prog)
+                            ?.let { s.declare(imported, it) }
+                    }
+                }
+            }
+        }
+        return s
+    }
+
+    private fun dataSymbolFor(global: GlobalDecl, prefix: String): Symbol.DataSymbol = Symbol.DataSymbol(
+        type = global.type,
+        location = global.location,
+        init = global.init,
+        isVal = global.isVal,
+        prefix = prefix,
+        enumValue = global.enumValue,
+        constValue = global.constValue.takeIf { global.isConst },
+        isConst = global.isConst,
+        isVolatile = global.isVolatile,
+    )
+
+    private fun findVisibleGlobal(name: String, fileScope: FileScope): Pair<GlobalDecl, FileScope>? {
+        fileScope.globals.firstOrNull { it.name == name }?.let { return it to fileScope }
+        val prog = program ?: return null
+        prog.files.filter { it.packageName == fileScope.packageName && it !== fileScope }.forEach { other ->
+            other.globals.firstOrNull { it.name == name }?.let { return it to other }
+        }
+        for (import in fileScope.imports) {
+            val path = import.path
+            if (path.endsWith(".*")) {
+                val pkg = path.removeSuffix(".*")
+                prog.files.filter { it.packageName == pkg }.forEach { other ->
+                    other.globals.firstOrNull { it.name == name }?.let { return it to other }
+                }
+            } else {
+                val sep = path.lastIndexOf('.')
+                if (sep >= 0 && path.substring(sep + 1) == name) {
+                    val pkg = path.substring(0, sep)
+                    prog.files.filter { it.packageName == pkg }.forEach { other ->
+                        other.globals.firstOrNull { it.name == name }?.let { return it to other }
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun ensureNamedEnumResolved(decl: EnumDecl) {
+        if (decl in resolvedEnums) return
+        if (!visitingEnums.add(decl)) {
+            throw SemaException("Circular constant dependency involving ${decl.name}", decl.line)
+        }
+        val ownerScope = enumOwners[decl] ?: singleFileScope(program!!)
+        val resolvedSet = resolvedEnumEntries.getOrPut(decl) {
+            java.util.Collections.newSetFromMap(IdentityHashMap<EnumEntry, Boolean>())
+        }
+        val savedEnum = currentResolvingEnum
+        currentResolvingEnum = decl
+        try {
+            val baseScope = constBaseScope(ownerScope)
+            val entryScope = baseScope.child()
+            withConstantScope(ownerScope, entryScope) {
+                var next = 0L
+                for (entry in decl.entries) {
+                    val value = evaluateEnumEntry(entry, decl.type, entry.line)
+                        ?: run {
+                            if (!fits(next, decl.type)) {
+                                throw SemaException("Enum value out of range", entry.line)
+                            }
+                            next
+                        }
+                    entry.value = value
+                    resolvedSet += entry
+                    entryScope.declare(
+                        entry.name,
+                        Symbol.DataSymbol(
+                            type = decl.type,
+                            location = null,
+                            init = IntLit(value, decl.type),
+                            isVal = true,
+                            enumValue = value,
+                            constValue = ConstValue.IntValue(value, decl.type),
+                            isConst = false,
+                        ),
+                    )
+                    next = value + 1L
+                }
+            }
+            resolvedEnums += decl
+        } finally {
+            currentResolvingEnum = savedEnum
+            visitingEnums.remove(decl)
+        }
+    }
+
+    private fun ensureAnonymousEnumResolved(decl: EnumDecl, fileScope: FileScope) {
+        val globalsForEnum = fileScope.globals.filter { it.enumDecl === decl }
+        if (globalsForEnum.isEmpty()) return
+        if (globalsForEnum.all { it in resolvedConstGlobals }) return
+        if (globalsForEnum.any { it in visitingGlobals }) {
+            val culprit = globalsForEnum.first { it in visitingGlobals }
+            throw SemaException("Circular constant dependency involving ${culprit.name}", culprit.line)
+        }
+        val baseScope = constBaseScope(fileScope)
+        withConstantScope(fileScope, baseScope) {
+            var next = 0L
+            for (global in globalsForEnum) {
+                val entry = global.enumEntry!!
+                if (!visitingGlobals.add(global)) {
+                    throw SemaException("Circular constant dependency involving ${global.name}", global.line)
+                }
+                try {
+                    val index = fileScope.globals.indexOf(global)
+                    if (entry.init != null) {
+                        val laterNames = fileScope.globals.drop(index + 1).map { it.name }.toSet()
+                        varRefs(entry.init).firstOrNull { it.name in laterNames }?.let {
+                            throw SemaException("initialiser references a global that is not yet initialised")
+                        }
+                    }
+                    val value = evaluateEnumEntry(entry, decl.type, global.line)
+                        ?: run {
+                            if (!fits(next, decl.type)) {
+                                throw SemaException("Enum value out of range", global.line)
+                            }
+                            next
+                        }
+                    entry.value = value
+                    global.enumValue = value
+                    global.type = decl.type
+                    global.init = IntLit(value, decl.type)
+                    global.constValue = ConstValue.IntValue(value, decl.type)
+                    resolvedConstGlobals += global
+                    next = value + 1L
+                } finally {
+                    visitingGlobals.remove(global)
+                }
+            }
+        }
+    }
+
+    private fun evaluateEnumEntry(entry: EnumEntry, enumType: WolinType, line: Int?): Long? {
+        val init = entry.init ?: return null
+        if (isContextualIntLiteral(init)) {
+            if (!fits(literalValue(init), enumType)) {
+                throw SemaException("Enum value out of range", line)
+            }
+        }
+        val initType = checkExpr(init, enumType)
+        if (!sameType(initType, enumType)) {
+            throw SemaException("Enum value must have type $enumType, not $initType", line)
+        }
+        if (!isConstantExpr(init)) {
+            throw SemaException("Enum value must be a constant expression", line)
+        }
+        val folded = ConstFolder.fold(init, constMapForExpr(init), emptyMap()) as? ConstValue.IntValue
+            ?: throw SemaException("Enum value must be a constant expression", line)
+        val value = ConstOps.signedOrUnsigned(folded)
+        if (!fits(value, enumType)) {
+            throw SemaException("Enum value out of range", line)
+        }
+        return value
+    }
+
+    private fun ensureConstGlobalResolved(global: GlobalDecl, fileScope: FileScope) {
+        if (global in resolvedConstGlobals) return
+        if (global.enumDecl != null) {
+            ensureAnonymousEnumResolved(global.enumDecl, fileScope)
+            return
+        }
+        if (!global.isConst) return
+        if (!visitingGlobals.add(global)) {
+            throw SemaException("Circular constant dependency involving ${global.name}", global.line)
+        }
+        try {
+            withConstantScope(fileScope) {
+                val index = fileScope.globals.indexOf(global)
+                if (global.init != null) {
+                    val laterNames = fileScope.globals.drop(index + 1).map { it.name }.toSet()
+                    varRefs(global.init!!).firstOrNull { it.name in laterNames }?.let {
+                        throw SemaException("initialiser references a global that is not yet initialised")
+                    }
+                }
+                val declared = global.declaredType
+                declared?.let { resolveType(it, global.line) }
+                if (declared?.kind == TypeKind.ARRAY) {
+                    resolveConstArrayGlobal(global, declared)
+                } else {
+                    resolveConstScalarGlobal(global, declared)
+                }
+                resolvedConstGlobals += global
+            }
+        } finally {
+            visitingGlobals.remove(global)
+        }
+    }
+
+    private fun resolveConstArrayGlobal(global: GlobalDecl, declared: WolinType) {
+        val elem = declared.elementType
+        if (elem == null || !isScalarConstType(elem)) {
+            throw SemaException("A const array must have a scalar element type", global.line)
+        }
+        if (global.location is DynamicAddress) {
+            throw SemaException("Dynamic address is only allowed on local declarations", global.line)
+        }
+        val init = global.init
+            ?: throw SemaException("A const array must have an initialiser", global.line)
+        when (init) {
+            is Ast.ArrayLiteral -> global.init = checkArrayInit(init, declared)
+            is StringLit -> global.init = checkArrayInit(init, declared)
+            is FunctionLit -> checkArrayGenerator(init, declared, global.line)
+            else -> throw SemaException(
+                "A const array initialiser must be a list, string, or generator",
+                global.line,
+            )
+        }
+        global.type = declared
+        resolveType(declared, global.line)
+        validateArrayType(declared, global.location, global.name, global.line)
+        rejectCpuRegisterVariable(
+            global.name, global.location, declared, global.line,
+            isVal = global.isVal, isLocal = false, hasInit = true,
+        )
+        rejectTraitFieldAtFixedAddress(global.name, global.location, declared, global.line)
+        val constMap = constMapForExpr(global.init!!)
+        if (global.init is FunctionLit) {
+            global.constValue = ConstEvaluator.evaluateArray(global.init as FunctionLit, declared, constMap)
+        } else {
+            global.constValue = ConstFolder.fold(global.init!!, constMap, emptyMap())
+                ?: throw SemaException("global initialiser must be a constant expression")
+        }
+    }
+
+    private fun resolveConstScalarGlobal(global: GlobalDecl, declared: WolinType?) {
+        if (!global.isVal) throw SemaException("A const declaration must be a val", global.line)
+        if (global.location != null) {
+            throw SemaException("A const declaration cannot have a fixed address", global.line)
+        }
+        if (declared != null && !isScalarConstType(declared)) {
+            throw SemaException("A const declaration must have a scalar type", global.line)
+        }
+        val init = global.init
+            ?: throw SemaException("A const declaration must be initialised with a constant expression", global.line)
+        if (declared?.kind == TypeKind.FLOAT && (isContextualIntLiteral(init) || init is CharLit)) {
+            throw SemaException("A const declaration's type must match its value", global.line)
+        }
+        val initType = checkExpr(init, declared)
+        if (declared != null && !sameType(initType, declared)) {
+            throw SemaException("A const declaration's type must match its value", global.line)
+        }
+        val type = declared ?: initType
+        if (!isScalarConstType(type)) {
+            throw SemaException("A const declaration must have a scalar type", global.line)
+        }
+        if (!isConstantExpr(init)) {
+            throw SemaException("A const declaration must be initialised with a constant expression", global.line)
+        }
+        val folded = ConstFolder.fold(init, constMapForExpr(init), emptyMap())
+            ?: throw SemaException("A const declaration must be initialised with a constant expression", global.line)
+        if (folded !is ConstValue.IntValue && folded !is ConstValue.BoolValue && folded !is ConstValue.FloatValue) {
+            throw SemaException("A const declaration must be initialised with a constant expression", global.line)
+        }
+        global.type = type
+        global.constValue = folded
+    }
+
+    private fun checkLocalConst(stmt: LocalDecl) {
+        if (!stmt.isVal) throw SemaException("A const declaration must be a val", stmt.line)
+        if (stmt.location != null) {
+            throw SemaException("A const declaration cannot have a fixed address", stmt.line)
+        }
+        val declared = stmt.declaredType
+        declared?.let { resolveType(it, stmt.line) }
+        if (declared != null && !isScalarConstType(declared)) {
+            throw SemaException("A const declaration must have a scalar type", stmt.line)
+        }
+        val init = stmt.init
+            ?: throw SemaException("A const declaration must be initialised with a constant expression", stmt.line)
+        if (declared?.kind == TypeKind.FLOAT && (isContextualIntLiteral(init) || init is CharLit)) {
+            throw SemaException("A const declaration's type must match its value", stmt.line)
+        }
+        val initType = checkExpr(init, declared)
+        if (declared != null && !sameType(initType, declared)) {
+            throw SemaException("A const declaration's type must match its value", stmt.line)
+        }
+        val type = declared ?: initType
+        if (!isScalarConstType(type)) {
+            throw SemaException("A const declaration must have a scalar type", stmt.line)
+        }
+        if (!isConstantExpr(init)) {
+            throw SemaException("A const declaration must be initialised with a constant expression", stmt.line)
+        }
+        val folded = ConstFolder.fold(init, constMapForExpr(init), emptyMap())
+            ?: throw SemaException("A const declaration must be initialised with a constant expression", stmt.line)
+        if (folded !is ConstValue.IntValue && folded !is ConstValue.BoolValue && folded !is ConstValue.FloatValue) {
+            throw SemaException("A const declaration must be initialised with a constant expression", stmt.line)
+        }
+        stmt.type = type
+        stmt.constValue = folded
+        scope.declare(
+            stmt.name,
+            Symbol.DataSymbol(
+                type, stmt.location, stmt.init, stmt.isVal,
+                constValue = folded,
+                isConst = true,
+                isVolatile = stmt.isVolatile,
+            ),
+        )
+    }
+
+    private fun isConstantExpr(expr: Expr): Boolean = when (expr) {
+        is IntLit, is RealLit, is BoolLit, is CharLit -> true
+        is VarRef -> {
+            val sym = resolved[expr] as? Symbol.DataSymbol
+            sym != null && (sym.isConst || sym.enumValue != null)
+        }
+        is MemberAccess -> expr.enumValue != null ||
+            (expr.owner == null && (expr.name == "lo" || expr.name == "hi") && isConstantExpr(expr.receiver))
+        is UnaryOp -> expr.op in setOf("+", "-", "!", "~") && isConstantExpr(expr.operand)
+        is BinaryOp -> isConstantExpr(expr.left) && isConstantExpr(expr.right)
+        is Convert -> isConstantExpr(expr.value)
+        is RotateExpr -> isConstantExpr(expr.value) && (expr.count == null || isConstantExpr(expr.count))
+        is JoinWordsExpr -> isConstantExpr(expr.hi) && isConstantExpr(expr.lo)
+        is ArrayAccess -> isConstantExpr(expr.array) && isConstantExpr(expr.index)
+        else -> false
+    }
+
+    private fun constMapForExpr(expr: Expr): Map<String, ConstValue> {
+        val map = LinkedHashMap<String, ConstValue>()
+        for (ref in varRefs(expr)) {
+            val sym = resolved[ref] as? Symbol.DataSymbol ?: continue
+            val value = when {
+                sym.isConst && sym.constValue != null -> sym.constValue
+                sym.enumValue != null -> ConstValue.IntValue(sym.enumValue, sym.type)
+                else -> null
+            }
+            if (value != null) map[ref.name] = value
+        }
+        return map
+    }
+
     private fun sameSignature(a: FunDecl, b: FunDecl): Boolean =
         sameParams(a, b) &&
             sameType(a.retType ?: Types.unit, b.retType ?: Types.unit)
@@ -764,7 +1187,8 @@ class TypeChecker {
             TypeKind.STRUCT -> {
                 val name = type.structName
                 if (name != null && enumTypes.containsKey(name)) {
-                    type.kind = TypeKind.UBYTE
+                    val enumType = enumTypes.getValue(name).type
+                    type.kind = enumType.kind
                     type.structName = null
                     return
                 }
@@ -920,15 +1344,17 @@ class TypeChecker {
             if (import.path.endsWith(".*")) {
                 program.files.filter { it.packageName == packageName }
                     .flatMap { it.globals }
-                    .filter { it.isConst }
+                    .filter { it.isConst || it.enumValue != null }
                     .forEach { global ->
-                        global.constValue?.let { constSoFar[global.name] = it }
+                        val v = global.constValue ?: global.enumValue?.let { ConstValue.IntValue(it, global.type) }
+                        if (v != null) constSoFar[global.name] = v
                     }
                 return@forEach
             }
             val imported = import.path.substringAfterLast('.')
             val symbol = importResolver.resolveGlobal(imported, listOf(import), program)
-            val value = (symbol as? Symbol.DataSymbol)?.constValue
+            val dataSym = symbol as? Symbol.DataSymbol
+            val value = dataSym?.constValue ?: dataSym?.enumValue?.let { ConstValue.IntValue(it, dataSym.type) }
             if (value != null) constSoFar[imported] = value
         }
         // The functions this file can name, with all visible overloads for each name.
@@ -973,8 +1399,40 @@ class TypeChecker {
         constSoFar: MutableMap<String, ConstValue>,
         functionNames: Map<String, List<Symbol.FunSymbol>>,
     ) {
-        if (global.location is DynamicAddress) {
-            throw SemaException("Dynamic address is only allowed on local declarations", global.line)
+        if (global in resolvedConstGlobals) {
+            scope.declare(
+                global.name,
+                Symbol.DataSymbol(
+                    global.type, global.location, global.init, global.isVal,
+                    enumValue = global.enumValue,
+                    constValue = global.constValue.takeIf { global.isConst },
+                    isConst = global.isConst,
+                    isVolatile = global.isVolatile,
+                ),
+            )
+            global.constValue?.let { constSoFar[global.name] = it }
+            return
+        }
+        val loc = global.location
+        if (loc is DynamicAddress) {
+            val laterNames = fileScope.globals.drop(index + 1).map { it.name }.toSet()
+            varRefs(loc.expr).firstOrNull { it.name in laterNames }?.let {
+                throw SemaException("initialiser references a global that is not yet initialised")
+            }
+            val addrType = checkExpr(loc.expr, Types.uword)
+            if (!isConstantExpr(loc.expr)) {
+                throw SemaException("Dynamic address is only allowed on local declarations", global.line)
+            }
+            if (!sameType(addrType, Types.uword)) {
+                throw SemaException("Fixed address must be uword, not $addrType", global.line)
+            }
+            val folded = ConstFolder.fold(loc.expr, constMapForExpr(loc.expr), emptyMap()) as? ConstValue.IntValue
+                ?: throw SemaException("Fixed address must be a constant expression", global.line)
+            val addr = ConstOps.signedOrUnsigned(folded)
+            if (addr !in 0L..65535L) {
+                throw SemaException("Fixed address out of range: $addr", global.line)
+            }
+            global.location = if (loc.isArray) FixedArray(addr.toInt()) else FixedAddress(addr.toInt())
         }
         val declared = global.declaredType
         // Resolve the annotation first: a named enum is a ubyte alias, and
@@ -1100,6 +1558,7 @@ class TypeChecker {
             }
             is JoinWordsExpr -> { varRefs(expr.hi, out, shadowed); varRefs(expr.lo, out, shadowed) }
             is ArrayLiteral -> expr.elements.forEach { varRefs(it, out, shadowed) }
+            is MemberAccess -> varRefs(expr.receiver, out, shadowed)
             is StringTemplate -> expr.parts.forEach {
                 if (it is Ast.StringTemplate.Value) varRefs(it.expr, out, shadowed)
             }
@@ -1159,6 +1618,12 @@ class TypeChecker {
         }
         if (fn.isNaked && fn.isInline) {
             throw SemaException("A naked function cannot be inline: ${fn.name}")
+        }
+        // A naked handler has no prologue to reserve a software-stack frame
+        // and no epilogue to release it: a local would be placed at the
+        // interrupted program's stack pointer and overwrite its live frame.
+        if (fn.isNaked && containsLocalDecl(fn.body)) {
+            throw SemaException("A naked interrupt function cannot declare local variables: ${fn.name}")
         }
         if (fn.isExternal && fn.isNaked) {
             throw SemaException("An external function cannot be naked: ${fn.name}")
@@ -1224,6 +1689,48 @@ class TypeChecker {
             currentLabels = null
             currentThis = outerThis
         }
+    }
+
+    /**
+     * Whether [stmts] contain a local declaration anywhere, including inside
+     * an `if`/`when` used as an expression.
+     */
+    private fun containsLocalDecl(stmts: List<Stmt>): Boolean = stmts.any { s ->
+        when (s) {
+            is LocalDecl -> true
+            is BlockStmt -> containsLocalDecl(s.body)
+            is IfStmt ->
+                containsLocalDeclInExpr(s.cond) || containsLocalDecl(s.then) || containsLocalDecl(s.otherwise)
+            is WhileStmt -> containsLocalDeclInExpr(s.cond) || containsLocalDecl(s.body)
+            is WhenStmt ->
+                (s.subject?.let(::containsLocalDeclInExpr) == true) ||
+                    s.entries.any { entry -> entry.conditions.any(::containsLocalDeclInExpr) || containsLocalDecl(entry.body) }
+            is ExprStmt -> containsLocalDeclInExpr(s.expr)
+            is ReturnStmt -> s.value?.let(::containsLocalDeclInExpr) == true
+            else -> false
+        }
+    }
+
+    private fun containsLocalDeclInExpr(e: Expr): Boolean = when (e) {
+        is IfExpr -> containsLocalDeclInExpr(e.cond) || containsLocalDecl(e.then) || containsLocalDecl(e.otherwise)
+        is WhenExpr ->
+            (e.subject?.let(::containsLocalDeclInExpr) == true) ||
+                e.entries.any { entry -> entry.conditions.any(::containsLocalDeclInExpr) || containsLocalDecl(entry.body) }
+        is UnaryOp -> containsLocalDeclInExpr(e.operand)
+        is BinaryOp -> containsLocalDeclInExpr(e.left) || containsLocalDeclInExpr(e.right)
+        is Call -> containsLocalDeclInExpr(e.callee) || e.args.any(::containsLocalDeclInExpr)
+        is Assign -> containsLocalDeclInExpr(e.target) || containsLocalDeclInExpr(e.value)
+        is ArrayAccess -> containsLocalDeclInExpr(e.array) || containsLocalDeclInExpr(e.index)
+        is MemberAccess -> containsLocalDeclInExpr(e.receiver)
+        is Convert -> containsLocalDeclInExpr(e.value)
+        is AsmExpr -> e.args.any(::containsLocalDeclInExpr)
+        is AddrOf -> containsLocalDeclInExpr(e.target)
+        is SliceExpr -> containsLocalDeclInExpr(e.array) || containsLocalDeclInExpr(e.offset)
+        is RotateExpr -> containsLocalDeclInExpr(e.value) || (e.count != null && containsLocalDeclInExpr(e.count))
+        is JoinWordsExpr -> containsLocalDeclInExpr(e.hi) || containsLocalDeclInExpr(e.lo)
+        is ArrayLiteral -> e.elements.any(::containsLocalDeclInExpr)
+        is StringTemplate -> e.parts.any { it is Ast.StringTemplate.Value && containsLocalDeclInExpr(it.expr) }
+        else -> false
     }
 
     /**
@@ -1533,6 +2040,10 @@ class TypeChecker {
     // ---- statements -------------------------------------------------------
 
     private fun checkStmt(stmt: Stmt) {
+        if (stmt is LocalDecl && stmt.isConst) {
+            checkLocalConst(stmt)
+            return
+        }
         when (stmt) {
             is LocalDecl -> {
                 val loc = stmt.location
@@ -1540,6 +2051,15 @@ class TypeChecker {
                     val addrType = checkExpr(loc.expr, Types.uword)
                     if (!sameType(addrType, Types.uword)) {
                         throw SemaException("Dynamic address must be uword, not $addrType", stmt.line)
+                    }
+                    if (isConstantExpr(loc.expr)) {
+                        val folded = ConstFolder.fold(loc.expr, constMapForExpr(loc.expr), emptyMap()) as? ConstValue.IntValue
+                        if (folded != null) {
+                            val addr = ConstOps.signedOrUnsigned(folded)
+                            if (addr in 0L..65535L) {
+                                stmt.location = if (loc.isArray) FixedArray(addr.toInt()) else FixedAddress(addr.toInt())
+                            }
+                        }
                     }
                 }
                 val declared = stmt.declaredType
@@ -2009,6 +2529,21 @@ class TypeChecker {
      * declaration of the name.
      */
     private fun lookup(name: String): Symbol? {
+        val activeConstScope = resolvingConstantsScope
+        if (activeConstScope != null) {
+            val localSym = scope.lookup(name)
+            if (localSym is Symbol.DataSymbol) return localSym
+            findVisibleGlobal(name, activeConstScope)?.let { (global, ownerScope) ->
+                if (global.isConst || global.enumDecl != null) {
+                    ensureConstGlobalResolved(global, ownerScope)
+                } else if (global.type.kind == TypeKind.UNIT) {
+                    // A non-const global without a type annotation has not been checked yet;
+                    // reject constant usage directly instead of leaking `unit` into expression typing.
+                    throw SemaException("A const declaration must be initialised with a constant expression", global.line)
+                }
+                return dataSymbolFor(global, ownerScope.mangledPrefix)
+            }
+        }
         val symbol = scope.lookup(name)
         val program = program ?: return symbol
         val existingFns = when (symbol) {
@@ -2173,6 +2708,37 @@ class TypeChecker {
                 // count takes the value's type: the count must fit the width.
                 leftType = checkExpr(left, null)
                 rightType = checkExpr(right, leftType)
+            }
+            !isShift && isContextualIntLiteral(left) && isContextualIntLiteral(right) -> {
+                val lt = checkExpr(left, null)
+                val rt = checkExpr(right, null)
+                if (lt.kind != rt.kind && lt.isInteger && rt.isInteger) {
+                    val rv = literalValue(right)
+                    val lv = literalValue(left)
+                    val rFitsL = if (bitwise) fitsWidth(rv, lt) else fits(rv, lt)
+                    val lFitsR = if (bitwise) fitsWidth(lv, rt) else fits(lv, rt)
+                    when {
+                        rFitsL && !lFitsR -> {
+                            leftType = lt
+                            rightType = checkExpr(right, lt)
+                        }
+                        lFitsR && !rFitsL -> {
+                            rightType = rt
+                            leftType = checkExpr(left, rt)
+                        }
+                        rFitsL -> {
+                            leftType = lt
+                            rightType = checkExpr(right, lt)
+                        }
+                        else -> {
+                            leftType = lt
+                            rightType = rt
+                        }
+                    }
+                } else {
+                    leftType = lt
+                    rightType = rt
+                }
             }
             else -> {
                 leftType = checkExpr(left, null)
@@ -2962,10 +3528,26 @@ class TypeChecker {
         if (receiver is VarRef) {
             val symbol = lookup(receiver.name)
             if (symbol is Symbol.EnumSymbol) {
-                val entry = symbol.decl.entries.firstOrNull { it.name == expr.name }
-                    ?: throw SemaException("Unknown enum entry ${expr.name} in ${symbol.decl.name}")
+                val decl = symbol.decl
+                if (decl in visitingEnums) {
+                    if (decl !== currentResolvingEnum) {
+                        throw SemaException("Circular constant dependency involving ${decl.name}", expr.receiver.let { decl.line })
+                    }
+                    val entry = decl.entries.firstOrNull { it.name == expr.name }
+                        ?: throw SemaException("Unknown enum entry ${expr.name} in ${decl.name}")
+                    val resolvedSet = resolvedEnumEntries[decl]
+                    if (resolvedSet == null || entry !in resolvedSet) {
+                        throw SemaException("Enum entry ${decl.name}.${expr.name} is not yet defined", entry.line)
+                    }
+                    expr.enumValue = entry.value
+                    expr.type = decl.type
+                    return expr.type
+                }
+                ensureNamedEnumResolved(decl)
+                val entry = decl.entries.firstOrNull { it.name == expr.name }
+                    ?: throw SemaException("Unknown enum entry ${expr.name} in ${decl.name}")
                 expr.enumValue = entry.value
-                expr.type = Types.ubyte
+                expr.type = decl.type
                 return expr.type
             }
         }

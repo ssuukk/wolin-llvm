@@ -28,4 +28,12 @@ class EnumGrammarTest {
     @Test fun `newlines and a trailing comma parse`() {
         assertTrue(parse("enum Status {\n    IDLE,\n    BUSY = 0x10,\n    DONE,\n}"))
     }
+
+    @Test fun `a typed named enum parses`() {
+        assertTrue(parse("enum VicReg : uword { BORDER = 0xd020, BG0 = VIC_BASE + 0x21 }"))
+    }
+
+    @Test fun `a typed anonymous enum parses`() {
+        assertTrue(parse("enum : uword { BORDER = 0xd020, BG0 }"))
+    }
 }

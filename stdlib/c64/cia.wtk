@@ -168,7 +168,7 @@ enum TimerBClock {
     SYSTEM_CLOCK = 0x00,
     CNT_PIN = 0x20,
     TIMER_A = 0x40,
-    TIMER_A_AND_CNT = 0x60
+    TIMER_A_AND_CNT = CNT_PIN | TIMER_A
 }
 
 // The interrupt sources of the interrupt control register, in the same
@@ -185,7 +185,8 @@ enum CiaInterruptSource {
     TIMER_B = 0x02,
     ALARM = 0x04,
     SERIAL = 0x08,
-    FLAG = 0x10
+    FLAG = 0x10,
+    ALL = TIMER_A | TIMER_B | ALARM | SERIAL | FLAG
 }
 
 // The interrupt mask register's fill bit, in bit 7.

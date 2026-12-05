@@ -41,4 +41,21 @@ class AddressPointerIrTest {
         assertTrue(out.contains("load volatile i8"), out)
         assertTrue(out.contains("store volatile i8"), out)
     }
+
+    @Test fun `global and local constant-expression addresses fold to fixed inttoptr`() {
+        val out = ir("""
+            const val VIC_BASE: uword = 0xd000
+            enum VicReg : uword { BORDER = VIC_BASE + 0x20 }
+            var border: ubyte^VicReg.BORDER
+            var bg0: ubyte^(VIC_BASE + 0x21)
+            fun main() {
+                var localBorder: ubyte^VicReg.BORDER = 6
+                border = 1
+                bg0 = localBorder
+                while (true) {}
+            }
+        """.trimIndent())
+        assertTrue(out.contains("inttoptr i64 53280 to i8*"), out)
+        assertTrue(out.contains("inttoptr i64 53281 to i8*"), out)
+    }
 }

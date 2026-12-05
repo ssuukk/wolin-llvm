@@ -2,6 +2,10 @@ package wolin
 
 import c64.kernal.*
 
+const val SCREEN_COLS: ubyte = 40
+const val SCREEN_ROWS: ubyte = 25
+const val SCREEN_SIZE: uword = SCREEN_COLS.toUword() * SCREEN_ROWS.toUword()
+
 var screen: ubyte[uword]^0x0400
 var colorRam: ubyte[uword]^0xd800
 
@@ -51,7 +55,7 @@ fun screenCode(p: ubyte): ubyte {
 fun printAt(row: ubyte, col: ubyte, s: string, color: ubyte) {
     var i: ubyte = 0
     while (s[i] != 0) {
-        val at = row.toUword() * 40 + col.toUword() + i.toUword()
+        val at = row.toUword() * SCREEN_COLS.toUword() + col.toUword() + i.toUword()
         screen[at] = screenCode(s[i])
         colorRam[at] = color
         i++

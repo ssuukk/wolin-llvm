@@ -50,4 +50,23 @@ class EnumIrTest {
         """)
         assertTrue(ir.contains("global i8 5"), ir)
     }
+
+    @Test fun `a uword enum entry inlines as i16 with no storage`() {
+        val ir = emitIr("""
+            const val VIC_BASE: uword = 0xd000
+            enum VicReg : uword {
+                BORDER = VIC_BASE + 0x20,
+                BG0,
+            }
+            fun main() {
+                var reg: VicReg = VicReg.BG0
+                var out: uword^0x400 = 0
+                out = reg
+                while (true) {}
+            }
+        """)
+        assertTrue(ir.contains("store i16 53281"), ir)
+        assertFalse(ir.contains("VicReg"), ir)
+        assertFalse(ir.contains("BORDER"), ir)
+    }
 }

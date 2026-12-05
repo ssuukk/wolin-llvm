@@ -2,6 +2,7 @@ package pl.qus.wolin.ast
 
 import pl.qus.wolin.sema.ConstValue
 import pl.qus.wolin.sema.Symbol
+import pl.qus.wolin.sema.Types
 import pl.qus.wolin.sema.WolinType
 
 /**
@@ -77,23 +78,24 @@ sealed interface Ast {
 
     /**
      * A simple enum declaration. A null [name] is anonymous: its entries are
-     * file-scope ubyte constants. A named enum is a type name plus entries
-     * accessed as `Name.ENTRY`; the name is a `ubyte` alias.
+     * file-scope constants of [type]. A named enum is a type name plus entries
+     * accessed as `Name.ENTRY`; the name is an alias for [type] (`ubyte` by default).
      *
-     * The builder computes every entry's value, so the checker never sees a
-     * non-literal enum expression.
+     * The checker evaluates every entry's constant expression and autonumbering.
      */
     data class EnumDecl(
         val name: String?,
         val entries: List<EnumEntry>,
         val line: Int? = null,
+        val type: WolinType = Types.ubyte,
     ) : Ast
 
-    /** One simple-enum entry: a name and its compile-time ubyte value. */
+    /** One simple-enum entry: a name, optional expression, and its compile-time value. */
     data class EnumEntry(
         val name: String,
-        val value: Int,
+        var value: Long = 0,
         val line: Int? = null,
+        val init: Expr? = null,
     ) : Ast
 
     /** One member of a struct declaration: either a named field or explicit padding. */
@@ -168,7 +170,7 @@ sealed interface Ast {
         val name: String,
         var type: WolinType,
         var init: Expr?,
-        val location: Location?,
+        var location: Location?,
         /** `val` declarations cannot be assigned to. */
         val isVal: Boolean = false,
         /** The type as written in the source, or null when there was none. */
@@ -178,10 +180,14 @@ sealed interface Ast {
         /** The source line of the declaration, for error messages. */
         val line: Int? = null,
         /**
-         * The value of an anonymous simple-enum entry: inlined as an i8
+         * The value of an anonymous simple-enum entry: inlined as a compile-time
          * constant and never stored. Null for ordinary globals.
          */
-        val enumValue: Int? = null,
+        var enumValue: Long? = null,
+        /** For an anonymous enum entry before checking, the enclosing enum declaration. */
+        val enumDecl: EnumDecl? = null,
+        /** For an anonymous enum entry before checking, the entry node in [enumDecl]. */
+        val enumEntry: EnumEntry? = null,
         /**
          * A `const` declaration: a compile-time constant. Its value is
          * inlined at every use and the declaration has no storage.
@@ -285,7 +291,7 @@ sealed interface Ast {
         /** The struct the field belongs to, filled by the checker. */
         var owner: StructDecl? = null,
         /** The value of a named enum entry access, filled by the checker. */
-        var enumValue: Int? = null,
+        var enumValue: Long? = null,
     ) : Expr
     data class Assign(val target: Expr, val value: Expr, override var type: WolinType, val op: String = "=") : Expr
     data class FunctionLit(
@@ -305,7 +311,7 @@ sealed interface Ast {
         var type: WolinType,
         var init: Expr?,
         val isVal: Boolean,
-        val location: Location? = null,
+        var location: Location? = null,
         /** The type as written in the source, or null when there was none. */
         val declaredType: WolinType? = null,
         /** The source line of the declaration, for error messages. */

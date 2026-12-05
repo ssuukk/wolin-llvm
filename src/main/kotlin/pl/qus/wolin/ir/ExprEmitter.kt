@@ -484,7 +484,7 @@ class ExprEmitter(
             return b.instr(IrType.I16, "ptrtoint i8* @\"$target\" to i16")
         }
         (resolved[e] as? Symbol.DataSymbol)?.enumValue?.let { value ->
-            return IrValue(value.toString(), IrType.I8)
+            return IrValue(ConstValue.IntValue(value, e.type).spelling, TypeMapper.ir(e.type))
         }
         // A scalar `const` is a compile-time alias for a literal: the value is
         // inlined here, and the declaration has no storage to load from.
@@ -1165,7 +1165,9 @@ class ExprEmitter(
     }
 
     private fun emitMemberAccess(e: MemberAccess): IrValue {
-        e.enumValue?.let { return IrValue(it.toString(), IrType.I8) }
+        e.enumValue?.let { value ->
+            return IrValue(ConstValue.IntValue(value, e.type).spelling, TypeMapper.ir(e.type))
+        }
         if (e.owner == null && (e.name == "lo" || e.name == "hi")) {
             val recv = emit(e.receiver)
             val srcTy = recv.type

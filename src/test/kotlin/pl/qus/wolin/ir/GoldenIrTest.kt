@@ -260,9 +260,11 @@ class GoldenIrTest {
             }
         """.trimIndent()
         val ir2 = CompilerPipeline().compileToIr(address, "t.wtk")
-        assertTrue(ir2.contains("attributes #0 = { \"interrupt\" }"), "body must carry interrupt attribute:\n$ir2")
-        assertTrue(ir2.contains("attributes #1 = { naked }"), "wrapper must be naked:\n$ir2")
-        assertTrue(ir2.contains("define internal void @\"t.h2$.__body\"() #0"), ir2)
+        // A handler that allocates no stack frame needs no trampoline: the
+        // KERNAL already saved A/X/Y, so a leaf function can tail-jump.
+        assertFalse(ir2.contains(".__body"), ir2)
+        assertFalse(ir2.contains("attributes #0 = { \"interrupt\" }"), ir2)
+        assertTrue(ir2.contains("define void @\"t.h2$\"()"), ir2)
         assertTrue(ir2.contains("jmp \$\$ea31"), ir2)
     }
 

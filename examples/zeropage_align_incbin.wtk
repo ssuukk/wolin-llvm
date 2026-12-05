@@ -35,6 +35,8 @@ var alignedBuffer: ubyte[64]
 val previewHeader: ubyte[] = incbin("ball_sprite.bin", 0, 12)
 
 // Binary sprite embedded directly at VIC-II block $C0 ($3000) via compact loop init.
+const val SPRITE_ADDR: uword = 0x3000
+const val SPRITE_BLOCK: ubyte = (SPRITE_ADDR / 64).toUbyte()
 var sprite0Shape: ubyte[64]^0x3000 = incbin("ball_sprite.bin")
 var sprite0Ptr: ubyte^0x07f8
 
@@ -45,7 +47,7 @@ fun main() {
     spriteColor0 = Color.YELLOW
     sprite0X = 160
     sprite0Y = Y_TABLE[0]
-    sprite0Ptr = 0xc0 // block 192 * 64 = $3000
+    sprite0Ptr = SPRITE_BLOCK // block 192 * 64 = $3000
 
     val zpAddr: uword = addrOf(frame)
     val lutAddr: uword = addrOf(Y_TABLE)

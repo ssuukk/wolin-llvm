@@ -133,7 +133,7 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
                 b.endFunction()
                 continue
             }
-            if (fn.isInterrupt && fn.returnAt.isNotEmpty()) {
+            if (fn.isInterrupt && fn.returnAt.isNotEmpty() && !canEmitLeafIrq(fn)) {
                 emitInterruptWithReturnAt(fn, params, program, mangledPrefix, constants, stmt)
                 continue
             }
@@ -617,6 +617,73 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
 
     private fun hasPlainReturnOrFallthrough(stmts: List<Stmt>): Boolean =
         containsReturnStmt(stmts) || canFallThrough(stmts)
+
+    /**
+     * Whether a `return@` interrupt handler can be emitted as a leaf function
+     * behind the KERNAL's own register save.
+     *
+     * The KERNAL pushes A/X/Y before it dispatches `$0314`, so a handler that
+     * allocates no stack frame can tail-jump straight to its exit address:
+     * no interrupt prologue and no trampoline. This keeps the handler short
+     * enough for raster work, where the cycle the first VIC write lands on
+     * decides whether a split starts at the left edge or midway across a line.
+     *
+     * A handler that allocates storage (locals, interpolation buffers, trait
+     * cells, delayed flag writes) would leak that frame on the tail jump, so
+     * it keeps the trampoline that unwinds the frame before jumping.
+     */
+    private fun canEmitLeafIrq(fn: FunDecl): Boolean {
+        if (fn.returnAt.map { it.address }.distinct().size != 1) return false
+        if (hasPlainReturnOrFallthrough(fn.body)) return false
+        return !usesStack(fn.body)
+    }
+
+    /** Whether a handler statement allocates storage that a tail jump would leak. */
+    private fun usesStack(stmts: List<Stmt>): Boolean = stmts.any { s ->
+        when (s) {
+            is LocalDecl -> true
+            is BlockStmt -> usesStack(s.body)
+            is IfStmt -> usesStackExpr(s.cond) || usesStack(s.then) || usesStack(s.otherwise)
+            is WhileStmt -> usesStackExpr(s.cond) || usesStack(s.body)
+            is WhenStmt ->
+                (s.subject?.let(::usesStackExpr) == true) ||
+                    s.entries.any { entry -> entry.conditions.any(::usesStackExpr) || usesStack(entry.body) }
+            is ExprStmt -> usesStackExpr(s.expr)
+            is ReturnStmt -> s.value?.let(::usesStackExpr) == true
+            else -> false
+        }
+    }
+
+    /** Whether an expression allocates storage that a tail jump would leak. */
+    private fun usesStackExpr(e: Expr): Boolean {
+        if (e.type.kind == TypeKind.TRAIT) return true
+        return when (e) {
+            is IfExpr -> usesStackExpr(e.cond) || usesStack(e.then) || usesStack(e.otherwise)
+            is WhenExpr ->
+                (e.subject?.let(::usesStackExpr) == true) ||
+                    e.entries.any { entry -> entry.conditions.any(::usesStackExpr) || usesStack(entry.body) }
+            is UnaryOp -> usesStackExpr(e.operand)
+            is BinaryOp -> usesStackExpr(e.left) || usesStackExpr(e.right)
+            is Call -> usesStackExpr(e.callee) || e.args.any(::usesStackExpr)
+            // A non-constant flag write goes through a scratch slot.
+            is Assign ->
+                usesStackExpr(e.target) || usesStackExpr(e.value) ||
+                    (e.target.type.kind == TypeKind.BOOL && e.value !is BoolLit)
+            is ArrayAccess -> usesStackExpr(e.array) || usesStackExpr(e.index)
+            is MemberAccess -> usesStackExpr(e.receiver)
+            is Convert -> usesStackExpr(e.value)
+            is AsmExpr -> e.args.any(::usesStackExpr)
+            is AddrOf -> usesStackExpr(e.target)
+            is SliceExpr -> usesStackExpr(e.array) || usesStackExpr(e.offset)
+            // The rotate helper parks the count in an alloca.
+            is RotateExpr -> true
+            is JoinWordsExpr -> usesStackExpr(e.hi) || usesStackExpr(e.lo)
+            is ArrayLiteral -> e.elements.any(::usesStackExpr)
+            is StringTemplate -> true
+            is FunctionLit -> true
+            else -> false
+        }
+    }
 
     private fun containsReturnStmt(stmts: List<Stmt>): Boolean = stmts.any { s ->
         when (s) {

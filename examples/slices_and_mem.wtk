@@ -11,6 +11,12 @@ package demo.slices
 import c64.vic.*
 import wolin.*
 
+const val VIC_BASE: uword = 0xd000
+enum VicAddr : uword {
+    BORDER = VIC_BASE + 0x20,
+    BG0
+}
+
 var screen: ubyte[uword, 1000]^0x0400
 var colorRam: ubyte[uword, 1000]^0xd800
 var scratchRow: ubyte[40]
@@ -31,9 +37,9 @@ fun main() {
     val vicBase: uword = 0xd000
     var border: ubyte^(vicBase + 0x0020) = Color.BLACK
 
-    // Use stdlib/wolin/mem.wtk inline helpers (`peek` / `poke`).
-    poke(0xd021, Color.BLUE)
-    val bg: ubyte = peek(0xd021)
+    // Use stdlib/wolin/mem.wtk inline helpers (`peek` / `poke`) with `: uword` enum address.
+    poke(VicAddr.BG0, Color.BLUE)
+    val bg: ubyte = peek(VicAddr.BG0)
 
     // Fill one RAM buffer and slice directly into rows 5 and 6 of screen RAM.
     fillSpan(scratchRow, 40, 42) // '*' screen code

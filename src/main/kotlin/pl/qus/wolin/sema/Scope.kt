@@ -24,7 +24,7 @@ sealed class Symbol {
          */
         val prefix: String = "",
         /** The value of an anonymous enum entry, inlined instead of loaded. */
-        val enumValue: Int? = null,
+        val enumValue: Long? = null,
         /**
          * The compile-time value of a `const` declaration, inlined at every
          * use instead of loaded. Null for an ordinary variable.

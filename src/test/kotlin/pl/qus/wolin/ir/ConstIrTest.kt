@@ -90,4 +90,23 @@ class ConstIrTest {
         """)
         assertFalse(ir.contains("MAX"), ir)
     }
+
+    @Test fun `a constant expression is folded and inlined with no storage`() {
+        val ir = emitIr("""
+            const val VIC_BASE: uword = 0xd000
+            const val BORDER = VIC_BASE + 0x20
+            fun main() {
+                const val OFFSET: uword = 1
+                const val BG0 = BORDER + OFFSET
+                var out: uword^0x400 = 0
+                out = BG0
+                while (true) {}
+            }
+        """)
+        assertTrue(ir.contains("store volatile i16 53281"), ir)
+        assertFalse(ir.contains("VIC_BASE"), ir)
+        assertFalse(ir.contains("BORDER"), ir)
+        assertFalse(ir.contains("OFFSET"), ir)
+        assertFalse(ir.contains("BG0"), ir)
+    }
 }

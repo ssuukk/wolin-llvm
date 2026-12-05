@@ -159,7 +159,8 @@ enum SpriteMask {
     SPRITE4 = 0x10,
     SPRITE5 = 0x20,
     SPRITE6 = 0x40,
-    SPRITE7 = 0x80
+    SPRITE7 = 0x80,
+    ALL = SPRITE0 | SPRITE1 | SPRITE2 | SPRITE3 | SPRITE4 | SPRITE5 | SPRITE6 | SPRITE7
 }
 
 // The interrupt sources of interruptEnable (IRQEN): bit 0 ERST (raster),
@@ -172,7 +173,8 @@ enum SpriteMask {
 enum InterruptSource {
     SPRITE_COLLISION = 0x04,
     SPRITE_BACKGROUND = 0x02,
-    RASTER = 0x01
+    RASTER = 0x01,
+    ALL = RASTER | SPRITE_BACKGROUND | SPRITE_COLLISION
 }
 
 // The interrupt flags of interruptStatus (IRQST): bit 0 IRST (raster),

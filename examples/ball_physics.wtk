@@ -21,14 +21,15 @@ import wolin.*
 
 // 10.6 fixed-point scale: 64 subpixels per screen pixel.
 const val FP_SHIFT: word = 6
-const val START_X_FP: word = 2048         // 32 px * 64
-const val START_Y_FP: word = 5888         // 92 px * 64 (below HUD)
-const val MIN_X_FP: word = 1408           // 22 px * 64 (ball left edge at border x=24)
-const val MAX_X_FP: word = 20608          // 322 px * 64 (ball right edge at border x=344)
-const val FLOOR_Y_FP: word = 13760        // 215 px * 64 (row 23 floor - 19px ball height)
-const val GRAVITY_FP: word = 12           // ~0.19 px/frame^2
-const val MIN_BOUNCE_VY: word = -40       // stop bouncing below ~0.63 px/frame
-const val MIN_ROLL_VX: word = 16          // stop rolling below 0.25 px/frame
+const val FP_SCALE: word = 1 shl FP_SHIFT
+const val START_X_FP: word = 32 * FP_SCALE
+const val START_Y_FP: word = 92 * FP_SCALE    // below HUD
+const val MIN_X_FP: word = 22 * FP_SCALE      // ball left edge at border x=24
+const val MAX_X_FP: word = 322 * FP_SCALE     // ball right edge at border x=344
+const val FLOOR_Y_FP: word = 215 * FP_SCALE   // row 23 floor - 19px ball height
+const val GRAVITY_FP: word = 12               // ~0.19 px/frame^2
+const val MIN_BOUNCE_VY: word = -40           // stop bouncing below ~0.63 px/frame
+const val MIN_ROLL_VX: word = 16              // stop rolling below 0.25 px/frame
 
 const val MASS_MIN: ubyte = 1
 const val MASS_MAX: ubyte = 9

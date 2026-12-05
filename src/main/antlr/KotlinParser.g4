@@ -71,7 +71,7 @@ classDeclaration
     ;
 
 enumDeclaration
-    : ENUM NL* simpleIdentifier? NL* enumValueBody
+    : ENUM NL* simpleIdentifier? (NL* COLON NL* type)? NL* enumValueBody
     ;
 
 enumValueBody

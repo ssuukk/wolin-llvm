@@ -7,6 +7,8 @@ import c64.vic.*
 import c64.cia.*
 
 const val IRQ_MASK: ubyte = 0xff
+const val SPRITE0_ADDR: uword = 0x3000
+const val SPRITE0_BLOCK: ubyte = (SPRITE0_ADDR / 64).toUbyte()
 
 var interruptRoutineVector: uword^0x314 // this is C64 raster interrupt vector
 var maskInterrupts: bool^CPU.I
@@ -15,7 +17,7 @@ var maskInterrupts: bool^CPU.I
 // sprite0Shape below is initialised.
 var sprite0Pointer: ubyte^2040
 
-var sprite0Shape: ubyte[ubyte]^0x3000 = [
+var sprite0Shape: ubyte[ubyte]^SPRITE0_ADDR = [
     0b00000000, 0b11111110, 0b00000000,
     0b00000011, 0b11111111, 0b10000000,
     0b00000111, 0b11111111, 0b11000000,
@@ -41,6 +43,10 @@ var sprite0Shape: ubyte[ubyte]^0x3000 = [
 
 fun onRasterGoto(line: ubyte, proc: uword) {
     interruptRoutineVector = proc
+    // The compare line is 8-bit: clear RST8 ($d011 bit 7). Reading $d011
+    // returns the current raster bit 8, so an OR-style update after line 255
+    // would otherwise latch a compare line of 256+ and stop raster IRQs.
+    controlRegister1 .= Control1.RST8
     rasterCounter = line
 }
 
@@ -51,7 +57,7 @@ fun prepareSprite() {
     sprite0X = 100
     sprite0Y = 30
     spriteColor0 = Color.BLACK // black, like the source balloon
-    sprite0Pointer = 0xc0 // block 0xC0 -> sprite 0 shape at $3000
+    sprite0Pointer = SPRITE0_BLOCK // block 0xC0 -> sprite 0 shape at $3000
 }
 
 fun openBorder() {
@@ -102,11 +108,7 @@ interrupt fun backgroundToBlue() {
 
 fun main() {
     maskInterrupts = true // Suspend interrupts during init
-    cia1InterruptControl = CiaInterruptSource.TIMER_A |
-        CiaInterruptSource.TIMER_B |
-        CiaInterruptSource.ALARM |
-        CiaInterruptSource.SERIAL |
-        CiaInterruptSource.FLAG // bit 7 clear, so every source is disabled
+    cia1InterruptControl = CiaInterruptSource.ALL // bit 7 clear, so every source is disabled
 
     prepareSprite()
     openBorder()

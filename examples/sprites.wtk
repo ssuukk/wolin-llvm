@@ -87,6 +87,10 @@ var arrow: ubyte[ubyte]^0x2040 = [
     0b00000000, 0b00000000, 0b00000001
 ]
 
+const val SPRITE0_ADDR: uword = 0x2000
+const val SPRITE0_BLOCK: ubyte = (SPRITE0_ADDR / 64).toUbyte()
+const val SPRITE1_BLOCK: ubyte = SPRITE0_BLOCK + 1
+
 fun main() {
     // Set sprite pointers. The VIC-II reads 8 pointer bytes from the
     // 8 bytes after the 1000-byte screen matrix. With screen base
@@ -94,23 +98,23 @@ fun main() {
     // number; data address = block * 64 within the current VIC bank.
     //   block 0x80 -> $2000 (sprite 0: smiley)
     //   block 0x81 -> $2040 (sprite 1: arrow)
-    screen[0x3F8] = 0x80
-    screen[0x3F9] = 0x81
+    screen[0x3F8] = SPRITE0_BLOCK
+    screen[0x3F9] = SPRITE1_BLOCK
 
     clearScreen()
-    printAt(16, 0, "SPRITE 0: 1-COLOR SMILEY", 7)
-    printAt(20, 0, "SPRITE 1: MULTICOLOR ARROW", 7)
+    printAt(16, 0, "SPRITE 0: 1-COLOR SMILEY", Color.YELLOW)
+    printAt(20, 0, "SPRITE 1: MULTICOLOR ARROW", Color.YELLOW)
 
-    borderColor = 1
-    backgroundColor0 = 2
-    backgroundColor1 = 3
-    backgroundColor2 = 4
-    backgroundColor3 = 5 // the arrow shaft color: pair 01 -> $d025 (pink)
-    multicolorBackground1 = 7 // the arrow head color: pair 11 -> $d027
+    borderColor = Color.WHITE
+    backgroundColor0 = Color.RED
+    backgroundColor1 = Color.CYAN
+    backgroundColor2 = Color.PINK
+    backgroundColor3 = Color.GREEN // the arrow shaft color: pair 01 -> $d025 (pink)
+    multicolorBackground1 = Color.YELLOW // the arrow head color: pair 11 -> $d027
 
-    spriteColor0 = 7 // the smiley: yellow
-    spriteEnable = 3 // sprites 0 and 1
-    spriteMulticolor = 0x02 // bit 1: sprite 2 (sprite 1 zero-based) in multicolor
+    spriteColor0 = Color.YELLOW // the smiley: yellow
+    spriteEnable = SpriteMask.SPRITE0 | SpriteMask.SPRITE1 // sprites 0 and 1
+    spriteMulticolor = SpriteMask.SPRITE1 // bit 1: sprite 1 in multicolor
     sprite0X = 100
     sprite0Y = 100
     sprite1X = 200

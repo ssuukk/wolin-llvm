@@ -82,6 +82,7 @@ volatile var flag: bool = false // volatile loads and stores (e.g. IRQ-shared)
 const val MAX: ubyte = 5      // compile-time constant: no storage, inlined at every use
 enum { PENDING = 0, RUNNING = 5 }    // anonymous ubyte constants
 enum Status { PENDING, RUNNING = 5 } // named; Status.PENDING, Status is a ubyte alias
+enum VicReg : uword { BORDER = 0xd020, BG0 } // typed enum (any integer type)
 fun f(a: ubyte, b: ubyte): ubyte { return a + b }
 fun f()                       // no return type = unit
 inline fun fast(x: ubyte): ubyte = x + 1    // alwaysinline in LLVM IR
@@ -120,37 +121,44 @@ var addr: uword = f           // f's address; computed in the init function
 ### Constants
 
 `const val` declares a **compile-time constant**: the value lives in no
-memory and on no stack, and every use of the name is the literal itself.
+memory and on no stack, and every use of the name is the folded constant value.
 
 ```kotlin
-const val MAX: ubyte = 5        // file scope
-const val LIMIT = 10            // the type is inferred: ubyte
-const val MASK: uword = 0xFF00  // any integer type
+const val VIC_BASE: uword = 0xd000
+const val BORDER = VIC_BASE + 0x20 // folded constant expression: uword 0xd020
+const val MAX: ubyte = 5           // file scope
+const val LIMIT = 10               // the type is inferred: ubyte
+const val MASK: uword = 0xFF00     // any integer type
 const val PI: float = 3.14
 const val ON: bool = true
 
 fun f() {
-    const val LOCAL: ubyte = 7  // a local constant: no stack slot
-    var x: ubyte = LOCAL        // inlined: 7
+    const val LOCAL: ubyte = 7     // a local constant: no stack slot
+    const val NEXT = LOCAL + 1     // local constant expression: 8
+    var x: ubyte = NEXT            // inlined: 8
 }
 ```
 
-- The initialiser of a scalar `const val` must be a **literal**: an integer,
-  a character, a boolean, a real, or a negated integer or real. A constant
-  expression such as `1 + 1` is not a literal and is rejected.
+- The initialiser of a scalar `const val` may be any **constant expression**
+  foldable at compile time: literals, earlier `const val`s (in the same file,
+  same package, or imported across files in any order), anonymous or named
+  `enum` entries, constant-index reads from `const val` arrays, unary/binary
+  arithmetic, bitwise, shift, comparison, and boolean operators, `.lo`/`.hi`,
+  `uword(hi, lo)`/`udword(hi, lo)`, `rol`/`ror`, and integer conversions.
+  Dependencies must be strictly constant (`var`, runtime `val`, parameters,
+  functions, and calls are rejected).
 - At **file scope**, `const val` also supports **arrays** of scalar element
-  types (`ubyte`, `byte`, `uword`, `word`, `bool`, `float`, or a named enum),
-  initialised with `[...]`, `"..."` (for `ubyte` elements), or a generator
-  `{ i -> ... }`. A `const val` array is emitted in `.rodata` (`constant`)
-  and its elements cannot be assigned to, incremented, or decremented.
-  Indexing a `const val` array with a constant index folds at compile time.
+  types (`ubyte`, `byte`, `uword`, `word`, `udword`, `dword`, `bool`, `float`,
+  or a named enum), initialised with `[...]`, `"..."` (for `ubyte` elements),
+  or a generator `{ i -> ... }`. A `const val` array is emitted in `.rodata`
+  (`constant`) and its elements cannot be assigned to, incremented, or
+  decremented. Indexing a `const val` array with a constant index folds at
+  compile time.
 - A scalar `const val`'s declared type must be `ubyte`, `byte`, `uword`,
-  `word`, `bool` or `float`. A `string`, a struct, a trait, or a local
-  `const val` array is rejected.
-- The literal's kind must match the type: an integer literal needs an
-  integer type, a character literal is always a `ubyte`, a real literal
-  needs `float`, a boolean literal needs `bool`. The value must fit the
-  type.
+  `word`, `udword`, `dword`, `bool`, `float`, or a named enum alias. A
+  `string`, a struct, a trait, or a local `const val` array is rejected.
+- An integer or character literal does not coerce to `float`, and a boolean
+  literal does not coerce to an integer type. Values must fit the target type.
 - A constant cannot be assigned to, incremented or decremented.
 - A constant cannot have a fixed address: a fixed address is storage.
 - Visibility follows the global rules: the declaring file, the same-package
@@ -163,34 +171,55 @@ annotation on a property.
 
 ### Enums
 
-`enum { … }` declares anonymous file-scope `ubyte` constants:
+`enum { … }` (or `enum : IntType { … }`) declares anonymous file-scope
+integer constants (`ubyte` by default):
 
 ```kotlin
+const val VIC_BASE: uword = 0xd000
 enum { PENDING = 0, RUNNING = 5, ERROR = 255 }
+enum : uword { BORDER = VIC_BASE + 0x20, BG0 }
 var state: ubyte = RUNNING
 ```
 
-`enum Name { … }` declares a named enum. Entries are accessed as
-`Name.ENTRY`, and `Name` is a **ubyte alias** in type position — not a
-distinct type:
+`enum Name { … }` (or `enum Name : IntType { … }`) declares a named enum.
+Entries are accessed as `Name.ENTRY`, and `Name` is an alias for the
+underlying integer type (`ubyte` by default) — not a distinct type:
 
 ```kotlin
 enum Status { PENDING, RUNNING = 5, ERROR = 255 }
+enum SpriteMask {
+    SPRITE0 = 0x01,
+    SPRITE1 = 0x02,
+    BOTH = SPRITE0 | SPRITE1,
+}
+enum VicReg : uword {
+    BORDER = VIC_BASE + 0x20,
+    BG0,
+}
 var state: Status = Status.RUNNING
 var raw: ubyte = state        // same type; no conversion
+var reg: VicReg = VicReg.BG0  // uword alias
 ```
 
-- Autonumber: the first entry is `0`; an entry without a value is the
+- **Underlying type:** optional `: Type` supports `ubyte` (default), `byte`,
+  `uword`, `word`, `udword`, and `dword`.
+- **Autonumber:** the first entry is `0`; an entry without a value is the
   previous value + 1; an explicit value resets the counter.
-- Values are integer literals in `0..255` (decimal, hex, binary).
-- Entries are `val`-like and occupy no storage: every use is an inline
-  `i8` constant. A global initialised from an entry is static data.
+- **Constant expressions:** entry values may be any compile-time constant
+  expression of the enum's underlying type, including references to earlier
+  `const val`s, other enums, and earlier entries of the same enum (both bare
+  `SPRITE0` and qualified `SpriteMask.SPRITE0`).
+- Values (explicit or autonumbered) must fit the underlying integer type
+  (`0..255` for `ubyte`, `0..65535` for `uword`, etc.).
+- Entries are `val`-like and occupy no storage: every use inlines the
+  constant at the underlying type's LLVM width (`i8`, `i16`, or `i32`). A
+  global initialised from an entry is static data.
 - Anonymous entries are visible to same-package files and through
   `import pkg.NAME` / `import pkg.*` like globals.
 - A named enum is imported by its name (`import lib.Status`) or through a
   package wildcard. Importing an entry directly is not supported.
-- Named entries are not bare constants: write `Status.RUNNING`, not
-  `RUNNING`.
+- Named entries are not bare constants outside the enum: write
+  `Status.RUNNING`, not `RUNNING`.
 - No local enums, no `enum class`, no enum-typed struct fields or
   trait/impl method signatures. There is no `when` exhaustiveness check.
 
@@ -700,7 +729,8 @@ fun pick(which: ubyte): Shape {   // a trait return
 
 ## Fixed addresses and hardware
 
-`var x: T^0xADDR` declares the variable *at* the address: reads and writes
+`var x: T^0xADDR` (or `^CONST_VAL`, `^(CONST_EXPR)`, `^Enum.ENTRY` of type `uword`)
+declares the variable *at* the address: reads and writes
 (including array element indexing and `++`/`--` on fixed-address arrays and
 fixed-address struct fields) are direct `volatile` loads and stores of the
 variable's width, and the variable has no storage of its own.
@@ -721,11 +751,12 @@ fun main() {
 
 ### Dynamic memory-attached variables (`^expr`) and `addrOf`
 
-Global `^0xADDR` declarations fix a variable at a compile-time constant
-address. Inside a function, a local `var` or `val` may instead attach to any
-runtime `uword` address expression via `^(expr)` (or `^ident`), and
-`addrOf(target)` obtains the `uword` address of an existing variable, array,
-struct field, or element:
+Global `^0xADDR` (and constant `uword` expression) declarations fix a variable
+at a compile-time constant address (folding to `FixedAddress`/`FixedArray` with
+no runtime pointer capture). Inside a function, a local `var` or `val` may
+instead attach to any runtime `uword` address expression via `^(expr)` (or
+`^ident`), and `addrOf(target)` obtains the `uword` address of an existing
+variable, array, struct field, or element:
 
 ```kotlin
 fun writeWordAt(addr: uword, value: uword) {
@@ -759,8 +790,8 @@ fun main() {
   fixed-address variable (`^0xD020`), dynamic `^expr` variable, array
   element (`arr[i]`), or struct field (`s.f`) and returns its `uword`
   address. Cannot take a `CPU.*` flag, `const` scalar, or function literal.
-- **Restrictions.** Runtime `^(expr)` is local-only (globals still require a
-  constant integer address), must type-check as `uword`, and cannot declare
+- **Restrictions.** Runtime `^(expr)` is local-only (globals require a
+  constant `uword` address), must type-check as `uword`, and cannot declare
   a `const`, `CPU.*`, or `string` variable.
 
 ### Placement attributes (`@zeropage`, `@align`, `@section`)
@@ -999,6 +1030,9 @@ and epilogue (emitting `naked` on the IR function). Normal fall-through and
 <address>`. Use `naked interrupt fun` for cycle-exact raster handlers where
 you explicitly save and restore only the registers you use in inline `asm`,
 or perform a minimal state transition with no C/Wolin register clobbers.
+A naked handler **cannot declare local variables**: with no prologue there
+is no software-stack frame to reserve or release, so a local would be placed
+at the interrupted program's stack pointer and overwrite its live frame.
 `naked` is rejected on non-interrupt functions (`"naked modifier is only
 allowed on interrupt functions"`) and cannot be combined with `inline`.
 
@@ -1414,8 +1448,10 @@ Errors are `SemaException`s with a message that names the problem:
 | `Unknown label X` | a labelled jump to a name that is not a label of the current function |
 | `Label X already defined` | the same label name declared twice in one function |
 | `Duplicate enum entry X` | two entries of one enum share a name |
-| `Enum value must be an integer literal` | an enum value that is not an integer literal |
-| `Enum value out of range` | an enum value outside 0..255, or autonumber past 255 |
+| `Enum underlying type must be an integer type, not T` / `An enum cannot have a fixed address` | non-integer/nullable `: Type` or `^addr` on an `enum` |
+| `Enum value must be a constant expression` / `Enum value must have type T, not U` | non-constant expression or type mismatch in an `enum` entry |
+| `Enum value out of range` | an enum value or autonumber outside the underlying integer type's range |
+| `Enum entry Y.X is not yet defined` / `Circular constant dependency involving X` | forward entry reference within an enum or cyclic `const val`/`enum` definitions |
 | `Duplicate enum X` | two visible named enums share a name |
 | `Enum name X is reserved` | the name is a built-in type or `CPU` |
 | `Unknown enum entry X in Y` | `Y.X` names no entry of enum `Y` |
@@ -1424,7 +1460,7 @@ Errors are `SemaException`s with a message that names the problem:
 | `A const declaration must be a val` | `const var x = 1` |
 | `A const declaration cannot have a fixed address` | `const val x: ubyte^0xd020 = 5` |
 | `A const declaration must have a scalar type` | a `const` of a `string`, an array, a struct or a trait |
-| `A const declaration must be initialised with a literal` | a `const` with no initialiser, or one that is not a literal |
+| `A const declaration must be initialised with a constant expression` | a `const` with no initialiser, a runtime dependency, or an unfoldable expression |
 | `A const declaration's type must match its value` | an integer literal on a `float`, a boolean literal on an integer type |
 | `Cannot increment a constant X` / `Cannot decrement a constant X` | `X++` or `X--` on a constant |
 | `Unsupported construct: property modifier '<kw>'` | a property modifier other than `const` or `volatile` |
@@ -1436,12 +1472,13 @@ Errors are `SemaException`s with a message that names the problem:
 | `An external function cannot be inline: X` / `An external function cannot be noinline: X` | `inline` or `noinline` on an `external fun` |
 | `An interrupt handler cannot be inline: X` | `inline` on an `interrupt fun` |
 | `naked modifier is only allowed on interrupt functions` | `naked` on a regular function or method |
+| `A naked interrupt function cannot declare local variables: X` | a `val`/`var` inside a `naked interrupt fun` |
 | `Abstract method X cannot be inline or noinline` | `inline` or `noinline` on a bodyless trait method |
 | `Inline asm must be a constant ASCII string literal` | `asm()` without a constant literal template |
 | `nop does not accept arguments` / `brk does not accept arguments` | arguments passed to `nop()` or `brk()` |
 | `addrOf expects 1 argument` / `Cannot take addrOf ...` | invalid `addrOf(...)` call or non-addressable target |
-| `Dynamic ^address is only supported on local variables` | `^expr` on a file-scope/global variable |
-| `Dynamic ^address must have type uword, got X` | `^expr` whose expression is not a `uword` |
+| `Dynamic address is only allowed on local declarations` | runtime `^expr` on a file-scope/global variable or struct field |
+| `Dynamic address must be uword, not X` / `Fixed address must be uword, not X` | `^expr` whose expression is not a `uword` |
 | `Unsized array type T[] can only be a parameter or local view` | `T[]` used on a global, struct field, return type, or uninitialised local |
 | `slice target must be an array, got X` / `slice offset must be an integer, got X` | non-array target or non-integer offset passed to `slice(...)` |
 | `@align requires 1 positive power-of-two integer argument` / `@align argument must be a positive power of two` | missing, non-constant, or non-power-of-two `@align(...)` argument |

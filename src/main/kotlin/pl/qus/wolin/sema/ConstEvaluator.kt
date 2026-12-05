@@ -259,7 +259,7 @@ object ConstEvaluator {
                     ?: throw SemaException("Non-finite float in array generator")
                 is BoolLit -> ConstValue.BoolValue(expr.value)
                 is VarRef -> evalVarRef(expr, scope)
-                is MemberAccess -> expr.enumValue?.let { ConstValue.IntValue(it.toLong(), expr.type) }
+                is MemberAccess -> expr.enumValue?.let { ConstValue.IntValue(it, expr.type) }
                     ?: if (expr.owner == null && (expr.name == "lo" || expr.name == "hi")) {
                         ConstOps.evalExtractPart(expr.name, evalExpr(expr.receiver, scope), expr.type)
                     } else {
