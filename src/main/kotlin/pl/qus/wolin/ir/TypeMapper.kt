@@ -13,6 +13,7 @@ object TypeMapper {
     fun ir(t: WolinType): IrType = when (t.kind) {
         TypeKind.UBYTE, TypeKind.BYTE -> IrType.I8
         TypeKind.UWORD, TypeKind.WORD -> IrType.I16
+        TypeKind.UDWORD, TypeKind.DWORD -> IrType.I32
         TypeKind.BOOL -> IrType.I1
         TypeKind.FLOAT -> IrType.Float
         TypeKind.UNIT -> IrType.Void

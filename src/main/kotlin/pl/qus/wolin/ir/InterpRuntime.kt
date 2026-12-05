@@ -16,6 +16,8 @@ object InterpRuntime {
     private const val APPEND_UBYTE = "__wolin_interp_append_ubyte"
     private const val APPEND_BYTE = "__wolin_interp_append_byte"
     private const val APPEND_WORD = "__wolin_interp_append_word"
+    private const val APPEND_UDWORD = "__wolin_interp_append_udword"
+    private const val APPEND_DWORD = "__wolin_interp_append_dword"
     private const val APPEND_BOOL = "__wolin_interp_append_bool"
 
     fun emit(used: Set<String>, includeFloat: Boolean): String {
@@ -33,6 +35,11 @@ object InterpRuntime {
                 }
                 APPEND_WORD -> {
                     need(APPEND_UWORD)
+                    need(APPEND_CHAR)
+                }
+                APPEND_UDWORD -> need(APPEND_CHAR)
+                APPEND_DWORD -> {
+                    need(APPEND_UDWORD)
                     need(APPEND_CHAR)
                 }
                 APPEND_BOOL -> need(APPEND_STRING)
@@ -58,6 +65,8 @@ object InterpRuntime {
         if (APPEND_UBYTE in needed) out.append(APPEND_UBYTE_FN).append('\n')
         if (APPEND_BYTE in needed) out.append(APPEND_BYTE_FN).append('\n')
         if (APPEND_WORD in needed) out.append(APPEND_WORD_FN).append('\n')
+        if (APPEND_UDWORD in needed) out.append(APPEND_UDWORD_FN).append('\n')
+        if (APPEND_DWORD in needed) out.append(APPEND_DWORD_FN).append('\n')
         if (APPEND_BOOL in needed) out.append(APPEND_BOOL_FN).append('\n')
         if (includeFloat) out.append(appendFloatRuntime())
         return out.toString().trimEnd()
@@ -199,6 +208,69 @@ object InterpRuntime {
           ret i16 %result
         positive:
           %resultpos = call i16 @$APPEND_UWORD(ptr %buf, i16 %pos, i16 %v)
+          ret i16 %resultpos
+        }
+    """.trimIndent()
+
+    private val APPEND_UDWORD_FN = """
+        define i16 @$APPEND_UDWORD(ptr %buf, i16 %pos, i32 %v) {
+        entry:
+          %zero = icmp eq i32 %v, 0
+          br i1 %zero, label %zero_block, label %find
+        zero_block:
+          %zpos = call i16 @$APPEND_CHAR(ptr %buf, i16 %pos, i8 48)
+          br label %done
+        find:
+          br label %find_loop
+        find_loop:
+          %d = phi i32 [ 1, %find ], [ %dnext, %grow ]
+          %limit = udiv i32 %v, 10
+          %le = icmp ule i32 %d, %limit
+          br i1 %le, label %grow, label %digits
+        grow:
+          %dnext = mul i32 %d, 10
+          br label %find_loop
+        digits:
+          %p = phi i16 [ %pos, %find_loop ], [ %pnext, %next ]
+          %rem = phi i32 [ %v, %find_loop ], [ %r, %next ]
+          %div = phi i32 [ %d, %find_loop ], [ %divnext, %next ]
+          br label %count
+        count:
+          %r = phi i32 [ %rem, %digits ], [ %rsub, %sub ]
+          %c = phi i32 [ 0, %digits ], [ %cnext, %sub ]
+          %enough = icmp ult i32 %r, %div
+          br i1 %enough, label %emit, label %sub
+        sub:
+          %rsub = sub i32 %r, %div
+          %cnext = add i32 %c, 1
+          br label %count
+        emit:
+          %ch = add i32 %c, 48
+          %ch8 = trunc i32 %ch to i8
+          %pnext = call i16 @$APPEND_CHAR(ptr %buf, i16 %p, i8 %ch8)
+          %last = icmp eq i32 %div, 1
+          br i1 %last, label %done, label %next
+        next:
+          %divnext = udiv i32 %div, 10
+          br label %digits
+        done:
+          %result = phi i16 [ %zpos, %zero_block ], [ %pnext, %emit ]
+          ret i16 %result
+        }
+    """.trimIndent()
+
+    private val APPEND_DWORD_FN = """
+        define i16 @$APPEND_DWORD(ptr %buf, i16 %pos, i32 %v) {
+        entry:
+          %neg = icmp slt i32 %v, 0
+          br i1 %neg, label %negative, label %positive
+        negative:
+          %mag = sub i32 0, %v
+          %signpos = call i16 @$APPEND_CHAR(ptr %buf, i16 %pos, i8 45)
+          %result = call i16 @$APPEND_UDWORD(ptr %buf, i16 %signpos, i32 %mag)
+          ret i16 %result
+        positive:
+          %resultpos = call i16 @$APPEND_UDWORD(ptr %buf, i16 %pos, i32 %v)
           ret i16 %resultpos
         }
     """.trimIndent()

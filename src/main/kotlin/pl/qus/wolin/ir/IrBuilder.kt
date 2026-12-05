@@ -128,6 +128,7 @@ class IrBuilder {
             IrType.Ptr -> "getelementptr i8, ptr null, i32 0"
             IrType.Void -> throw IllegalArgumentException("void has no value")
             is IrType.Array -> throw IllegalArgumentException("array types have no value form")
+            is IrType.Struct -> throw IllegalArgumentException("struct types have no scalar zero value")
         }
         return instr(type, text)
     }

@@ -59,16 +59,72 @@ class FixedAddressFunctionTest {
         assertEquals("Fixed address function f needs a CPU register parameter", e.message)
     }
 
-    @Test fun `a pair parameter is rejected`() {
+    @Test fun `pair parameters are accepted on uword`() {
+        typeChecker("fun setnam^0xffbd(len: ubyte^CPU.A, name: uword^CPU.XY)")
+        typeChecker("fun f^0xff00(addr: uword^CPU.AX)")
+    }
+
+    @Test fun `signed word pair parameter is rejected`() {
         val e = assertThrows<SemaException> {
             typeChecker("fun setnam^0xffbd(len: ubyte^CPU.A, name: word^CPU.XY)")
         }
-        assertEquals("Fixed address function setnam needs a single register parameter, not CPU.XY", e.message)
+        assertEquals("Fixed address function setnam parameters must be ubyte, uword or bool, not word", e.message)
     }
 
-    @Test fun `a flag parameter is rejected`() {
+    @Test fun `conflicting pair and single parameter registers are rejected`() {
+        val e = assertThrows<SemaException> {
+            typeChecker("fun f^0xff00(a: ubyte^CPU.A, addr: uword^CPU.AX)")
+        }
+        assertEquals("Fixed address function f uses CPU.A for more than one parameter", e.message)
+    }
+
+    @Test fun `bool CPU C parameter is accepted`() {
+        typeChecker("fun membot^0xff9c(read: bool^CPU.C, addr: uword^CPU.XY): uword^CPU.XY")
+    }
+
+    @Test fun `ubyte with CPU C parameter is rejected`() {
         assertThrows<SemaException> {
             typeChecker("fun f^0xff00(a: ubyte^CPU.C)")
+        }
+    }
+
+    @Test fun `bool with non-carry parameter is rejected`() {
+        assertThrows<SemaException> {
+            typeChecker("fun f^0xff00(a: bool^CPU.A)")
+        }
+    }
+
+    @Test fun `out parameters on fixed-address functions are accepted`() {
+        typeChecker("fun rdtim^0xffde(out lo: ubyte^CPU.Y): uword^CPU.AX")
+        typeChecker("fun chkin^0xffc6(lfn: ubyte^CPU.X, out err: bool^CPU.C): ubyte^CPU.A")
+        typeChecker("fun f^0xff00(a: ubyte^CPU.A, out b: ubyte^CPU.A, out z: bool^CPU.Z, out n: bool^CPU.N, out v: bool^CPU.V)")
+    }
+
+    @Test fun `out parameter on regular function is rejected`() {
+        assertThrows<SemaException> {
+            typeChecker("fun f(out x: ubyte) { }")
+        }
+    }
+
+    @Test fun `duplicate out registers are rejected`() {
+        assertThrows<SemaException> {
+            typeChecker("fun f^0xff00(out a: ubyte^CPU.A): ubyte^CPU.A")
+        }
+        assertThrows<SemaException> {
+            typeChecker("fun f^0xff00(out a: ubyte^CPU.A, out b: uword^CPU.AX)")
+        }
+    }
+
+    @Test fun `out argument must be a mutable memory lvalue`() {
+        typeChecker("fun rdtim^0xffde(out lo: ubyte^CPU.Y): uword^CPU.AX\nfun main() { var y: ubyte = 0; val t = rdtim(y) }")
+        assertThrows<SemaException> {
+            typeChecker("fun rdtim^0xffde(out lo: ubyte^CPU.Y): uword^CPU.AX\nfun main() { val y: ubyte = 0; val t = rdtim(y) }")
+        }
+        assertThrows<SemaException> {
+            typeChecker("fun rdtim^0xffde(out lo: ubyte^CPU.Y): uword^CPU.AX\nfun main() { val t = rdtim(1) }")
+        }
+        assertThrows<SemaException> {
+            typeChecker("fun chkin^0xffc6(lfn: ubyte^CPU.X, out err: bool^CPU.C): ubyte^CPU.A\nfun main() { var c: bool^CPU.C; chkin(1, c) }")
         }
     }
 
@@ -106,6 +162,16 @@ class FixedAddressFunctionTest {
         }
         assertEquals(
             "Fixed address function f returns a bool from the Carry flag; a location must be CPU.C, not CPU.I",
+            e.message,
+        )
+    }
+
+    @Test fun `duplicate parameter registers are rejected`() {
+        val e = assertThrows<SemaException> {
+            typeChecker("fun f^0xff00(a: ubyte^CPU.A, b: ubyte^CPU.A)")
+        }
+        assertEquals(
+            "Fixed address function f uses CPU.A for more than one parameter",
             e.message,
         )
     }

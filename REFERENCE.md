@@ -19,6 +19,8 @@ in `while (true) {}` because the C64 program loop never returns.
 | `byte` | `i8` | −128..127 | two's complement; comparisons, `/`, `%` are **signed**; arithmetic wraps modulo 256. Literals cover the full −128..127 range. |
 | `uword` | `i16` | 0..65535 | |
 | `word` | `i16` | −32768..32767 | signed like `byte` |
+| `udword` | `i32` | 0..4294967295 | 32-bit unsigned integer; lowers to LLVM-MOS soft `i32` |
+| `dword` | `i32` | −2147483648..2147483647 | 32-bit signed two's complement; `/`, `%`, `<`..`>=`, `shr` are signed |
 | `bool` | `i1` | `true`, `false` | |
 | `unit` | — | | the type of statements and functions with no return type |
 | `float` | `float` | IEEE-754 single | **not** the old Wozniak FFP format; first use links ~3.5 KB of soft-float code |
@@ -34,7 +36,9 @@ they are zero-init and sized by the index type).
 ```kotlin
 var x = 5            // ubyte (smallest type holding 5)
 var x = 300          // uword
+var x = 100000       // udword
 var x = -1           // byte
+var x = -100000      // dword
 var x: uword = 0     // literal takes the declared type
 ```
 
@@ -45,12 +49,21 @@ type from context (in a shift, the count literal takes the value's type). Arithm
 `uword + uword` is `uword`, and the result type of any binary numeric
 operator is the **left** operand's type.
 
-**Conversions:** `toByte()`, `toUbyte()`, `toWord()`, `toUword()` —
-explicit, the only way a value changes integer type; same width reinterprets,
-widening sign- or zero-extends, narrowing truncates. They chain, so
-`b.toUbyte().toUword()` widens in two steps. A `byte` still cannot be
-assigned to a `word` variable or passed to a function expecting a `ubyte`
-without a conversion.
+**Conversions:** `toByte()`, `toUbyte()`, `toWord()`, `toUword()`,
+`toDword()`, `toUdword()` — explicit, the only way a value changes integer
+type; same width reinterprets, widening sign- or zero-extends, narrowing
+truncates. They chain, so `b.toUbyte().toUword()` widens in two steps. A
+`byte` still cannot be assigned to a `word` variable or passed to a function
+expecting a `ubyte` without a conversion.
+
+**Splitting and joining words (`.lo`, `.hi`, `uword(hi, lo)`, `udword(hi, lo)`):**
+`uword` and `word` values expose read-only `.lo` and `.hi` properties of type
+`ubyte`; `udword` and `dword` values expose read-only `.lo` and `.hi`
+properties of type `uword` (and can be chained, e.g. `d.hi.lo`). Conversely,
+`uword(hi, lo)` combines two `ubyte` values (`(hi shl 8) | lo`), and
+`udword(hi, lo)` combines two `uword` values (`(hi shl 16) | lo`); integer
+literals take `ubyte` or `uword` from context, and constant expressions fold
+in global initialisers.
 
 ## Declarations
 ```Kotlin
@@ -224,11 +237,11 @@ var code: ubyte = when (key) { 0x4C -> 1; 0x4F -> 2; else -> 0 }
 
 | Class | Operators | Notes |
 |---|---|---|
-| Arithmetic | `+` `-` `*` `/` `%` | wraps in the result type's width; for `byte`/`word`, `/` and `%` are **signed** (truncate toward zero); for `float`, IEEE-754 |
+| Arithmetic | `+` `-` `*` `/` `%` | wraps in the result type's width; for `byte`/`word`/`dword`, `/` and `%` are **signed** (truncate toward zero); for `float`, IEEE-754 |
 | Equality | `==` `!=` | bitwise equality |
-| Comparison | `<` `<=` `>` `>=` | **signed** for `byte`/`word`, unsigned for `ubyte`/`uword`; ordered `fcmp` for `float` |
-| Bitwise | `&` `|` `xor` | any integer type, same-width operands; a literal mask may use the full width of the other operand (`word & 0xFF00`) |
-| Shifts | `shl` `shr` `ushr` | any integer type, same-width operands; the result is the value's type; a constant count must be `0 until width`, a variable count is masked to the width |
+| Comparison | `<` `<=` `>` `>=` | **signed** for `byte`/`word`/`dword`, unsigned for `ubyte`/`uword`/`udword`; ordered `fcmp` for `float` |
+| Bitwise | `&` `\|` `xor` `~` `.inv()` | any integer type, same-width operands; a literal mask may use the full width of the other operand (`word & 0xFF00`); unary `~x` and `x.inv()` compute bitwise complement (`xor -1`) |
+| Shifts & rotates | `shl` `shr` `ushr` `rol(x[, n])` `ror(x[, n])` | any integer type; result is the value's type; a constant count must be `0 until width`, a variable count is masked to the width; `rol`/`ror` default `n` to `1` |
 | Logical | `&&` `||` `!` | bool only; `&&`/`||` **short-circuit** (the old Wolin did not — that is a deliberate bug fix) |
 | Increment | `++` `--` | prefix and postfix; postfix yields the old value, prefix the new one |
 | Assignment | `=` `+=` `-=` `*=` `/=` `%=` | value must have the target's type (literals excepted) |
@@ -297,7 +310,7 @@ dollar; a `$` not followed by an identifier or `{` is ordinary text.
 
 | Part type | Rendering |
 |---|---|
-| `ubyte`, `byte`, `uword`, `word` | decimal |
+| `ubyte`, `byte`, `uword`, `word`, `udword`, `dword` | decimal |
 | `bool` | `true` / `false` |
 | `string` | the pointed-to bytes |
 | `float` | 7 significant digits; fixed for exponents −3..6, `E` notation outside; `.0` on integral values |
@@ -500,18 +513,35 @@ fun main() {
 }
 ```
 
-- Fields are in declaration order with **no padding**. The 6502 has no
+- Fields are in declaration order with **no implicit padding**. The 6502 has no
   alignment requirement; an unaligned `uword` field is a valid unaligned
   load/store.
-- Field types are a scalar (`ubyte`, `byte`, `uword`, `word`, `bool`,
-  `float`, `string`), a trait, another struct, or a one-dimensional array of
-  a scalar or a struct. Arrays of arrays are not types the grammar can
-  spell.
-- Fields must be `var` and must declare their type; a field cannot have a
-  fixed address. A field may have an **initialiser**: a literal, a negated
+- Explicit layout control for hardware register maps:
+  - `@offset(N)` on a field jumps the layout cursor to byte offset `N` (`0..65535`);
+    `N` must be `>=` the current offset (no overlapping or backwards fields).
+  - `pad(N)` inside a struct body advances the layout cursor by `N` bytes
+    (`1..65535`), including at the end of a struct to pad its array stride.
+    `pad` is only special inside a `struct` body and remains usable as a
+    normal identifier elsewhere.
+- `volatile struct Name { ... }` marks a struct as hardware/volatile storage:
+  every field access (including `val` read-only fields, nested structs, and
+  accesses through `this` inside `impl` methods) emits LLVM `volatile`
+  loads and stores. Ordinary `struct`s remain non-volatile unless placed at a
+  fixed/dynamic address (`^0x...` / `^expr`) or marked `volatile` on the
+  variable or individual field.
+- Fields may be `var` or `val` and must declare their type; a field cannot
+  have a fixed address (`^0x...`) or `const`. A `val` field is read-only
+  through normal code (writes, compound assignments, `++`/`--`, and `out`
+  arguments are rejected, including through nested fields and `val` array
+  fields), while zero-init and field initialisers still apply at construction.
+  A field may have an **initialiser**: a literal, a negated
   literal, or, for an array field, a list of those or a string for `ubyte`
   elements. A variable, call or other expression is rejected; a struct-typed
   field has no initialiser, and its own field initialisers apply instead.
+- Field types are a scalar (`ubyte`, `byte`, `uword`, `word`, `udword`,
+  `dword`, `bool`, `float`, `string`), a trait, another struct, or a
+  one-dimensional array of a scalar or a struct. Arrays of arrays are not
+  types the grammar can spell.
 - A struct cannot contain itself, directly or through another struct: the
   layout would have no fixed size.
 - A struct is stored as a byte blob. An array of structs is a contiguous
@@ -538,8 +568,8 @@ fun main() {
   stay writable, because the `val` is the reference.
 - Not supported: constructors, struct literals, copying, assignment of one
   struct to another, struct parameters/returns, struct array list
-  initialisers, and structs inside fixed-address hardware descriptions with
-  per-field addresses.
+  initialisers, and per-field `^0x...` fixed addresses (use `@offset(N)` and
+  `pad(N)` with a fixed-address struct variable instead).
 
 ## Traits and impls
 
@@ -618,10 +648,12 @@ fun main() {
 - A method call on a **trait-typed** value is dynamic: the receiver cell
   supplies the data pointer and vtable pointer, and the call goes through
   the vtable slot for that method overload. See *Trait values* below.
-- Field access through `this` is volatile. A method is shared by every
-  instance, so it cannot know whether its receiver is a fixed-address
-  hardware struct; treating its fields as volatile keeps hardware access
-  correct.
+- Field access through `this` is non-volatile for ordinary `struct`s (unless
+  the accessed field itself is `volatile var`), so RAM struct methods retain
+  normal LLVM `-O2` optimization. When modeling memory-mapped hardware,
+  declare `volatile struct Name { ... }` so all field accesses — including
+  `this` inside `impl` methods and `val` read-only registers — emit LLVM
+  `volatile`.
 - Not supported: trait bounds or generics, downcasting,
   methods on arrays or scalars, and methods that pass or return a struct.
 
@@ -799,55 +831,68 @@ fun triggerMonitor() {
 
 ### CPU registers
 
-In v1 a variable cannot live in a CPU register: `var x: ubyte^CPU.X` is
-rejected by the checker. Registers only appear in ROM call signatures,
-where a parameter or return value names the register it passes through
-(see [ROM calls](#rom-calls)).
+A mutable `var` cannot live in a general CPU register: `var x: ubyte^CPU.X` is
+rejected by the checker. The exception for `var` is a writable status flag:
+`var maskInterrupts: bool^CPU.I` (the interrupt flag) and
+`var carry: bool^CPU.C` (the carry flag). A write lowers to `sei`/`cli` for
+`CPU.I` or `sec`/`clc` for `CPU.C`; a read returns the bit as a `bool`.
 
-The exception is a flag variable: `var maskInterrupts: bool^CPU.I` (the
-interrupt flag) and `var carry: bool^CPU.C` (the carry flag). A flag is a
-single bit of P that the compiler can read and write without clobbering its
-own accumulator, so it survives interleaved code. A write lowers to the
-flag's set or clear instruction - `sei`/`cli` for `CPU.I`, `sec`/`clc` for
-`CPU.C`; a read returns the bit as a `bool`. Only these two flags qualify:
-the 6502 has a set and a clear instruction for `C` and `I`, but none for
-`N` or `Z`, so `bool^CPU.N` and `bool^CPU.Z` are rejected.
+Read-only local `val` bindings (`val y: ubyte^CPU.Y`, `val w: uword^CPU.XY`,
+`val n: bool^CPU.N`, `val z: bool^CPU.Z`, `val v: bool^CPU.V`,
+`val c: bool^CPU.C`, `val i: bool^CPU.I`) are allowed **without** an `=`
+initialiser. They capture the register or flag immediately at the declaration
+point into a read-only local slot. Because LLVM may still schedule instructions
+between a ROM call and the following statement, prefer `out` parameters when
+capturing secondary results from ROM routines.
 
-| Register | Type |
-|---|---|
-| `CPU.A` `CPU.X` `CPU.Y` | `ubyte` |
-| `CPU.C` `CPU.I` | `bool` (flags) |
-| `CPU.AX` `CPU.XY` | `uword` (16-bit pairs) |
+| Register | Type | Notes |
+|---|---|---|
+| `CPU.A` `CPU.X` `CPU.Y` | `ubyte` | ROM parameters/returns/out, local `val` |
+| `CPU.AX` `CPU.XY` | `uword` | 16-bit pairs (low byte first); ROM parameters/returns/out, local `val` |
+| `CPU.C` | `bool` | Carry flag; `var`, local `val`, ROM parameters/returns/out |
+| `CPU.I` | `bool` | Interrupt flag; `var`, local `val` |
+| `CPU.N` `CPU.Z` `CPU.V` | `bool` | Negative, Zero, Overflow flags; local `val`, ROM `out` |
 
 ### ROM calls
 
 A function declared with a fixed address and **no body** is a ROM (or any
-fixed-address) routine. Every parameter must name the single register it
-arrives in. A return type names the register — or register pair — the
-result comes back in.
+fixed-address) routine. Every input parameter names the register (`CPU.A/X/Y`),
+register pair (`CPU.AX/XY` on `uword`), or Carry flag (`bool^CPU.C`) it
+arrives in. A `bool^CPU.C` input emits `sec`/`clc` immediately before `jsr`.
+
+An `out` parameter captures an additional register (`CPU.A/X/Y`), register pair
+(`CPU.AX/XY`), or status flag (`CPU.C/N/Z/V`) atomically inside the `jsr`
+wrapper and writes it to the caller's mutable variable, array element, or
+struct field. A return type names the primary result register, register pair,
+or Carry flag (`bool` / `bool^CPU.C`).
 
 ```kotlin
 fun chrout^0xffd2(c: ubyte^CPU.A)
 fun setLfs^0xffba(lfn: ubyte^CPU.A, channel: ubyte^CPU.Y, dev: ubyte^CPU.X)
-fun readst^0xffb7(lfn: ubyte^CPU.A, channel: ubyte^CPU.Y, dev: ubyte^CPU.X): ubyte^CPU.A
+fun setnam^0xffbd(len: ubyte^CPU.A, name: uword^CPU.XY)
+fun membot^0xff9c(read: bool^CPU.C, addr: uword^CPU.XY): uword^CPU.XY
+fun rdtim^0xffde(out hi: ubyte^CPU.Y): uword^CPU.AX
+fun chkin^0xffc6(lfn: ubyte^CPU.X, out err: bool^CPU.C): ubyte^CPU.A
 
 fun main() {
     chrout('A')
     setLfs(0, 0, 8)          // LFS to drive 8
-    val status = readst(0, 0, 8)
+    var hi: ubyte = 0
+    val loMid = rdtim(hi)
+    var err: bool = false
+    val status = chkin(0, err)
 }
 ```
 
-A return type is a `ubyte` in a single register, or a `uword` in a
-register pair. A pair lists its registers low byte first: `CPU.AX` reads
-A as the low byte and X as the high byte; `CPU.XY` reads X as the low
-byte and Y as the high byte, the layout the C64 kernal leaves 16-bit
-results in.
+A pair lists its registers low byte first: `CPU.AX` uses `A` as the low byte
+and `X` as the high byte; `CPU.XY` uses `X` as the low byte and `Y` as the
+high byte, the layout the C64 kernal uses for 16-bit addresses and values.
 
-```kotlin
-fun membot^0xff9c(): uword^CPU.XY   // bottom of memory: X low, Y high
-fun rdtim^0xffde(): uword^CPU.AX    // RDTIM: A low, X high
-```
+Every fixed-address call conservatively informs LLVM that `A`, `X`, `Y`,
+the tracked status flags (`C`, `V`), and `memory` may be overwritten by the
+routine, so live values in the caller are spilled and reloaded safely even
+when the wrapper is inlined under `-O2`/`-flto`. Duplicate input registers or
+duplicate output registers on the same declaration are rejected.
 
 ### `return@<address>`
 
@@ -1316,9 +1361,15 @@ Errors are `SemaException`s with a message that names the problem:
 | `Shift count N is negative` | a negative shift count |
 | `Value out of range` | a literal that does not fit its declared type |
 | `Unknown struct X` / `Unknown variable X` / `Unknown function X` | resolution failure |
-| `X conversion requires an integer, not Y` | a conversion on a non-integer |
-| `Cannot assign to val X` | assignment to a `val`, including a parameter, or to a field of a `val` struct |
-| `Cannot increment a val X` / `Cannot decrement a val X` | `X++` or `X--` on a `val`, a parameter, or a field of a `val` struct |
+| `X conversion requires an integer, not Y` | a conversion (`to*()` or `inv()`) on a non-integer |
+| `Operator ~ is not defined for X` | `~` applied to a non-integer type |
+| `rol expects 1 or 2 arguments, got N` / `ror expects 1 or 2 arguments, got N` | wrong argument count for `rol` / `ror` |
+| `rol requires an integer operand, not X` / `ror requires an integer operand, not X` | non-integer value passed to `rol` / `ror` |
+| `rol count must be an integer, not X` / `ror count must be an integer, not X` | non-integer rotate count passed to `rol` / `ror` |
+| `uword expects 2 arguments (hi, lo), got N` / `udword expects 2 arguments (hi, lo), got N` | wrong argument count for `uword(...)` / `udword(...)` |
+| `X high part must be Y, not Z` / `X low part must be Y, not Z` | wrong high or low argument type in `uword(hi, lo)` or `udword(hi, lo)` |
+| `Cannot assign to val X` / `Cannot assign to val field X` | assignment to a `val`, including a parameter, a `val` struct field, or a field of a `val` struct |
+| `Cannot increment a val X` / `Cannot increment a val field X` | `X++` or `X--` on a `val`, a parameter, a `val` struct field, or a field of a `val` struct |
 | `The else branch of a when must be last` | `else` not in the final position |
 | `when condition type X does not match subject type Y` | subject-form `when` with a mismatched condition |
 | `this when expression may not match any branch` | a `when` expression with no `else` |
@@ -1398,6 +1449,15 @@ Errors are `SemaException`s with a message that names the problem:
 | `Cannot combine @zeropage with @section` / `Placement annotations apply only to file-scope variables` | `@zeropage` + `@section` together, or placement annotation on local/field/fixed/scalar `const` |
 | `incbin file not found: <path>` / `incbin offset ... out of bounds` / `incbin range ... exceeds` | missing resource file or out-of-range `offset`/`length` |
 | `incbin requires a ubyte array element type` / `incbin can only initialise a declaration` | `incbin` used with non-`ubyte` array type or outside declaration initialiser |
+| `Fixed address function X uses R for more than one parameter` / `outputs R more than once` | duplicate register or flag across inputs or outputs of a fixed-address function |
+| `out parameters are only supported on fixed-address functions` | `out` parameter on a regular function or method |
+| `Argument to out parameter must be a mutable variable, array element, or field` / `Cannot pass val ... to out parameter` | non-lvalue, `val`, `const`, `enum`, or `CPU.*` flag passed to an `out` parameter |
+| `Struct field X cannot be const` | `const val` declared inside a `struct` body |
+| `Struct field X @offset(N) precedes current offset M` | `@offset(N)` moves backwards or overlaps an earlier field or padding |
+| `@offset requires 1 integer argument in 0..65535` / `@offset can only be used on struct fields` | malformed `@offset` or `@offset` used on a global or local variable |
+| `pad requires 1 positive integer byte count in 1..65535` | invalid byte count or arity in struct `pad(...)` |
+| `Unsupported construct: struct modifier '<kw>'` / `struct member '<name>'` / `struct annotation` | unsupported modifier, annotation, or non-`pad` member in a `struct` |
+| `Read-only CPU register binding X cannot have an initialiser` / `Invalid CPU register binding X` | `val x: T^CPU.*` with `= ...` or mismatched type/register |
 
 ## Semantics notes — where v1 differs from the old Wolin
 
@@ -1420,9 +1480,12 @@ Errors are `SemaException`s with a message that names the problem:
   noticeably slower than `+`/`*`.
 - **`xor` exists.** The old Wolin had no `xor` at all; it is written as the
   infix call `a xor b`.
-- **Shift operators exist.** `shl`, `shr`, `ushr` are infix calls like
-  `xor`. `shr` is arithmetic on `byte`/`word` and logical on `ubyte`/`uword`;
-  `ushr` is always logical. The result is the value's type: a shift does not
-  widen, so write a wide shift as `0x0100 shl 4`, not `1 shl 8`.
-- **`byte` is signed** and conversions are explicit: `toByte()`, `toUbyte()`,
-  `toWord()`, `toUword()` are the only way a value changes integer type.
+- **Shift and rotate operators exist.** `shl`, `shr`, `ushr` are infix calls like
+  `xor`, and `rol(x[, n])` / `ror(x[, n])` rotate within the operand's width.
+  `shr` is arithmetic on `byte`/`word`/`dword` and logical on
+  `ubyte`/`uword`/`udword`; `ushr` is always logical. The result is the value's
+  type: a shift does not widen, so write a wide shift as `0x0100 shl 4`, not
+  `1 shl 8`.
+- **Signed types and explicit conversions.** `byte`, `word`, and `dword` are
+  signed, and `toByte()`, `toUbyte()`, `toWord()`, `toUword()`, `toDword()`,
+  `toUdword()` are the only way a value changes integer type.

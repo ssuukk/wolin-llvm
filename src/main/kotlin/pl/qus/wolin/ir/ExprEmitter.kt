@@ -19,9 +19,11 @@ import pl.qus.wolin.ast.GlobalDecl
 import pl.qus.wolin.ast.FunDecl
 import pl.qus.wolin.ast.IfExpr
 import pl.qus.wolin.ast.IntLit
+import pl.qus.wolin.ast.JoinWordsExpr
 import pl.qus.wolin.ast.MemberAccess
 import pl.qus.wolin.ast.NullLit
 import pl.qus.wolin.ast.RealLit
+import pl.qus.wolin.ast.RotateExpr
 import pl.qus.wolin.ast.SliceExpr
 import pl.qus.wolin.ast.StringLit
 import pl.qus.wolin.ast.StringTemplate
@@ -165,6 +167,8 @@ class ExprEmitter(
         is AsmExpr -> emitAsm(e)
         is AddrOf -> emitAddrOf(e)
         is SliceExpr -> emitSlice(e)
+        is RotateExpr -> emitRotate(e)
+        is JoinWordsExpr -> emitJoinWords(e)
     }
 
     private fun emitSlice(e: SliceExpr): IrValue {
@@ -180,42 +184,46 @@ class ExprEmitter(
     }
 
     private fun emitAddrOf(e: AddrOf): IrValue {
-        val ptr: IrValue = when (val t = e.target) {
-            is VarRef -> {
-                when (val sym = resolved[t]) {
-                    is Symbol.FunSymbol -> {
-                        val target = Mangler.functionSymbol(sym.prefix.ifEmpty { prefix }, sym.decl)
-                        return b.instr(IrType.I16, "ptrtoint i8* @\"$target\" to i16")
-                    }
-                    else -> {
-                        if (t.type.kind == TypeKind.STRING || t.type.kind == TypeKind.ARRAY ||
-                            t.type.kind == TypeKind.TRAIT
-                        ) {
-                            emit(t)
-                        } else if (t.type.kind == TypeKind.STRUCT) {
-                            structBase(t)
-                        } else {
-                            when (val s = stmt.vars.lookup(t.name) ?: throw error("Unresolved variable ${t.name}")) {
-                                is VarStorage.Global -> IrValue("@${s.name}", IrType.Ptr)
-                                is VarStorage.Local -> s.ptr
-                                is VarStorage.Fixed -> fixedPtr(s.address, IrType.I8)
-                                is VarStorage.Dynamic -> s.ptr
-                                else -> throw error("Cannot take address of ${t.name}")
-                            }
-                        }
-                    }
-                }
+        val t = e.target
+        if (t is VarRef) {
+            val sym = resolved[t]
+            if (sym is Symbol.FunSymbol) {
+                val target = Mangler.functionSymbol(sym.prefix.ifEmpty { prefix }, sym.decl)
+                return b.instr(IrType.I16, "ptrtoint i8* @\"$target\" to i16")
             }
+        }
+        val ptr: IrValue = when (t) {
             is StringLit -> emitStringLit(t)
-            is MemberAccess -> memberAddress(t)
-            is ArrayAccess -> when (t.type.kind) {
-                TypeKind.STRUCT -> structElementPtr(t)
-                TypeKind.TRAIT -> traitElementPtr(t)
-                else -> arrayElementPtr(t.array, t.index, TypeMapper.ir(t.type))
-            }
-            else -> throw error("Cannot take address of $t")
+            else -> lvaluePtr(t)
         }
         return b.instr(IrType.I16, "ptrtoint ptr ${ptr.name} to i16")
+    }
+
+    private fun lvaluePtr(t: Expr): IrValue = when (t) {
+        is VarRef -> {
+            if (t.type.kind == TypeKind.STRING || t.type.kind == TypeKind.ARRAY ||
+                t.type.kind == TypeKind.TRAIT
+            ) {
+                emit(t)
+            } else if (t.type.kind == TypeKind.STRUCT) {
+                structBase(t)
+            } else {
+                when (val s = stmt.vars.lookup(t.name) ?: throw error("Unresolved variable ${t.name}")) {
+                    is VarStorage.Global -> IrValue("@${s.name}", IrType.Ptr)
+                    is VarStorage.Local -> s.ptr
+                    is VarStorage.Fixed -> fixedPtr(s.address, IrType.I8)
+                    is VarStorage.Dynamic -> s.ptr
+                    else -> throw error("Cannot take address of ${t.name}")
+                }
+            }
+        }
+        is MemberAccess -> memberAddress(t)
+        is ArrayAccess -> when (t.type.kind) {
+            TypeKind.STRUCT -> structElementPtr(t)
+            TypeKind.TRAIT -> traitElementPtr(t)
+            else -> arrayElementPtr(t.array, t.index, TypeMapper.ir(t.type))
+        }
+        else -> throw error("Cannot take address of $t")
     }
 
     private fun emitAsm(e: AsmExpr): IrValue {
@@ -287,12 +295,21 @@ class ExprEmitter(
         val v = emit(e.value)
         val vty = v.type
         val tty = TypeMapper.ir(e.to)
+        val srcBits = irBitWidth(vty)
+        val dstBits = irBitWidth(tty)
         return when {
-            vty == tty -> v
-            tty == IrType.I16 ->
+            srcBits == dstBits -> v
+            dstBits > srcBits ->
                 b.instr(tty, "${if (isUnsigned(e.value.type)) "zext" else "sext"} ${vty.llvmName()} ${v.name} to ${tty.llvmName()}")
             else -> b.instr(tty, "trunc ${vty.llvmName()} ${v.name} to ${tty.llvmName()}")
         }
+    }
+
+    private fun irBitWidth(ty: IrType): Int = when (ty) {
+        IrType.I8 -> 8
+        IrType.I16 -> 16
+        IrType.I32 -> 32
+        else -> 8
     }
 
     // ---- literals ---------------------------------------------------------
@@ -390,6 +407,16 @@ class ExprEmitter(
                     TypeKind.WORD -> pos = appendInterp(
                         "__wolin_interp_append_word",
                         "declare i16 @__wolin_interp_append_word(ptr, i16, i16)",
+                        listOf(buf, pos, value),
+                    )
+                    TypeKind.UDWORD -> pos = appendInterp(
+                        "__wolin_interp_append_udword",
+                        "declare i16 @__wolin_interp_append_udword(ptr, i16, i32)",
+                        listOf(buf, pos, value),
+                    )
+                    TypeKind.DWORD -> pos = appendInterp(
+                        "__wolin_interp_append_dword",
+                        "declare i16 @__wolin_interp_append_dword(ptr, i16, i32)",
                         listOf(buf, pos, value),
                     )
                     TypeKind.BOOL -> pos = appendInterp(
@@ -538,8 +565,16 @@ class ExprEmitter(
     }
 
     /** The `inttoptr` of a fixed address, spelled the way the backend folds it. */
-    private fun fixedPtr(address: Int, element: IrType): IrValue =
-        b.instr(IrType.Ptr, "inttoptr i64 $address to ${if (element == IrType.I16) "i16*" else "i8*"}")
+    private fun fixedPtr(address: Int, element: IrType): IrValue {
+        val ptrTy = when (element) {
+            IrType.I32 -> "i32*"
+            IrType.I16 -> "i16*"
+            IrType.Float -> "float*"
+            IrType.I1 -> "i1*"
+            else -> "i8*"
+        }
+        return b.instr(IrType.Ptr, "inttoptr i64 $address to $ptrTy")
+    }
 
     // ---- unary ------------------------------------------------------------
 
@@ -553,8 +588,53 @@ class ExprEmitter(
             val v = emit(e.operand)
             b.instr(IrType.I1, "xor i1 ${v.name}, true")
         }
+        "~" -> {
+            val v = emit(e.operand)
+            b.instr(v.type, "xor ${v.type.llvmName()} ${v.name}, -1")
+        }
         "++", "--" -> emitIncDec(e, if (e.op == "++") 1L else -1L)
         else -> throw error("Unknown operator ${e.op}")
+    }
+
+    private fun emitRotate(e: RotateExpr): IrValue {
+        val v = emit(e.value)
+        val ty = v.type
+        val tyName = ty.llvmName()
+        val width = irBitWidth(ty)
+        val intrinsic = if (e.left) "fshl" else "fshr"
+        val fnName = "llvm.$intrinsic.$tyName"
+        helperDeclarations += "declare $tyName @$fnName($tyName, $tyName, $tyName)"
+        val cnt = if (e.count == null) {
+            IrValue("1", ty)
+        } else {
+            val raw = emit(e.count)
+            val sized = when {
+                raw.type == ty -> raw
+                irBitWidth(raw.type) > width ->
+                    b.instr(ty, "trunc ${raw.type.llvmName()} ${raw.name} to $tyName")
+                else ->
+                    b.instr(ty, "zext ${raw.type.llvmName()} ${raw.name} to $tyName")
+            }
+            val constVal = sized.name.toLongOrNull()
+            if (constVal != null && constVal in 0 until width) {
+                sized
+            } else {
+                b.instr(ty, "and $tyName ${sized.name}, ${width - 1}")
+            }
+        }
+        return b.call(ty, "@$fnName", listOf(v, v, cnt))
+    }
+
+    private fun emitJoinWords(e: JoinWordsExpr): IrValue {
+        val hi = emit(e.hi)
+        val lo = emit(e.lo)
+        val dstTy = TypeMapper.ir(e.targetType)
+        val dstName = dstTy.llvmName()
+        val shift = irBitWidth(hi.type)
+        val hiExt = b.instr(dstTy, "zext ${hi.type.llvmName()} ${hi.name} to $dstName")
+        val hiShifted = b.instr(dstTy, "shl $dstName ${hiExt.name}, $shift")
+        val loExt = b.instr(dstTy, "zext ${lo.type.llvmName()} ${lo.name} to $dstName")
+        return b.instr(dstTy, "or $dstName ${hiShifted.name}, ${loExt.name}")
     }
 
     /**
@@ -630,7 +710,7 @@ class ExprEmitter(
                 val ty = TypeMapper.ir(e.left.type)
                 // The backend does not mask the count, so the emitter does:
                 // a count of 8 on an i8 would otherwise be `poison`.
-                val width = if (ty == IrType.I8) 8 else 16
+                val width = irBitWidth(ty)
                 val count = b.instr(ty, "and ${ty.llvmName()} ${r.name}, ${width - 1}")
                 val name = when (e.op) {
                     "shl" -> "shl"
@@ -681,7 +761,7 @@ class ExprEmitter(
     }
 
     private fun isUnsigned(t: WolinType): Boolean =
-        t.kind == TypeKind.UBYTE || t.kind == TypeKind.UWORD
+        t.kind == TypeKind.UBYTE || t.kind == TypeKind.UWORD || t.kind == TypeKind.UDWORD
 
     /**
      * Short-circuit `&&`/`||`: the left operand is tested, the right one is
@@ -1059,7 +1139,13 @@ class ExprEmitter(
             ?: throw error("Unknown field ${e.name} in ${owner.name}")
     }
 
-    /** A fixed-address root, `volatile` declaration, or `T[]` slice requires volatile accesses. */
+    private fun isVolatileStructType(type: WolinType): Boolean = when (type.kind) {
+        TypeKind.STRUCT -> structOf(type).isVolatile
+        TypeKind.ARRAY -> type.elementType?.let { isVolatileStructType(it) } == true
+        else -> false
+    }
+
+    /** A fixed-address root, `volatile` declaration/struct, or `T[]` slice requires volatile accesses. */
     private fun isVolatileStorage(expr: Expr): Boolean {
         if (expr.type.isSlice) return true
         return when (expr) {
@@ -1069,20 +1155,29 @@ class ExprEmitter(
                 is VarStorage.Local -> s.isVolatile
                 is VarStorage.Param -> expr.type.kind == TypeKind.ARRAY
                 else -> false
-            }
+            } || isVolatileStructType(expr.type)
             is ArrayAccess -> isVolatileStorage(expr.array)
-            is MemberAccess -> memberField(expr).isVolatile || isVolatileStorage(expr.receiver)
-            // A method is shared by every instance, so it cannot know whether
-            // its receiver is a fixed-address struct. Treat `this` as volatile:
-            // a hardware field stays a hardware access, at the cost of the
-            // optimiser treating ordinary struct fields conservatively too.
-            is ThisRef -> true
+            is MemberAccess ->
+                memberField(expr).isVolatile || (expr.owner?.isVolatile == true) || isVolatileStorage(expr.receiver)
+            is ThisRef -> structOf(expr.type).isVolatile
             else -> false
         }
     }
 
     private fun emitMemberAccess(e: MemberAccess): IrValue {
         e.enumValue?.let { return IrValue(it.toString(), IrType.I8) }
+        if (e.owner == null && (e.name == "lo" || e.name == "hi")) {
+            val recv = emit(e.receiver)
+            val srcTy = recv.type
+            val dstTy = TypeMapper.ir(e.type)
+            val shifted = if (e.name == "hi") {
+                val shift = irBitWidth(dstTy)
+                b.instr(srcTy, "lshr ${srcTy.llvmName()} ${recv.name}, $shift")
+            } else {
+                recv
+            }
+            return b.instr(dstTy, "trunc ${srcTy.llvmName()} ${shifted.name} to ${dstTy.llvmName()}")
+        }
         val field = memberField(e)
         // An array field is inline storage: the field is its first-element
         // address, not a pointer loaded out of the field.
@@ -1137,6 +1232,7 @@ class ExprEmitter(
         volatile: Boolean = false,
     ) {
         if (!structNeedsInitialisation(decl)) return
+        val structVolatile = volatile || decl.isVolatile
         for (field in decl.fields) {
             val offset = decl.fieldOffsets[field.name] ?: continue
             val fieldBase = b.instr(
@@ -1145,11 +1241,11 @@ class ExprEmitter(
             )
             when (field.type.kind) {
                 TypeKind.STRUCT ->
-                    emitStructDefaults(fieldBase, structOf(field.type), volatile || field.isVolatile)
+                    emitStructDefaults(fieldBase, structOf(field.type), structVolatile || field.isVolatile)
                 TypeKind.ARRAY ->
-                    emitArrayFieldDefaults(fieldBase, field, volatile || field.isVolatile)
+                    emitArrayFieldDefaults(fieldBase, field, structVolatile || field.isVolatile)
                 else -> field.init?.let { init ->
-                    storeField(fieldBase, field.type, emit(init), volatile || field.isVolatile)
+                    storeField(fieldBase, field.type, emit(init), structVolatile || field.isVolatile)
                 }
             }
         }
@@ -1183,12 +1279,13 @@ class ExprEmitter(
         if (element.kind != TypeKind.STRUCT) return
         val decl = structOf(element)
         if (!structNeedsInitialisation(decl)) return
+        val elemVolatile = volatile || decl.isVolatile
         for (index in 0 until arrayLength(arrayType)) {
             val elementBase = b.instr(
                 IrType.Ptr,
                 "getelementptr [${decl.size} x i8], ptr ${base.name}, i16 $index",
             )
-            emitStructDefaults(elementBase, decl, volatile)
+            emitStructDefaults(elementBase, decl, elemVolatile)
         }
     }
 
@@ -1265,6 +1362,8 @@ class ExprEmitter(
     private fun promoteIndex(idx: IrValue, indexType: WolinType): IrValue = when {
         !idx.name.startsWith("%") -> idx
         indexType.kind == TypeKind.UWORD || indexType.kind == TypeKind.WORD -> idx
+        indexType.kind == TypeKind.UDWORD || indexType.kind == TypeKind.DWORD ->
+            b.instr(IrType.I16, "trunc i32 ${idx.name} to i16")
         else -> {
             val dir = if (isUnsigned(indexType)) "zext" else "sext"
             b.instr(IrType.I16, "$dir ${idx.type.llvmName()} ${idx.name} to i16")
@@ -1343,7 +1442,10 @@ class ExprEmitter(
         if (symbol == null && (callee.name == "nop" || callee.name == "brk")) {
             return b.instr(IrType.Void, "call void asm sideeffect \"${callee.name}\", \"\"()")
         }
-        val args = e.args.map { emit(it) }
+        val funParams = (symbol as? Symbol.FunSymbol)?.decl?.params
+        val args = e.args.mapIndexed { index, arg ->
+            if (funParams?.getOrNull(index)?.isOut == true) lvaluePtr(arg) else emit(arg)
+        }
         return when (symbol) {
             is Symbol.FunSymbol -> callWithResult(
                 e,

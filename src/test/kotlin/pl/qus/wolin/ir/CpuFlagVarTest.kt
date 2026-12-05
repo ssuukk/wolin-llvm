@@ -179,4 +179,34 @@ class CpuFlagVarTest {
     @Test fun `a bool CPU Z variable is rejected`() {
         assertFailsWith<SemaException> { typeCheck("var z: bool^CPU.Z") }
     }
+
+    @Test fun `a bool CPU V variable is rejected`() {
+        assertFailsWith<SemaException> { typeCheck("var v: bool^CPU.V") }
+    }
+
+    @Test fun `local val CPU register and flag bindings are accepted and captured`() {
+        val irText = ir(
+            """
+            fun f(): bool {
+                val y: ubyte^CPU.Y
+                val w: uword^CPU.XY
+                val n: bool^CPU.N
+                val z: bool^CPU.Z
+                val v: bool^CPU.V
+                val c: bool^CPU.C
+                return n || z || v || c || (y > 0) || (w > 0)
+            }
+            """.trimIndent()
+        )
+        assertTrue(irText.contains("and #128"), irText)
+        assertTrue(irText.contains("and #2"), irText)
+        assertTrue(irText.contains("and #64"), irText)
+        assertTrue(irText.contains("and #1"), irText)
+    }
+
+    @Test fun `local val CPU binding cannot have an initialiser or be global`() {
+        assertFailsWith<SemaException> { typeCheck("fun f() { val x: ubyte^CPU.X = 1 }") }
+        assertFailsWith<SemaException> { typeCheck("val n: bool^CPU.N") }
+        assertFailsWith<SemaException> { typeCheck("fun f() { val x: ubyte^CPU.X; x = 2 }") }
+    }
 }

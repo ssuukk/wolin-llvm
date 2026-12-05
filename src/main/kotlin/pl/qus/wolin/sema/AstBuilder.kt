@@ -15,6 +15,7 @@ private data class ConstInit(val type: WolinType, val value: ConstValue)
 /** Whether [type] can hold a compile-time constant. */
 private fun isConstType(type: WolinType): Boolean = when (type.kind) {
     TypeKind.UBYTE, TypeKind.BYTE, TypeKind.UWORD, TypeKind.WORD,
+    TypeKind.UDWORD, TypeKind.DWORD,
     TypeKind.BOOL, TypeKind.FLOAT -> true
     else -> false
 }
@@ -191,6 +192,7 @@ class AstBuilder(private val baseDir: Path? = null) {
         val align: Int? = null,
         val section: String? = null,
         val isZeroPage: Boolean = false,
+        val offset: Int? = null,
     ) {
         val hasPlacement: Boolean get() = align != null || section != null || isZeroPage
     }
@@ -211,12 +213,18 @@ class AstBuilder(private val baseDir: Path? = null) {
         return if (declaredType.isSlice) init.type else declaredType
     }
 
-    private fun buildGlobal(ctx: KotlinParser.PropertyDeclarationContext): GlobalDecl {
+    private fun buildGlobal(
+        ctx: KotlinParser.PropertyDeclarationContext,
+        allowOffset: Boolean = false,
+    ): GlobalDecl {
         val decl = ctx.variableDeclaration() ?: unsupported("multiple variable declaration")
         val info = decl.type()?.let { buildType(it) }
         val init = ctx.expression()?.let { buildExpression(it) }
         checkAccessors(ctx)
         val mods = checkPropertyModifiers(ctx)
+        if (!allowOffset && mods.offset != null) {
+            throw SemaException("@offset can only be used on struct fields", ctx.start.line)
+        }
         val isVal = ctx.VAL() != null
         if (mods.isVolatile && isVal) {
             throw SemaException("A volatile declaration must be a var", ctx.start.line)
@@ -247,25 +255,65 @@ class AstBuilder(private val baseDir: Path? = null) {
             align = mods.align,
             section = mods.section,
             isZeroPage = mods.isZeroPage,
+            offset = mods.offset,
         )
         if (mods.isConst) checkConstDeclaration(global, ctx.start.line)
         return global
     }
 
-    private fun buildStruct(ctx: KotlinParser.StructDeclarationContext): StructDecl =
-        StructDecl(
-            name = ctx.simpleIdentifier().text,
-            fields = ctx.structBody().propertyDeclaration().map { prop ->
-                val field = buildGlobal(prop)
+    private fun buildStruct(ctx: KotlinParser.StructDeclarationContext): StructDecl {
+        var isVolatile = false
+        ctx.modifierList()?.let { mods ->
+            if (mods.annotations().isNotEmpty()) unsupported("struct annotation")
+            for (modifier in mods.modifier()) {
+                if (modifier.propertyModifier()?.VOLATILE() != null) {
+                    isVolatile = true
+                } else {
+                    val kw = modifier.children?.firstOrNull()?.text ?: "struct modifier"
+                    unsupported("struct modifier '$kw'")
+                }
+            }
+        }
+        val members = mutableListOf<StructMember>()
+        for (member in ctx.structBody().structMember()) {
+            member.propertyDeclaration()?.let { prop ->
+                val field = buildGlobal(prop, allowOffset = true)
                 if (field.align != null || field.section != null || field.isZeroPage) {
                     throw SemaException(
                         "Placement annotations (@align, @section, @zeropage) cannot be used on struct fields",
                         field.line,
                     )
                 }
-                field
-            },
+                if (field.isConst) {
+                    throw SemaException("Struct field ${field.name} cannot be const", field.line)
+                }
+                members += Ast.StructMember.Field(field)
+                continue
+            }
+            val padCtx = member.structPad() ?: continue
+            val padName = padCtx.Identifier().text
+            val padLine = padCtx.start.line
+            if (padName != "pad") {
+                unsupported("struct member '$padName'")
+            }
+            val args = padCtx.valueArguments().valueArgument()
+            if (args.size != 1) {
+                throw SemaException("pad requires 1 positive integer byte count in 1..65535", padLine)
+            }
+            val bytes = (buildExpression(args[0].expression()) as? IntLit)?.value
+                ?: throw SemaException("pad requires 1 positive integer byte count in 1..65535", padLine)
+            if (bytes !in 1..65535) {
+                throw SemaException("pad requires 1 positive integer byte count in 1..65535", padLine)
+            }
+            members += Ast.StructMember.Pad(bytes.toInt(), padLine)
+        }
+        return StructDecl(
+            name = ctx.simpleIdentifier().text,
+            fields = members.filterIsInstance<Ast.StructMember.Field>().map { it.decl },
+            isVolatile = isVolatile,
+            members = members,
         )
+    }
 
     private data class BuiltEnum(
         val name: String?,
@@ -326,6 +374,9 @@ class AstBuilder(private val baseDir: Path? = null) {
         val init = ctx.expression()?.let { buildExpression(it) }
         checkAccessors(ctx)
         val mods = checkPropertyModifiers(ctx)
+        if (mods.offset != null) {
+            throw SemaException("@offset can only be used on struct fields", ctx.start.line)
+        }
         if (mods.hasPlacement) {
             throw SemaException(
                 "Placement annotations (@align, @section, @zeropage) apply only to file-scope variables",
@@ -409,8 +460,19 @@ class AstBuilder(private val baseDir: Path? = null) {
 
     private fun buildParam(ctx: KotlinParser.FunctionValueParameterContext): Param {
         val param = ctx.parameter() ?: unsupported("parameter")
+        var isOut = false
+        ctx.modifierList()?.let { mods ->
+            if (mods.annotations().isNotEmpty()) unsupported("parameter annotation")
+            for (modifier in mods.modifier()) {
+                if (modifier.varianceAnnotation()?.OUT() != null) {
+                    isOut = true
+                } else {
+                    unsupported("parameter modifier ${modifier.text.trim()}")
+                }
+            }
+        }
         val info = buildType(param.type())
-        return Param(param.simpleIdentifier().text, info.type, info.location)
+        return Param(param.simpleIdentifier().text, info.type, info.location, isOut = isOut)
     }
 
     private fun buildFunctionBody(ctx: KotlinParser.FunctionBodyContext?): List<Stmt> {
@@ -437,6 +499,7 @@ class AstBuilder(private val baseDir: Path? = null) {
         var align: Int? = null
         var section: String? = null
         var isZeroPage = false
+        var offset: Int? = null
         for (annGroup in modifiers.annotations()) {
             val ann = annGroup.annotation() ?: unsupported("annotation")
             val labelRef = ann.LabelReference() ?: unsupported("annotation")
@@ -472,6 +535,17 @@ class AstBuilder(private val baseDir: Path? = null) {
                     }
                     isZeroPage = true
                 }
+                "offset" -> {
+                    if (ann.typeArguments() != null || valueArgs.size != 1) {
+                        throw SemaException("@offset requires 1 integer argument in 0..65535", line)
+                    }
+                    val offsetVal = (buildExpression(valueArgs[0].expression()) as? IntLit)?.value
+                        ?: throw SemaException("@offset requires 1 integer argument in 0..65535", line)
+                    if (offsetVal !in 0..65535) {
+                        throw SemaException("@offset requires 1 integer argument in 0..65535, got $offsetVal", line)
+                    }
+                    offset = offsetVal.toInt()
+                }
                 else -> unsupported("annotation")
             }
         }
@@ -504,6 +578,7 @@ class AstBuilder(private val baseDir: Path? = null) {
             align = align,
             section = section,
             isZeroPage = isZeroPage,
+            offset = offset,
         )
     }
 
@@ -717,6 +792,7 @@ class AstBuilder(private val baseDir: Path? = null) {
                 operation.ADD() != null -> "+"
                 operation.SUB() != null -> "-"
                 operation.EXCL() != null -> "!"
+                operation.TILDE() != null -> "~"
                 else -> unsupported("prefix operator")
             }
             result = UnaryOp(op, result, Types.unit, prefix = true)
@@ -759,26 +835,28 @@ class AstBuilder(private val baseDir: Path? = null) {
      * callee, any other postfix operation on the callee — is not a conversion
      * and returns null, so the caller rejects it as member access.
      */
-    private fun buildConversion(value: Expr, operation: KotlinParser.PostfixUnaryOperationContext): Convert? {
+    private fun buildConversion(value: Expr, operation: KotlinParser.PostfixUnaryOperationContext): Expr? {
         var current = value
         var op = operation
         while (true) {
             if (op.memberAccessOperator()?.text != ".") return null
             val inner = op.postfixUnaryExpression() ?: return null
             val name = inner.atomicExpression().simpleIdentifier()?.text ?: return null
-            val target = when (name) {
-                "toByte" -> Types.byte
-                "toUbyte" -> Types.ubyte
-                "toWord" -> Types.word
-                "toUword" -> Types.uword
-                else -> return null
-            }
             val ops = inner.postfixUnaryOperation()
             val call = ops.firstOrNull()?.callSuffix() ?: return null
             if (call.typeArguments() != null) return null
             if (call.valueArguments()?.valueArgument().orEmpty().isNotEmpty()) return null
             if (call.annotatedLambda().isNotEmpty()) return null
-            current = Convert(current, target, Types.unit)
+            current = when (name) {
+                "toByte" -> Convert(current, Types.byte, Types.unit)
+                "toUbyte" -> Convert(current, Types.ubyte, Types.unit)
+                "toWord" -> Convert(current, Types.word, Types.unit)
+                "toUword" -> Convert(current, Types.uword, Types.unit)
+                "toDword" -> Convert(current, Types.dword, Types.unit)
+                "toUdword" -> Convert(current, Types.udword, Types.unit)
+                "inv" -> UnaryOp("~", current, Types.unit, prefix = true)
+                else -> return null
+            }
             val rest = ops.subList(1, ops.size)
             if (rest.isEmpty()) return current
             if (rest.size != 1) return null
@@ -830,6 +908,27 @@ class AstBuilder(private val baseDir: Path? = null) {
         }
         if (callee is VarRef && callee.name == "incbin") {
             return buildIncbin(ctx)
+        }
+        if (callee is VarRef && (callee.name == "rol" || callee.name == "ror")) {
+            if (ctx.annotatedLambda().isNotEmpty() || ctx.typeArguments() != null) {
+                throw SemaException("${callee.name} does not accept lambdas or type arguments", ctx.start.line)
+            }
+            val args = ctx.valueArguments()?.valueArgument().orEmpty().map { buildExpression(it.expression()) }
+            if (args.size !in 1..2) {
+                throw SemaException("${callee.name} expects 1 or 2 arguments, got ${args.size}", ctx.start.line)
+            }
+            return RotateExpr(callee.name == "rol", args[0], args.getOrNull(1), Types.unit)
+        }
+        if (callee is VarRef && (callee.name == "uword" || callee.name == "udword")) {
+            if (ctx.annotatedLambda().isNotEmpty() || ctx.typeArguments() != null) {
+                throw SemaException("${callee.name} does not accept lambdas or type arguments", ctx.start.line)
+            }
+            val args = ctx.valueArguments()?.valueArgument().orEmpty().map { buildExpression(it.expression()) }
+            if (args.size != 2) {
+                throw SemaException("${callee.name} expects 2 arguments (hi, lo), got ${args.size}", ctx.start.line)
+            }
+            val targetType = if (callee.name == "uword") Types.uword else Types.udword
+            return JoinWordsExpr(args[0], args[1], targetType, Types.unit)
         }
         val args = ctx.valueArguments()?.valueArgument().orEmpty().map { buildExpression(it.expression()) }
         return Call(callee, args, Types.unit)
@@ -1102,6 +1201,8 @@ class AstBuilder(private val baseDir: Path? = null) {
             "byte" -> Types.byte
             "uword" -> Types.uword
             "word" -> Types.word
+            "udword" -> Types.udword
+            "dword" -> Types.dword
             "bool" -> Types.bool
             "unit" -> Types.unit
             "float" -> Types.float

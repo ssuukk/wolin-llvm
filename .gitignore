@@ -18,3 +18,4 @@ build/
 !src/test/resources/golden/*.ll
 *.map
 *.elf
+/.kotlin/errors/

@@ -24,6 +24,7 @@ import pl.qus.wolin.ast.FunctionLit
 import pl.qus.wolin.ast.GlobalDecl
 import pl.qus.wolin.ast.IfExpr
 import pl.qus.wolin.ast.IfStmt
+import pl.qus.wolin.ast.JoinWordsExpr
 import pl.qus.wolin.ast.LabelStmt
 import pl.qus.wolin.ast.LocalDecl
 import pl.qus.wolin.ast.Location
@@ -31,6 +32,7 @@ import pl.qus.wolin.ast.MemberAccess
 import pl.qus.wolin.ast.Program
 import pl.qus.wolin.ast.ReturnAtStmt
 import pl.qus.wolin.ast.ReturnStmt
+import pl.qus.wolin.ast.RotateExpr
 import pl.qus.wolin.ast.SliceExpr
 import pl.qus.wolin.ast.Stmt
 import pl.qus.wolin.ast.StructDecl
@@ -100,7 +102,9 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
         emitForeignGlobals(program, mangledPrefix, constants)
 
         for (fn in program.functions) {
-            val params = fn.params.map { IrValue("%${it.name}", TypeMapper.ir(it.type)) }
+            val params = fn.params.map {
+                IrValue("%${it.name}", if (it.isOut) IrType.Ptr else TypeMapper.ir(it.type))
+            }
             if (fn.isExternal) {
                 // An external function's body lives outside the program, so
                 // the module declares the symbol instead of defining it.
@@ -374,7 +378,8 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
         for ((name, fn) in foreign) {
             val ret = TypeMapper.irReturn(fn.retType ?: Types.unit).llvmName()
             val params = fn.params.joinToString(", ") { p ->
-                "${TypeMapper.ir(p.type).llvmName()} %${p.name}"
+                val paramType = if (p.isOut) IrType.Ptr else TypeMapper.ir(p.type)
+                "${paramType.llvmName()} %${p.name}"
             }
             constants += "declare $ret @\"$name\"($params)"
         }
@@ -418,6 +423,11 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
             is AsmExpr -> expr.args.forEach { collectVarRefs(it, out) }
             is AddrOf -> collectVarRefs(expr.target, out)
             is SliceExpr -> { collectVarRefs(expr.array, out); collectVarRefs(expr.offset, out) }
+            is RotateExpr -> {
+                collectVarRefs(expr.value, out)
+                expr.count?.let { collectVarRefs(it, out) }
+            }
+            is JoinWordsExpr -> { collectVarRefs(expr.hi, out); collectVarRefs(expr.lo, out) }
             is StringTemplate -> expr.parts.forEach {
                 if (it is Ast.StringTemplate.Value) collectVarRefs(it.expr, out)
             }
@@ -637,6 +647,8 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
         is AsmExpr -> e.args.any { containsReturnInExpr(it) }
         is AddrOf -> containsReturnInExpr(e.target)
         is SliceExpr -> containsReturnInExpr(e.array) || containsReturnInExpr(e.offset)
+        is RotateExpr -> containsReturnInExpr(e.value) || (e.count != null && containsReturnInExpr(e.count))
+        is JoinWordsExpr -> containsReturnInExpr(e.hi) || containsReturnInExpr(e.lo)
         is ArrayLiteral -> e.elements.any { containsReturnInExpr(it) }
         is StringTemplate -> e.parts.any {
             it is Ast.StringTemplate.Value && containsReturnInExpr(it.expr)
@@ -708,21 +720,95 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
             params,
             attributes = functionAttributes(fn),
         )
-        val args = fn.params.mapIndexed { index, param ->
-            val register = (param.location as? CpuRegister)?.name
-                ?: throw error("Fixed address function ${fn.name} needs a CPU register parameter")
-            params[index] to register
+        val regArgs = mutableListOf<Pair<IrValue, String>>()
+        val outSpecs = mutableListOf<ExternalCalls.OutParamSpec>()
+        val outPtrs = mutableListOf<Pair<IrValue, WolinType>>()
+        var carryInput: IrValue? = null
+
+        fn.params.forEachIndexed { index, param ->
+            val reg = (param.location as? CpuRegister)?.name
+            if (param.isOut) {
+                val effectiveReg = reg ?: if (param.type.kind == TypeKind.BOOL) "CPU.C" else {
+                    throw error("Fixed address function ${fn.name} out parameter ${param.name} needs a CPU register")
+                }
+                outSpecs += ExternalCalls.OutParamSpec(effectiveReg, param.type.kind)
+                outPtrs += params[index] to param.type
+            } else {
+                val register = reg
+                    ?: throw error("Fixed address function ${fn.name} needs a CPU register parameter")
+                when (param.type.kind) {
+                    TypeKind.BOOL -> carryInput = params[index]
+                    TypeKind.UWORD -> {
+                        val (loReg, hiReg) = when (register) {
+                            "CPU.AX" -> "CPU.A" to "CPU.X"
+                            "CPU.XY" -> "CPU.X" to "CPU.Y"
+                            else -> throw error("Fixed address function ${fn.name} pair parameter needs AX/XY, not $register")
+                        }
+                        val wordVal = params[index]
+                        val lo = b.instr(IrType.I8, "trunc i16 ${wordVal.name} to i8")
+                        val shifted = b.instr(IrType.I16, "lshr i16 ${wordVal.name}, 8")
+                        val hi = b.instr(IrType.I8, "trunc i16 ${shifted.name} to i8")
+                        regArgs += lo to loReg
+                        regArgs += hi to hiReg
+                    }
+                    else -> regArgs += params[index] to register
+                }
+            }
         }
-        ExternalCalls().emitCall(b, address, args)
+
         val resultRegister = (fn.retLocation as? CpuRegister)?.name
-        val retType = fn.retType
-        when {
-            // A bool result is the Carry flag: the kernal routine signals
-            // success or failure in CPU.C, so read it back as a bool.
-            retType?.kind == TypeKind.BOOL -> b.ret(CpuAccessors.flagRead(b, "CPU.C"))
-            resultRegister == null -> b.ret(null)
-            retType?.kind == TypeKind.UWORD -> b.ret(CpuAccessors.readRegisterPair(b, resultRegister))
-            else -> b.ret(CpuAccessors.readRegister(b, resultRegister))
+        val needsFlags = fn.retType?.kind == TypeKind.BOOL || outSpecs.any { it.kind == TypeKind.BOOL }
+        val wantedRegCount = buildSet {
+            when (fn.retType?.kind) {
+                TypeKind.UBYTE -> add(resultRegister!!.constraintChar())
+                TypeKind.UWORD -> {
+                    if (resultRegister == "CPU.AX") { add("a"); add("x") } else { add("x"); add("y") }
+                }
+                else -> Unit
+            }
+            for (spec in outSpecs) {
+                when (spec.kind) {
+                    TypeKind.UBYTE -> add(spec.reg.constraintChar())
+                    TypeKind.UWORD -> {
+                        if (spec.reg == "CPU.AX") { add("a"); add("x") } else { add("x"); add("y") }
+                    }
+                    else -> Unit
+                }
+            }
+        }.size
+        val pScratchSlot = if (needsFlags && wantedRegCount == 3) b.alloca(IrType.I8) else null
+
+        val calls = ExternalCalls()
+        fun emitOneCall(preInsn: String?) {
+            val res = calls.emitCallWithOuts(
+                b,
+                address,
+                regArgs,
+                fn.retType?.kind,
+                resultRegister,
+                outSpecs,
+                preInsn = preInsn,
+                pScratchSlot = pScratchSlot,
+            )
+            res.outValues.forEachIndexed { i, outVal ->
+                val (ptr, wolinType) = outPtrs[i]
+                val tyName = TypeMapper.ir(wolinType).llvmName()
+                b.instr(IrType.Void, "store volatile $tyName ${outVal.name}, ptr ${ptr.name}")
+            }
+            b.ret(res.returnValue)
+        }
+
+        val carry = carryInput
+        if (carry == null) {
+            emitOneCall(preInsn = null)
+        } else {
+            val secLabel = b.labelFor("rom.sec")
+            val clcLabel = b.labelFor("rom.clc")
+            b.condBranch(carry, secLabel, clcLabel)
+            b.addBlockAt(secLabel)
+            emitOneCall(preInsn = "sec")
+            b.addBlockAt(clcLabel)
+            emitOneCall(preInsn = "clc")
         }
         b.endFunction()
     }
@@ -731,6 +817,7 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
     private fun pointerType(t: WolinType): String = when (t.kind) {
         TypeKind.UBYTE, TypeKind.BYTE -> "i8*"
         TypeKind.UWORD, TypeKind.WORD -> "i16*"
+        TypeKind.UDWORD, TypeKind.DWORD -> "i32*"
         TypeKind.BOOL -> "i1*"
         TypeKind.FLOAT -> "float*"
         // A string variable is already a pointer; its fixed address names

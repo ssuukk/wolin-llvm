@@ -116,4 +116,32 @@ class CpuFlagVarTest {
         assertTrue(ir.contains("\"sec\""), "setting the carry must emit sec:\n$ir")
         assertTrue(ir.contains("\"clc\""), "clearing the carry must emit clc:\n$ir")
     }
+
+    @Test fun `local val CPU bindings capture N V Z flags and registers`() {
+        val bytes = runProgram(
+            """
+            fun main() {
+                var pattern: ubyte^0x033c = 0x40
+                asm("bit ${'$'}033c")
+                val v: bool^CPU.V
+
+                pattern = 0x80
+                asm("bit ${'$'}033c")
+                val n: bool^CPU.N
+
+                asm("lda #0")
+                val z: bool^CPU.Z
+
+                asm("ldy #77")
+                val y: ubyte^CPU.Y
+
+                var out0: ubyte^0x400 = if (v && n && z) 1 else 0
+                var out1: ubyte^0x401 = y
+                while (true) {}
+            }
+            """.trimIndent()
+        )
+        assertEquals(1, bytes[0].toInt() and 0xFF)
+        assertEquals(77, bytes[1].toInt() and 0xFF)
+    }
 }

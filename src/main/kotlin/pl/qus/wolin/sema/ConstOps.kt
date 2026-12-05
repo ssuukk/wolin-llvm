@@ -16,7 +16,44 @@ internal object ConstOps {
             else -> null
         }
         "!" -> (operand as? ConstValue.BoolValue)?.let { ConstValue.BoolValue(!it.value) }
+        "~" -> (operand as? ConstValue.IntValue)?.let {
+            ConstValue.IntValue(mask(it.bits.inv(), resultType), resultType)
+        }
         else -> null
+    }
+
+    fun evalRotate(left: Boolean, operand: ConstValue, count: ConstValue?, resultType: WolinType): ConstValue.IntValue? {
+        val v = operand as? ConstValue.IntValue ?: return null
+        val w = width(resultType)
+        val rawBits = mask(v.bits, resultType)
+        val c = if (count == null) 1 else {
+            val cv = count as? ConstValue.IntValue ?: return null
+            (mask(cv.bits, cv.type) and (w - 1L)).toInt()
+        }
+        if (c == 0) return ConstValue.IntValue(rawBits, resultType)
+        val rotated = if (left) {
+            (rawBits shl c) or (rawBits ushr (w - c))
+        } else {
+            (rawBits ushr c) or (rawBits shl (w - c))
+        }
+        return ConstValue.IntValue(mask(rotated, resultType), resultType)
+    }
+
+    fun evalExtractPart(name: String, operand: ConstValue, resultType: WolinType): ConstValue.IntValue? {
+        val v = operand as? ConstValue.IntValue ?: return null
+        val rawBits = mask(v.bits, v.type)
+        val half = width(v.type) / 2
+        val part = if (name == "lo") rawBits else (rawBits ushr half)
+        return ConstValue.IntValue(mask(part, resultType), resultType)
+    }
+
+    fun evalJoinWords(hi: ConstValue, lo: ConstValue, resultType: WolinType): ConstValue.IntValue? {
+        val hv = hi as? ConstValue.IntValue ?: return null
+        val lv = lo as? ConstValue.IntValue ?: return null
+        val half = width(resultType) / 2
+        val hiBits = mask(hv.bits, hv.type)
+        val loBits = mask(lv.bits, lv.type)
+        return ConstValue.IntValue(mask((hiBits shl half) or loBits, resultType), resultType)
     }
 
     fun evalBinary(op: String, left: ConstValue, right: ConstValue, resultType: WolinType): ConstValue? = when {
@@ -32,13 +69,8 @@ internal object ConstOps {
 
     fun evalConvert(value: ConstValue, to: WolinType): ConstValue.IntValue? {
         val v = value as? ConstValue.IntValue ?: return null
-        val signed = isSigned(v.type)
         val src = signedOrUnsigned(v)
-        val bits = when {
-            width(to) == 16 && width(v.type) == 8 -> if (signed) (src shl 24) shr 24 else src
-            else -> src
-        }
-        return ConstValue.IntValue(mask(bits, to), to)
+        return ConstValue.IntValue(mask(src, to), to)
     }
 
     fun evalArrayRead(array: ConstValue.ArrayValue, index: ConstValue.IntValue): ConstValue? {
@@ -56,11 +88,15 @@ internal object ConstOps {
     fun mask(v: Long, t: WolinType): Long =
         v and ((1L shl width(t)) - 1)
 
-    fun width(t: WolinType): Int =
-        if (t.kind == TypeKind.UWORD || t.kind == TypeKind.WORD) 16 else 8
+    fun width(t: WolinType): Int = when (t.kind) {
+        TypeKind.UBYTE, TypeKind.BYTE -> 8
+        TypeKind.UWORD, TypeKind.WORD -> 16
+        TypeKind.UDWORD, TypeKind.DWORD -> 32
+        else -> 8
+    }
 
     fun isSigned(t: WolinType): Boolean =
-        t.kind == TypeKind.BYTE || t.kind == TypeKind.WORD
+        t.kind == TypeKind.BYTE || t.kind == TypeKind.WORD || t.kind == TypeKind.DWORD
 
     /** The signed view of [bits] of [t]'s width. */
     fun signedView(bits: Long, t: WolinType): Long {

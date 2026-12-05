@@ -1,7 +1,7 @@
 package pl.qus.wolin.sema
 
 enum class TypeKind {
-    UBYTE, BYTE, UWORD, WORD, BOOL, UNIT, FLOAT, STRING, ARRAY, FUNCTION, STRUCT, TRAIT,
+    UBYTE, BYTE, UWORD, WORD, UDWORD, DWORD, BOOL, UNIT, FLOAT, STRING, ARRAY, FUNCTION, STRUCT, TRAIT,
 }
 
 data class WolinType(
@@ -24,10 +24,11 @@ data class WolinType(
     /** Whether an array type is an unsized slice/view (`T[]`). */
     val isSlice: Boolean = false,
 ) {
-    /** True for the four integer types, which take part in arithmetic. */
+    /** True for the six integer types, which take part in arithmetic. */
     val isInteger: Boolean
         get() = kind == TypeKind.UBYTE || kind == TypeKind.BYTE ||
-                kind == TypeKind.UWORD || kind == TypeKind.WORD
+                kind == TypeKind.UWORD || kind == TypeKind.WORD ||
+                kind == TypeKind.UDWORD || kind == TypeKind.DWORD
 
     /** True for the types that can be bit-manipulated with `&`, `|` and `xor`. */
     val isBitwise: Boolean
@@ -56,7 +57,7 @@ fun arrayLength(t: WolinType): Int =
 fun sizeOf(t: WolinType): Int = when (t.kind) {
     TypeKind.UBYTE, TypeKind.BYTE, TypeKind.BOOL -> 1
     TypeKind.UWORD, TypeKind.WORD, TypeKind.STRING, TypeKind.FUNCTION -> 2
-    TypeKind.FLOAT -> 4
+    TypeKind.UDWORD, TypeKind.DWORD, TypeKind.FLOAT -> 4
     // A trait value is an addressed cell: a data pointer plus a vtable pointer.
     TypeKind.TRAIT -> 4
     else -> throw IllegalArgumentException("Type $t has no scalar size")
@@ -106,8 +107,10 @@ fun assignableTo(source: WolinType, target: WolinType): Boolean =
 internal fun smallestType(value: Long): WolinType = when {
     value in 0..255 -> Types.ubyte
     value in 256..65535 -> Types.uword
+    value in 65536L..4294967295L -> Types.udword
     value in -128..-1 -> Types.byte
     value in -32768..-129 -> Types.word
+    value in -2147483648L..-32769L -> Types.dword
     else -> throw SemaException("Value out of range")
 }
 
@@ -117,6 +120,8 @@ internal fun fits(value: Long, type: WolinType): Boolean = when (type.kind) {
     TypeKind.BYTE -> value in -128..127
     TypeKind.UWORD -> value in 0..65535
     TypeKind.WORD -> value in -32768..32767
+    TypeKind.UDWORD -> value in 0L..4294967295L
+    TypeKind.DWORD -> value in -2147483648L..2147483647L
     else -> false
 }
 
@@ -125,6 +130,8 @@ object Types {
     val byte = WolinType(TypeKind.BYTE)
     val uword = WolinType(TypeKind.UWORD)
     val word = WolinType(TypeKind.WORD)
+    val udword = WolinType(TypeKind.UDWORD)
+    val dword = WolinType(TypeKind.DWORD)
     val bool = WolinType(TypeKind.BOOL)
     val unit = WolinType(TypeKind.UNIT)
     val float = WolinType(TypeKind.FLOAT)

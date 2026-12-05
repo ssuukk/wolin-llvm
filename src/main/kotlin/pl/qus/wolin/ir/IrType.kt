@@ -16,9 +16,10 @@ sealed interface IrType {
     object Void : IrType
     object Ptr : IrType
     data class Array(val of: IrType, val count: Int) : IrType
+    data class Struct(val fields: List<IrType>) : IrType
 }
 
-/** The LLVM spelling of this type, e.g. `i8`, `float`, `ptr`, `[4 x i8]`. */
+/** The LLVM spelling of this type, e.g. `i8`, `float`, `ptr`, `[4 x i8]`, `{ i8, i8 }`. */
 fun IrType.llvmName(): String = when (this) {
     IrType.I8 -> "i8"
     IrType.I16 -> "i16"
@@ -28,4 +29,5 @@ fun IrType.llvmName(): String = when (this) {
     IrType.Void -> "void"
     IrType.Ptr -> "ptr"
     is IrType.Array -> "[$count x ${of.llvmName()}]"
+    is IrType.Struct -> "{ ${fields.joinToString(", ") { it.llvmName() }} }"
 }

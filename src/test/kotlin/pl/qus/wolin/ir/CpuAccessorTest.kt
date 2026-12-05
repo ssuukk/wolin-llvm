@@ -108,5 +108,12 @@ class CpuAccessorTest {
         assertTrue(e.message!!.contains("CPU.C"), e.message)
     }
 
-
+    @Test fun `overflow flag mask is bit 6`() {
+        val b = IrBuilder()
+        b.startFunction("f", IrType.I8)
+        CpuAccessors.readFlag(b, CpuAccessors.flagMask("CPU.V"))
+        b.ret(IrValue("%v0", IrType.I8))
+        b.endFunction()
+        assertTrue(b.render().contains("and #64"))
+    }
 }

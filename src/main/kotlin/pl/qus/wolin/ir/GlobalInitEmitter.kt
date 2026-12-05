@@ -9,7 +9,10 @@ import pl.qus.wolin.ast.Expr
 import pl.qus.wolin.ast.FixedAddress
 import pl.qus.wolin.ast.FixedArray
 import pl.qus.wolin.ast.GlobalDecl
+import pl.qus.wolin.ast.JoinWordsExpr
+import pl.qus.wolin.ast.MemberAccess
 import pl.qus.wolin.ast.Program
+import pl.qus.wolin.ast.RotateExpr
 import pl.qus.wolin.ast.StructDecl
 import pl.qus.wolin.ast.UnaryOp
 import pl.qus.wolin.ast.VarRef
@@ -214,9 +217,14 @@ class GlobalInitEmitter(
             return
         }
         v.elements.forEachIndexed { i, elem ->
+            val elemBytes = when (ty) {
+                IrType.I32, IrType.Float -> 4
+                IrType.I16 -> 2
+                else -> 1
+            }
             val target = b.instr(
                 IrType.Ptr,
-                "inttoptr i64 ${address + i * if (ty == IrType.I16) 2 else 1} to ${ty.llvmName()}*"
+                "inttoptr i64 ${address + i * elemBytes} to ${ty.llvmName()}*"
             )
             b.instr(IrType.Void, "store volatile ${ty.llvmName()} ${elem.spelling}, ptr ${target.name}")
         }
@@ -242,6 +250,9 @@ internal fun referencesAnotherEntity(
     is UnaryOp -> referencesAnotherEntity(e.operand, resolved)
     is BinaryOp -> referencesAnotherEntity(e.left, resolved) || referencesAnotherEntity(e.right, resolved)
     is Convert -> referencesAnotherEntity(e.value, resolved)
+    is MemberAccess -> e.enumValue == null && referencesAnotherEntity(e.receiver, resolved)
+    is RotateExpr -> referencesAnotherEntity(e.value, resolved) || (e.count != null && referencesAnotherEntity(e.count, resolved))
+    is JoinWordsExpr -> referencesAnotherEntity(e.hi, resolved) || referencesAnotherEntity(e.lo, resolved)
     is AddrOf -> true
     is SliceExpr -> true
     else -> false

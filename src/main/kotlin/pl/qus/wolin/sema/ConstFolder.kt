@@ -8,9 +8,11 @@ import pl.qus.wolin.ast.CharLit
 import pl.qus.wolin.ast.Convert
 import pl.qus.wolin.ast.Expr
 import pl.qus.wolin.ast.IntLit
+import pl.qus.wolin.ast.JoinWordsExpr
 import pl.qus.wolin.ast.MemberAccess
 import pl.qus.wolin.ast.NullLit
 import pl.qus.wolin.ast.RealLit
+import pl.qus.wolin.ast.RotateExpr
 import pl.qus.wolin.ast.StringLit
 import pl.qus.wolin.ast.UnaryOp
 import pl.qus.wolin.ast.VarRef
@@ -55,11 +57,27 @@ object ConstFolder {
                 else -> constSoFar[expr.name]
             }
         }
-        is MemberAccess ->
-            expr.enumValue?.let { ConstValue.IntValue(it.toLong(), expr.type) }
+        is MemberAccess -> expr.enumValue?.let { ConstValue.IntValue(it.toLong(), expr.type) }
+            ?: if (expr.owner == null && (expr.name == "lo" || expr.name == "hi")) {
+                fold(expr.receiver, constSoFar, functionNames)?.let {
+                    ConstOps.evalExtractPart(expr.name, it, expr.type)
+                }
+            } else {
+                null
+            }
         is UnaryOp -> foldUnary(expr, constSoFar, functionNames)
         is BinaryOp -> foldBinary(expr, constSoFar, functionNames)
         is Convert -> foldConvert(expr, constSoFar, functionNames)
+        is RotateExpr -> {
+            val v = fold(expr.value, constSoFar, functionNames) ?: return null
+            val c = expr.count?.let { fold(it, constSoFar, functionNames) ?: return null }
+            ConstOps.evalRotate(expr.left, v, c, expr.type)
+        }
+        is JoinWordsExpr -> {
+            val hi = fold(expr.hi, constSoFar, functionNames) ?: return null
+            val lo = fold(expr.lo, constSoFar, functionNames) ?: return null
+            ConstOps.evalJoinWords(hi, lo, expr.type)
+        }
         is ArrayAccess -> foldArrayAccess(expr, constSoFar, functionNames)
         is ArrayLiteral -> foldArray(expr, constSoFar, functionNames)
         else -> null

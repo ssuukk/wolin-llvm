@@ -83,11 +83,20 @@ enumValueEntry
     ;
 
 structDeclaration
-    : STRUCT NL* simpleIdentifier NL* structBody
+    : modifierList? STRUCT NL* simpleIdentifier NL* structBody
     ;
 
 structBody
-    : LCURL NL* (propertyDeclaration anysemi*)* NL* RCURL
+    : LCURL NL* (structMember anysemi*)* NL* RCURL
+    ;
+
+structMember
+    : propertyDeclaration
+    | structPad
+    ;
+
+structPad
+    : Identifier NL* valueArguments
     ;
 
 traitDeclaration
@@ -681,6 +690,7 @@ prefixUnaryOperation
     | ADD
     | SUB
     | EXCL
+    | TILDE
     | annotations
     | labelDefinition
     ;

@@ -21,9 +21,8 @@ fun readst^0xffb7(): ubyte^CPU.A
 // address for the next open.
 fun setlfs^0xffba(lfn: ubyte^CPU.A, dev: ubyte^CPU.X, sa: ubyte^CPU.Y)
 
-// SETNAM ($FFBD): set the filename from a NUL-terminated string in page
-// zero (its address is set by SECOND).
-fun setnam^0xffbd()
+// SETNAM ($FFBD): set the filename length (A) and address (X low / Y high).
+fun setnam^0xffbd(len: ubyte^CPU.A, name: uword^CPU.XY)
 
 // SECOND ($FF93): set the secondary address (must be ORed with $60).
 fun second^0xff93(sa: ubyte^CPU.A)
@@ -41,13 +40,15 @@ fun close^0xffc3(lfn: ubyte^CPU.A): bool
 fun clrchn^0xffcc()
 
 // CHKIN ($FFC6): set the logical file as the input channel. Returns the
-// error code from A, valid only on error (the Carry that flags the error is
-// not returnable in v1).
+// error code from A (valid when Carry is set). The 2-parameter overload
+// captures the Carry error status in `err`.
 fun chkin^0xffc6(lfn: ubyte^CPU.X): ubyte^CPU.A
+fun chkin^0xffc6(lfn: ubyte^CPU.X, out err: bool^CPU.C): ubyte^CPU.A
 
 // CHKOUT ($FFC9): set the logical file as the output channel. Returns the
-// error code from A, valid only on error.
+// error code from A (valid when Carry is set).
 fun chkout^0xffc9(lfn: ubyte^CPU.X): ubyte^CPU.A
+fun chkout^0xffc9(lfn: ubyte^CPU.X, out err: bool^CPU.C): ubyte^CPU.A
 
 // CHRIN ($FFCF): the next character from the input channel in A.
 fun chrin^0xffcf(): ubyte^CPU.A
@@ -88,14 +89,15 @@ fun save^0xffd8(start: ubyte^CPU.A, endLo: ubyte^CPU.X, endHi: ubyte^CPU.Y): boo
 
 // --- Memory ---
 
-// MEMBOT ($FF9C): the bottom of memory, X low / Y high. Dual-mode via
-// Carry (set=read, clear=set); declared for read mode, so the Carry must be
-// set before the call for a read.
+// MEMBOT ($FF9C): read (`read = true`, Carry set) or set (`read = false`,
+// Carry clear) the bottom of memory, X low / Y high.
 fun membot^0xff9c(): uword^CPU.XY
+fun membot^0xff9c(read: bool^CPU.C, addr: uword^CPU.XY): uword^CPU.XY
 
-// MEMTOP ($FF99): the top of memory, X low / Y high. Dual-mode via Carry
-// (set=read, clear=set); declared for read mode.
+// MEMTOP ($FF99): read (`read = true`, Carry set) or set (`read = false`,
+// Carry clear) the top of memory, X low / Y high.
 fun memtop^0xff99(): uword^CPU.XY
+fun memtop^0xff99(read: bool^CPU.C, addr: uword^CPU.XY): uword^CPU.XY
 
 // RAMTAS ($FF87): set the top of RAM / start of the tape area. No value.
 fun ramtas^0xff87()
@@ -117,9 +119,10 @@ fun clall^0xffe7()
 // SCREEN ($FFED): the screen size, X = columns / Y = rows (40 x 25).
 fun screen^0xffed(): uword^CPU.XY
 
-// PLOT ($FFF0): the cursor position, X = row / Y = column. Dual-mode via
-// Carry (set=read, clear=set); declared for read mode.
+// PLOT ($FFF0): read (`get = true`, Carry set) or set (`get = false`,
+// Carry clear) the cursor position, X = row / Y = column.
 fun plot^0xfff0(): uword^CPU.XY
+fun plot^0xfff0(get: bool^CPU.C, row: ubyte^CPU.X, col: ubyte^CPU.Y): uword^CPU.XY
 
 // GETIN ($FFE4): a character from the keyboard queue in A, or 0 if empty.
 // The input channel must be set with CHKIN.
@@ -133,10 +136,10 @@ fun stop^0xffe1(): ubyte^CPU.A
 
 // --- Timing ---
 
-// RDTIM ($FFDE): the jiffy clock. The full value is 24 bits (A high, X
-// middle, Y low); v1 returns the top 16 bits in A:X, so the low byte (Y) is
-// dropped.
+// RDTIM ($FFDE): the jiffy clock (24 bits: A low, X middle, Y high). The
+// 1-parameter overload captures the high byte (Y) in `hi`.
 fun rdtim^0xffde(): uword^CPU.AX
+fun rdtim^0xffde(out hi: ubyte^CPU.Y): uword^CPU.AX
 
 // SETTIM ($FFDB): set the jiffy clock to the 16-bit value in A (high) : X
 // (low).

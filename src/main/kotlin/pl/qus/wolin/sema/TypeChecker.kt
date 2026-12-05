@@ -6,7 +6,7 @@ import java.util.LinkedHashMap
 
 /** Names a struct declaration may not reuse. */
 private val BUILTIN_TYPE_NAMES = setOf(
-    "ubyte", "byte", "uword", "word", "bool", "unit", "float", "string",
+    "ubyte", "byte", "uword", "word", "udword", "dword", "bool", "unit", "float", "string",
 )
 
 /**
@@ -271,39 +271,62 @@ class TypeChecker {
             decl.fieldOffsets.clear()
             val seen = mutableSetOf<String>()
             var offset = 0
-            for (field in decl.fields) {
-                if (!seen.add(field.name)) {
-                    throw SemaException("Duplicate field ${field.name}", field.line)
+            for (member in decl.members) {
+                when (member) {
+                    is Ast.StructMember.Pad -> {
+                        if (member.bytes !in 1..65535) {
+                            throw SemaException(
+                                "pad requires 1 positive integer byte count in 1..65535",
+                                member.line,
+                            )
+                        }
+                        offset += member.bytes
+                    }
+                    is Ast.StructMember.Field -> {
+                        val field = member.decl
+                        if (!seen.add(field.name)) {
+                            throw SemaException("Duplicate field ${field.name}", field.line)
+                        }
+                        if (field.location is DynamicAddress) {
+                            throw SemaException("Dynamic address is only allowed on local declarations", field.line)
+                        }
+                        if (field.location != null) {
+                            throw SemaException("Struct field ${field.name} cannot have a fixed address", field.line)
+                        }
+                        if (field.isConst) {
+                            throw SemaException("Struct field ${field.name} cannot be const", field.line)
+                        }
+                        if (field.offset != null) {
+                            if (field.offset < offset) {
+                                throw SemaException(
+                                    "Struct field ${field.name} @offset(${field.offset}) precedes current offset $offset",
+                                    field.line,
+                                )
+                            }
+                            offset = field.offset
+                        }
+                        val type = field.declaredType
+                            ?: throw SemaException("Struct field ${field.name} must declare a type", field.line)
+                        resolveType(type, field.line)
+                        prepareFieldType(type, field.name, visiting)
+                        if (!isStructFieldType(type)) {
+                            throw SemaException(
+                                "Struct field ${field.name} is not a scalar, trait, struct or array type: $type",
+                                field.line,
+                            )
+                        }
+                        field.type = type
+                        if (type.isSlice) {
+                            throw SemaException("Unsized array type $type can only be a parameter or local view", field.line)
+                        }
+                        if (type.kind == TypeKind.ARRAY) {
+                            validateArrayType(type, null, "field ${field.name}", field.line)
+                        }
+                        checkFieldInitialiser(field, type)
+                        decl.fieldOffsets[field.name] = offset
+                        offset += typeSize(type)
+                    }
                 }
-                if (field.location is DynamicAddress) {
-                    throw SemaException("Dynamic address is only allowed on local declarations", field.line)
-                }
-                if (field.location != null) {
-                    throw SemaException("Struct field ${field.name} cannot have a fixed address", field.line)
-                }
-                if (field.isVal) {
-                    throw SemaException("Struct field ${field.name} must be var", field.line)
-                }
-                val type = field.declaredType
-                    ?: throw SemaException("Struct field ${field.name} must declare a type", field.line)
-                resolveType(type, field.line)
-                prepareFieldType(type, field.name, visiting)
-                if (!isStructFieldType(type)) {
-                    throw SemaException(
-                        "Struct field ${field.name} is not a scalar, trait, struct or array type: $type",
-                        field.line,
-                    )
-                }
-                field.type = type
-                if (type.isSlice) {
-                    throw SemaException("Unsized array type $type can only be a parameter or local view", field.line)
-                }
-                if (type.kind == TypeKind.ARRAY) {
-                    validateArrayType(type, null, "field ${field.name}", field.line)
-                }
-                checkFieldInitialiser(field, type)
-                decl.fieldOffsets[field.name] = offset
-                offset += typeSize(type)
             }
             if (offset > 65536) {
                 throw SemaException("Struct ${decl.name} does not fit in the 64 KiB address space")
@@ -345,6 +368,7 @@ class TypeChecker {
 
     private fun isStructFieldType(type: WolinType): Boolean = when (type.kind) {
         TypeKind.UBYTE, TypeKind.BYTE, TypeKind.UWORD, TypeKind.WORD,
+        TypeKind.UDWORD, TypeKind.DWORD,
         TypeKind.BOOL, TypeKind.FLOAT, TypeKind.STRING, TypeKind.STRUCT, TypeKind.TRAIT -> true
         TypeKind.ARRAY -> when (val element = type.elementType) {
             null -> false
@@ -355,6 +379,7 @@ class TypeChecker {
 
     private fun isScalarFieldType(type: WolinType): Boolean = when (type.kind) {
         TypeKind.UBYTE, TypeKind.BYTE, TypeKind.UWORD, TypeKind.WORD,
+        TypeKind.UDWORD, TypeKind.DWORD,
         TypeKind.BOOL, TypeKind.FLOAT, TypeKind.STRING -> true
         else -> false
     }
@@ -618,6 +643,9 @@ class TypeChecker {
         }
         method.params.forEach { param ->
             resolveType(param.type)
+            if (param.isOut) {
+                throw SemaException("out parameters are only supported on fixed-address functions")
+            }
             if (param.location is DynamicAddress) {
                 throw SemaException("Dynamic address is only allowed on local declarations")
             }
@@ -1003,7 +1031,10 @@ class TypeChecker {
         global.type = type
         resolveType(type, global.line)
         validateArrayType(type, global.location, global.name, global.line)
-        rejectCpuRegisterVariable(global.name, global.location, type, global.line)
+        rejectCpuRegisterVariable(
+            global.name, global.location, type, global.line,
+            isVal = global.isVal, isLocal = false, hasInit = global.init != null,
+        )
         rejectTraitFieldAtFixedAddress(global.name, global.location, type, global.line)
         if (global.isConst && type.kind == TypeKind.ARRAY &&
             global.init !is Ast.ArrayLiteral && global.init !is FunctionLit
@@ -1063,6 +1094,11 @@ class TypeChecker {
             is AsmExpr -> expr.args.forEach { varRefs(it, out, shadowed) }
             is AddrOf -> varRefs(expr.target, out, shadowed)
             is SliceExpr -> { varRefs(expr.array, out, shadowed); varRefs(expr.offset, out, shadowed) }
+            is RotateExpr -> {
+                varRefs(expr.value, out, shadowed)
+                expr.count?.let { varRefs(it, out, shadowed) }
+            }
+            is JoinWordsExpr -> { varRefs(expr.hi, out, shadowed); varRefs(expr.lo, out, shadowed) }
             is ArrayLiteral -> expr.elements.forEach { varRefs(it, out, shadowed) }
             is StringTemplate -> expr.parts.forEach {
                 if (it is Ast.StringTemplate.Value) varRefs(it.expr, out, shadowed)
@@ -1141,6 +1177,9 @@ class TypeChecker {
         }
         fn.params.forEach { param ->
             resolveType(param.type)
+            if (param.isOut && fn.fixedAddress == null) {
+                throw SemaException("out parameters are only supported on fixed-address functions")
+            }
             if (param.location is DynamicAddress) {
                 throw SemaException("Dynamic address is only allowed on local declarations")
             }
@@ -1245,19 +1284,31 @@ class TypeChecker {
      * pair (AX or XY), whose high byte is X in both.
      */
     private fun checkFixedAddressFunction(fn: FunDecl) {
+        val seenInputs = mutableSetOf<String>()
+        val seenOutputs = mutableSetOf<String>()
         for (param in fn.params) {
-            val register = param.location as? CpuRegister
-                ?: throw SemaException(
-                    "Fixed address function ${fn.name} needs a CPU register parameter"
-                )
-            if (!isSingleRegister(register.name)) {
-                throw SemaException(
-                    "Fixed address function ${fn.name} needs a single register parameter, not ${register.name}"
-                )
+            if (param.isOut) {
+                val outRegs = validateOutParameter(fn.name, param)
+                for (r in outRegs) {
+                    if (!seenOutputs.add(r)) {
+                        throw SemaException(
+                            "Fixed address function ${fn.name} outputs $r more than once"
+                        )
+                    }
+                }
+            } else {
+                val inRegs = validateInParameter(fn.name, param)
+                for (r in inRegs) {
+                    if (!seenInputs.add(r)) {
+                        throw SemaException(
+                            "Fixed address function ${fn.name} uses $r for more than one parameter"
+                        )
+                    }
+                }
             }
         }
         val retType = fn.retType ?: return
-        when (retType.kind) {
+        val retRegs = when (retType.kind) {
             // A bool result is the Carry flag: the routine signals success or
             // failure in CPU.C, so no register is named (an explicit location,
             // if given, must be CPU.C).
@@ -1269,6 +1320,7 @@ class TypeChecker {
                             "flag; a location must be CPU.C, not ${location.name}"
                     )
                 }
+                listOf("CPU.C")
             }
             TypeKind.UBYTE -> {
                 val register = fn.retLocation as? CpuRegister
@@ -1280,41 +1332,164 @@ class TypeChecker {
                         "Fixed address function ${fn.name} returns one register, not ${register.name}"
                     )
                 }
+                listOf(register.name)
             }
             TypeKind.UWORD -> {
                 val register = fn.retLocation as? CpuRegister
                     ?: throw SemaException(
                         "Fixed address function ${fn.name} needs a CPU register return type"
                     )
-                if (register.name != "CPU.AX" && register.name != "CPU.XY") {
-                    throw SemaException(
+                expandRegisterPair(register.name)
+                    ?: throw SemaException(
                         "Fixed address function ${fn.name} returns a register pair, not ${register.name}"
                     )
-                }
             }
             else -> throw SemaException(
                 "Fixed address function ${fn.name} can only return ubyte, uword or bool, not $retType"
             )
         }
+        for (r in retRegs) {
+            if (!seenOutputs.add(r)) {
+                throw SemaException(
+                    "Fixed address function ${fn.name} outputs $r more than once"
+                )
+            }
+        }
+    }
+
+    private fun validateInParameter(fnName: String, param: Param): List<String> {
+        val register = param.location as? CpuRegister
+            ?: throw SemaException(
+                "Fixed address function $fnName needs a CPU register parameter"
+            )
+        return when (param.type.kind) {
+            TypeKind.UBYTE -> {
+                if (!isSingleRegister(register.name)) {
+                    throw SemaException(
+                        "Fixed address function $fnName needs a single register parameter, not ${register.name}"
+                    )
+                }
+                listOf(register.name)
+            }
+            TypeKind.UWORD -> expandRegisterPair(register.name)
+                ?: throw SemaException(
+                    "Fixed address function $fnName needs a register pair parameter, not ${register.name}"
+                )
+            TypeKind.BOOL -> {
+                if (register.name != "CPU.C") {
+                    throw SemaException(
+                        "Fixed address function $fnName bool parameter must use CPU.C, not ${register.name}"
+                    )
+                }
+                listOf("CPU.C")
+            }
+            else -> throw SemaException(
+                "Fixed address function $fnName parameters must be ubyte, uword or bool, not ${param.type}"
+            )
+        }
+    }
+
+    private fun validateOutParameter(fnName: String, param: Param): List<String> =
+        when (param.type.kind) {
+            TypeKind.UBYTE -> {
+                val register = param.location as? CpuRegister
+                    ?: throw SemaException(
+                        "Fixed address function $fnName out parameter ${param.name} needs a CPU register"
+                    )
+                if (!isSingleRegister(register.name)) {
+                    throw SemaException(
+                        "Fixed address function $fnName out parameter ${param.name} needs a single register, not ${register.name}"
+                    )
+                }
+                listOf(register.name)
+            }
+            TypeKind.UWORD -> {
+                val register = param.location as? CpuRegister
+                    ?: throw SemaException(
+                        "Fixed address function $fnName out parameter ${param.name} needs a CPU register pair"
+                    )
+                expandRegisterPair(register.name)
+                    ?: throw SemaException(
+                        "Fixed address function $fnName out parameter ${param.name} needs a register pair, not ${register.name}"
+                    )
+            }
+            TypeKind.BOOL -> {
+                val register = (param.location as? CpuRegister)?.name ?: "CPU.C"
+                if (param.location != null && param.location !is CpuRegister) {
+                    throw SemaException(
+                        "Fixed address function $fnName out parameter ${param.name} needs a CPU flag"
+                    )
+                }
+                if (!isReadableFlag(register)) {
+                    throw SemaException(
+                        "Fixed address function $fnName bool out parameter must use CPU.C, CPU.N, CPU.Z or CPU.V, not $register"
+                    )
+                }
+                listOf(register)
+            }
+            else -> throw SemaException(
+                "Fixed address function $fnName out parameters must be ubyte, uword or bool, not ${param.type}"
+            )
+        }
+
+    /** Expands a register pair name into its two single registers, or null if not a pair. */
+    private fun expandRegisterPair(name: String): List<String>? = when (name) {
+        "CPU.AX" -> listOf("CPU.A", "CPU.X")
+        "CPU.XY" -> listOf("CPU.X", "CPU.Y")
+        else -> null
     }
 
     /** Whether a `CPU.*` name is one of the single registers A, X and Y. */
     private fun isSingleRegister(name: String): Boolean =
         name == "CPU.A" || name == "CPU.X" || name == "CPU.Y"
 
+    /** Whether a `CPU.*` name is a readable processor status flag. */
+    private fun isReadableFlag(name: String): Boolean =
+        name == "CPU.C" || name == "CPU.N" || name == "CPU.Z" || name == "CPU.V" || name == "CPU.I"
+
     /**
-     * A CPU-located variable (e.g. `var x: ubyte^CPU.X`) is rejected in v1:
-     * the compiler owns the CPU registers, so a value written to one does not
-     * survive unrelated code. The value must be read back through a
-     * fixed-address function return type, or passed as a parameter.
+     * A mutable CPU-located variable (`var x: ubyte^CPU.X`) is rejected except
+     * for `CPU.C` and `CPU.I` flags (`sec`/`clc`, `sei`/`cli`).
+     *
+     * A local `val` with a `CPU.*` location (`val y: ubyte^CPU.Y`,
+     * `val n: bool^CPU.N`) is allowed with no `=` initialiser and captures the
+     * register or flag immediately into a read-only local slot.
      */
-    private fun rejectCpuRegisterVariable(name: String, location: Location?, type: WolinType, line: Int?) {
+    private fun rejectCpuRegisterVariable(
+        name: String,
+        location: Location?,
+        type: WolinType,
+        line: Int?,
+        isVal: Boolean = false,
+        isLocal: Boolean = false,
+        hasInit: Boolean = false,
+    ) {
         if (location is CpuRegister) {
-            // A flag register is a single bit of P that the compiler can
-            // read and write without clobbering an accumulator: `sei`/`cli`
-            // (interrupt) and `sec`/`clc` (carry) set and clear it, so the
-            // value survives. Only the flags with a set and a clear
-            // instruction qualify.
+            if (isVal && isLocal) {
+                if (hasInit) {
+                    throw SemaException(
+                        "Read-only CPU register binding $name cannot have an initialiser",
+                        line,
+                    )
+                }
+                val valid = when (type.kind) {
+                    TypeKind.UBYTE -> isSingleRegister(location.name)
+                    TypeKind.UWORD -> expandRegisterPair(location.name) != null
+                    TypeKind.BOOL -> isReadableFlag(location.name)
+                    else -> false
+                }
+                if (valid) return
+                throw SemaException(
+                    "Invalid CPU register binding $name: $type^${location.name}",
+                    line,
+                )
+            }
+            if (isVal && !isLocal) {
+                throw SemaException(
+                    "CPU register binding $name can only be a local val (or var bool^CPU.C / var bool^CPU.I)",
+                    line,
+                )
+            }
             val isFlag = location.name in setOf("CPU.C", "CPU.I")
             if (isFlag && type.kind == TypeKind.BOOL) return
             throw SemaException(
@@ -1411,7 +1586,10 @@ class TypeChecker {
                     )
                 }
                 validateArrayType(type, stmt.location, stmt.name, stmt.line)
-                rejectCpuRegisterVariable(stmt.name, stmt.location, type, stmt.line)
+                rejectCpuRegisterVariable(
+                    stmt.name, stmt.location, type, stmt.line,
+                    isVal = stmt.isVal, isLocal = true, hasInit = stmt.init != null,
+                )
                 rejectTraitFieldAtFixedAddress(stmt.name, stmt.location, type, stmt.line)
                 scope.declare(
                     stmt.name,
@@ -1560,6 +1738,11 @@ class TypeChecker {
             is AsmExpr -> e.args.forEach { visitLabelExpr(it, out) }
             is AddrOf -> visitLabelExpr(e.target, out)
             is SliceExpr -> { visitLabelExpr(e.array, out); visitLabelExpr(e.offset, out) }
+            is RotateExpr -> {
+                visitLabelExpr(e.value, out)
+                e.count?.let { visitLabelExpr(it, out) }
+            }
+            is JoinWordsExpr -> { visitLabelExpr(e.hi, out); visitLabelExpr(e.lo, out) }
             is ArrayLiteral -> e.elements.forEach { visitLabelExpr(it, out) }
             else -> Unit
         }
@@ -1767,6 +1950,8 @@ class TypeChecker {
         is AsmExpr -> checkAsm(expr, expected)
         is AddrOf -> checkAddrOf(expr)
         is SliceExpr -> checkSlice(expr)
+        is RotateExpr -> checkRotate(expr, expected)
+        is JoinWordsExpr -> checkJoinWords(expr)
         is ArrayLiteral -> throw SemaException(
             if (expr.isIncbin) "incbin can only initialise a declaration"
             else "Array literal can only initialise a declaration"
@@ -1799,6 +1984,8 @@ class TypeChecker {
                     TypeKind.BYTE -> 4
                     TypeKind.UWORD -> 5
                     TypeKind.WORD -> 6
+                    TypeKind.UDWORD -> 10
+                    TypeKind.DWORD -> 11
                     TypeKind.BOOL -> 5
                     TypeKind.STRING -> 0
                     TypeKind.FLOAT -> 16
@@ -1921,6 +2108,21 @@ class TypeChecker {
             "!" -> {
                 requireBool(checkExpr(expr.operand, null), expr.op)
                 expr.type = Types.bool
+            }
+
+            "~" -> {
+                val operand = expr.operand
+                if (operand is IntLit) {
+                    val type = literalType(operand.value, expected?.takeIf { it.isBitwise }, allowWidth = true)
+                    operand.type = type
+                    expr.type = type
+                } else {
+                    val type = checkExpr(operand, expected?.takeIf { it.isBitwise })
+                    if (!type.isBitwise) {
+                        throw SemaException("Operator ~ is not defined for $type")
+                    }
+                    expr.type = type
+                }
             }
 
             "++", "--" -> {
@@ -2070,6 +2272,9 @@ class TypeChecker {
                 if (arrayType.kind != TypeKind.ARRAY) {
                     throw SemaException("Cannot assign to a value that is not an array")
                 }
+                valFieldOf(target.array)?.let { field ->
+                    throw SemaException("Cannot assign to val field ${field.name}")
+                }
                 val indexType = checkExpr(target.index, null)
                 if (!indexType.isInteger) {
                     throw SemaException("Array index must be an integer, not $indexType")
@@ -2099,10 +2304,16 @@ class TypeChecker {
                     throw SemaException("Cannot assign to val $valRoot")
                 }
                 val receiverType = checkExpr(target.receiver, null, allowStruct = true)
+                valFieldOf(target.receiver)?.let { roField ->
+                    throw SemaException("Cannot assign to val field ${roField.name}")
+                }
                 val owner = structDeclOf(receiverType)
                     ?: throw SemaException("Cannot access member ${target.name} of $receiverType")
                 val field = owner.fields.firstOrNull { it.name == target.name }
                     ?: throw SemaException("Unknown field ${target.name} in ${owner.name}")
+                if (field.isVal) {
+                    throw SemaException("Cannot assign to val field ${field.name}")
+                }
                 if (field.type.kind == TypeKind.ARRAY) {
                     throw SemaException(
                         "Cannot assign an array field; assign an element instead",
@@ -2133,8 +2344,14 @@ class TypeChecker {
         }
         val name = when (target) {
             is VarRef -> target.name
-            is MemberAccess, is ArrayAccess -> valRootOf(target) ?: return
-            else -> return
+            is MemberAccess, is ArrayAccess -> valRootOf(target)
+            else -> null
+        }
+        if (name == null) {
+            valFieldOf(target)?.let { field ->
+                throw SemaException("Cannot $what a val field ${field.name}")
+            }
+            return
         }
         val symbol = lookup(name) as? Symbol.DataSymbol ?: return
         when {
@@ -2161,6 +2378,15 @@ class TypeChecker {
             else -> null
         } ?: return null
         return valRootOfReceiver(member.receiver)
+    }
+
+    private fun valFieldOf(expr: Expr): GlobalDecl? = when (expr) {
+        is MemberAccess -> {
+            val field = expr.owner?.fields?.firstOrNull { it.name == expr.name }
+            if (field?.isVal == true) field else valFieldOf(expr.receiver)
+        }
+        is ArrayAccess -> valFieldOf(expr.array)
+        else -> null
     }
 
     private fun valRootOfReceiver(receiver: Expr): String? = when (receiver) {
@@ -2452,6 +2678,38 @@ class TypeChecker {
         return Types.slice(arrayType.elementType ?: Types.unit).also { expr.type = it }
     }
 
+    private fun checkRotate(expr: RotateExpr, expected: WolinType?): WolinType {
+        val opName = if (expr.left) "rol" else "ror"
+        val valType = checkExpr(expr.value, expected?.takeIf { it.isBitwise })
+        if (!valType.isBitwise) {
+            throw SemaException("$opName requires an integer operand, not $valType")
+        }
+        expr.count?.let { countExpr ->
+            val cntType = checkExpr(
+                countExpr,
+                if (isContextualIntLiteral(countExpr)) valType else null,
+            )
+            if (!cntType.isInteger) {
+                throw SemaException("$opName count must be an integer, not $cntType")
+            }
+            checkShiftCount(countExpr, valType)
+        }
+        return valType.also { expr.type = it }
+    }
+
+    private fun checkJoinWords(expr: JoinWordsExpr): WolinType {
+        val partExpected = if (expr.targetType.kind == TypeKind.UWORD) Types.ubyte else Types.uword
+        val hiType = checkExpr(expr.hi, partExpected)
+        val loType = checkExpr(expr.lo, partExpected)
+        if (hiType.kind != partExpected.kind) {
+            throw SemaException("${expr.targetType} high part must be $partExpected, not $hiType")
+        }
+        if (loType.kind != partExpected.kind) {
+            throw SemaException("${expr.targetType} low part must be $partExpected, not $loType")
+        }
+        return expr.targetType.also { expr.type = it }
+    }
+
     private fun literalValue(expr: Expr): Long = when (expr) {
         is IntLit -> expr.value
         is UnaryOp -> when (expr.op) {
@@ -2503,6 +2761,7 @@ class TypeChecker {
             val params = candidates[chosen].params
             expr.args.forEachIndexed { i, arg ->
                 if (arg is FunctionLit) checkExpr(arg, params[i].type)
+                if (params[i].isOut) checkOutArgument(arg, params[i].type)
             }
             return chosen
         }
@@ -2528,6 +2787,7 @@ class TypeChecker {
                 if (isContextualIntLiteral(arg) || arg is FunctionLit) {
                     checkExpr(arg, params[i].type)
                 }
+                if (params[i].isOut) checkOutArgument(arg, params[i].type)
             }
             return chosen
         }
@@ -2545,15 +2805,71 @@ class TypeChecker {
             )
         }
         expr.args.forEachIndexed { index, argument ->
-            val argumentType = checkExpr(argument, params[index].type)
-            if (!assignableTo(argumentType, params[index].type)) {
-                throw SemaException("Attempt reassign ${params[index].type} $argumentType")
+            val param = params[index]
+            if (param.isOut) {
+                checkOutArgument(argument, param.type)
+            } else {
+                val argumentType = checkExpr(argument, param.type)
+                if (!assignableTo(argumentType, param.type)) {
+                    throw SemaException("Attempt reassign ${param.type} $argumentType")
+                }
             }
+        }
+    }
+
+    private fun checkOutArgument(argument: Expr, paramType: WolinType) {
+        when (argument) {
+            is VarRef -> {
+                val argType = checkExpr(argument, null)
+                val sym = resolved[argument] as? Symbol.DataSymbol
+                    ?: throw SemaException("Argument to out parameter must be a mutable variable, not ${argument.name}")
+                if (sym.constValue != null || sym.enumValue != null) {
+                    throw SemaException("Cannot pass constant ${argument.name} to out parameter")
+                }
+                if (sym.isVal) {
+                    throw SemaException("Cannot pass val ${argument.name} to out parameter")
+                }
+                if (sym.location is CpuRegister) {
+                    throw SemaException("Cannot pass CPU flag variable ${argument.name} to out parameter")
+                }
+                if (!sameType(argType, paramType)) {
+                    throw SemaException("Attempt reassign $paramType $argType")
+                }
+            }
+            is ArrayAccess -> {
+                val argType = checkExpr(argument, null)
+                if (valRootOf(argument) != null || valFieldOf(argument) != null) {
+                    throw SemaException("Cannot pass val element to out parameter")
+                }
+                if (argType.kind == TypeKind.STRUCT) {
+                    throw SemaException("Cannot pass struct element to out parameter")
+                }
+                if (!sameType(argType, paramType)) {
+                    throw SemaException("Attempt reassign $paramType $argType")
+                }
+            }
+            is MemberAccess -> {
+                val argType = checkExpr(argument, null)
+                if (argument.enumValue != null) {
+                    throw SemaException("Cannot pass enum entry to out parameter")
+                }
+                if (valRootOf(argument) != null || valFieldOf(argument) != null) {
+                    throw SemaException("Cannot pass val field to out parameter")
+                }
+                if (argType.kind == TypeKind.ARRAY || argType.kind == TypeKind.STRUCT) {
+                    throw SemaException("Cannot pass ${argument.name} to out parameter")
+                }
+                if (!sameType(argType, paramType)) {
+                    throw SemaException("Attempt reassign $paramType $argType")
+                }
+            }
+            else -> throw SemaException("Argument to out parameter must be a mutable variable, array element, or field")
         }
     }
 
     private fun isScalarConstType(t: WolinType): Boolean = when (t.kind) {
         TypeKind.UBYTE, TypeKind.BYTE, TypeKind.UWORD, TypeKind.WORD,
+        TypeKind.UDWORD, TypeKind.DWORD,
         TypeKind.BOOL, TypeKind.FLOAT -> true
         else -> false
     }
@@ -2654,6 +2970,17 @@ class TypeChecker {
             }
         }
         val receiverType = checkExpr(expr.receiver, null, allowStruct = true)
+        if (expr.name == "lo" || expr.name == "hi") {
+            val partType = when (receiverType.kind) {
+                TypeKind.UWORD, TypeKind.WORD -> Types.ubyte
+                TypeKind.UDWORD, TypeKind.DWORD -> Types.uword
+                else -> null
+            }
+            if (partType != null) {
+                expr.type = partType
+                return partType
+            }
+        }
         val owner = structDeclOf(receiverType)
             ?: throw SemaException("Cannot access member ${expr.name} of $receiverType")
         val field = owner.fields.firstOrNull { it.name == expr.name }
@@ -2763,6 +3090,8 @@ class TypeChecker {
         TypeKind.BYTE -> value in -128..255
         TypeKind.UWORD -> value in 0..65535
         TypeKind.WORD -> value in -32768..65535
+        TypeKind.UDWORD -> value in 0L..4294967295L
+        TypeKind.DWORD -> value in -2147483648L..4294967295L
         else -> false
     }
 
@@ -2787,9 +3116,16 @@ class TypeChecker {
      */
     private fun checkShiftCount(count: Expr, type: WolinType) {
         val value = shiftCountValue(count) ?: return
-        val width = if (type.kind == TypeKind.UBYTE || type.kind == TypeKind.BYTE) 8 else 16
+        val width = bitWidth(type)
         if (value < 0) throw SemaException("Shift count $value is negative")
         if (value >= width) throw SemaException("Shift count $value is not less than the width $width")
+    }
+
+    private fun bitWidth(type: WolinType): Int = when (type.kind) {
+        TypeKind.UBYTE, TypeKind.BYTE -> 8
+        TypeKind.UWORD, TypeKind.WORD -> 16
+        TypeKind.UDWORD, TypeKind.DWORD -> 32
+        else -> 8
     }
 
     /**

@@ -28,6 +28,8 @@ object Mangler {
         TypeKind.BYTE -> "i8"
         TypeKind.UWORD -> "u16"
         TypeKind.WORD -> "i16"
+        TypeKind.UDWORD -> "u32"
+        TypeKind.DWORD -> "i32"
         TypeKind.BOOL -> "bool"
         TypeKind.UNIT -> "unit"
         TypeKind.FLOAT -> "f32"
@@ -59,7 +61,10 @@ object Mangler {
 
     /** Parameter signature tag for [decl], with `$`-separated parameter type tags. */
     fun signatureTag(decl: FunDecl): String =
-        decl.params.joinToString("$") { typeTag(it.type) }
+        decl.params.joinToString("$") {
+            val tag = typeTag(it.type)
+            if (it.isOut) "out_$tag" else tag
+        }
 
     /** Base symbol name (without file prefix) for free function [decl]. */
     fun functionBase(decl: FunDecl): String =

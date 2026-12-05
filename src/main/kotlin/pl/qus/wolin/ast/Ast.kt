@@ -96,6 +96,12 @@ sealed interface Ast {
         val line: Int? = null,
     ) : Ast
 
+    /** One member of a struct declaration: either a named field or explicit padding. */
+    sealed interface StructMember : Ast {
+        data class Field(val decl: GlobalDecl) : StructMember
+        data class Pad(val bytes: Int, val line: Int? = null) : StructMember
+    }
+
     /**
      * A struct declaration: a packed layout with named fields. The checker
      * fills [size] and [fieldOffsets].
@@ -105,6 +111,9 @@ sealed interface Ast {
         val fields: List<GlobalDecl>,
         var size: Int = 0,
         val fieldOffsets: MutableMap<String, Int> = mutableMapOf(),
+        /** A `volatile struct`: all field accesses (including through `this`) emit LLVM `volatile`. */
+        val isVolatile: Boolean = false,
+        val members: List<StructMember> = fields.map { StructMember.Field(it) },
     ) : Ast
 
     /** A trait declaration: method signatures, with optional default bodies. */
@@ -186,6 +195,8 @@ sealed interface Ast {
         val section: String? = null,
         /** Place this global into C64 zero-page RAM (`@zeropage`). */
         val isZeroPage: Boolean = false,
+        /** Explicit byte offset (`@offset(n)`) within a struct, or null for sequential layout. */
+        val offset: Int? = null,
     ) : Ast
 
     data class FunDecl(
@@ -223,7 +234,12 @@ sealed interface Ast {
         val isNaked: Boolean = false,
     ) : Ast
 
-    data class Param(val name: String, val type: WolinType, val location: Location?) : Ast
+    data class Param(
+        val name: String,
+        val type: WolinType,
+        val location: Location?,
+        val isOut: Boolean = false,
+    ) : Ast
     data class ReturnAt(val address: Int) : Ast
 
     sealed class Location : Ast
@@ -406,12 +422,29 @@ sealed interface Ast {
 
     /** `slice(array, offset)` yielding an offset `T[]` slice view. */
     data class SliceExpr(val array: Expr, val offset: Expr, override var type: WolinType) : Expr
+
+    /** `rol(value[, count])` or `ror(value[, count])` bit rotation. */
+    data class RotateExpr(
+        val left: Boolean,
+        val value: Expr,
+        val count: Expr?,
+        override var type: WolinType,
+    ) : Expr
+
+    /** `uword(hi, lo)` or `udword(hi, lo)` two-part integer construction. */
+    data class JoinWordsExpr(
+        val hi: Expr,
+        val lo: Expr,
+        val targetType: WolinType,
+        override var type: WolinType,
+    ) : Expr
 }
 
 typealias Program = Ast.Program
 typealias EnumDecl = Ast.EnumDecl
 typealias EnumEntry = Ast.EnumEntry
 typealias StructDecl = Ast.StructDecl
+typealias StructMember = Ast.StructMember
 typealias TraitDecl = Ast.TraitDecl
 typealias ImplDecl = Ast.ImplDecl
 typealias MethodBinding = Ast.MethodBinding
@@ -464,6 +497,8 @@ typealias NullLit = Ast.NullLit
 typealias AsmExpr = Ast.AsmExpr
 typealias AddrOf = Ast.AddrOf
 typealias SliceExpr = Ast.SliceExpr
+typealias RotateExpr = Ast.RotateExpr
+typealias JoinWordsExpr = Ast.JoinWordsExpr
 typealias WhenEntry = Ast.WhenEntry
 typealias WhenStmt = Ast.WhenStmt
 typealias FileScope = Ast.FileScope

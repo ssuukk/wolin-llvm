@@ -16,12 +16,14 @@ import pl.qus.wolin.ast.FunctionLit
 import pl.qus.wolin.ast.IfExpr
 import pl.qus.wolin.ast.IfStmt
 import pl.qus.wolin.ast.IntLit
+import pl.qus.wolin.ast.JoinWordsExpr
 import pl.qus.wolin.ast.LabelStmt
 import pl.qus.wolin.ast.LocalDecl
 import pl.qus.wolin.ast.MemberAccess
 import pl.qus.wolin.ast.RealLit
 import pl.qus.wolin.ast.ReturnAtStmt
 import pl.qus.wolin.ast.ReturnStmt
+import pl.qus.wolin.ast.RotateExpr
 import pl.qus.wolin.ast.Stmt
 import pl.qus.wolin.ast.UnaryOp
 import pl.qus.wolin.ast.VarRef
@@ -258,9 +260,25 @@ object ConstEvaluator {
                 is BoolLit -> ConstValue.BoolValue(expr.value)
                 is VarRef -> evalVarRef(expr, scope)
                 is MemberAccess -> expr.enumValue?.let { ConstValue.IntValue(it.toLong(), expr.type) }
+                    ?: if (expr.owner == null && (expr.name == "lo" || expr.name == "hi")) {
+                        ConstOps.evalExtractPart(expr.name, evalExpr(expr.receiver, scope), expr.type)
+                    } else {
+                        null
+                    }
                     ?: throw SemaException("Unsupported member access '${expr.name}' in array generator")
                 is UnaryOp -> evalUnary(expr, scope)
                 is BinaryOp -> evalBinary(expr, scope)
+                is RotateExpr -> ConstOps.evalRotate(
+                    expr.left,
+                    evalExpr(expr.value, scope),
+                    expr.count?.let { evalExpr(it, scope) },
+                    expr.type,
+                ) ?: throw SemaException("Unsupported rotation in array generator")
+                is JoinWordsExpr -> ConstOps.evalJoinWords(
+                    evalExpr(expr.hi, scope),
+                    evalExpr(expr.lo, scope),
+                    expr.type,
+                ) ?: throw SemaException("Unsupported word join in array generator")
                 is Convert -> {
                     val v = evalExpr(expr.value, scope)
                     ConstOps.evalConvert(v, expr.to)

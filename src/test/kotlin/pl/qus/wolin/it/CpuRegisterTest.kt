@@ -28,7 +28,7 @@ class CpuRegisterTest {
             }
         """)
         assertTrue(ir.contains("define i8 @\"t.readst\$u8\$u8\$u8\""), "the function must return a byte:\n$ir")
-        assertTrue(ir.contains("\"=a\"()"), "the result must be read from A:\n$ir")
+        assertTrue(ir.contains("\"=a,=y,=x,0,1,2,~{c},~{v},~{memory}\""), "the result must be read from A with clobbers:\n$ir")
         assertTrue(ir.contains("ret i8"), "the function must return the value:\n$ir")
     }
 
@@ -75,8 +75,8 @@ class CpuRegisterTest {
             }
         """)
         assertTrue(ir.contains("define i16 @\"t.rdtim\$\""), "the function must return a word:\n$ir")
-        assertTrue(ir.contains("\"=a\"()"), "A must be read (low byte):\n$ir")
-        assertTrue(ir.contains("\"=x\"()"), "X must be read (high byte):\n$ir")
+        assertTrue(ir.contains("\"=a,=x,~{y},~{c},~{v},~{memory}\""), "A and X must be read directly with clobbers:\n$ir")
+        assertTrue(ir.contains("extractvalue { i8, i8 }"), "A and X must be extracted from the pair:\n$ir")
         assertTrue(ir.contains("zext i8"), "the bytes must be widened:\n$ir")
         assertTrue(ir.contains("shl i16"), "the high byte must be shifted:\n$ir")
         assertTrue(ir.contains("ret i16"), "the function must return the value:\n$ir")

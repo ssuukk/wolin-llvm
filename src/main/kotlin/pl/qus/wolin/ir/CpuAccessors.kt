@@ -123,9 +123,10 @@ object CpuAccessors {
      */
     fun flagMask(reg: String): Int = when (reg) {
         "CPU.C" -> 0x01
-        "CPU.I" -> 0x04
-        "CPU.N" -> 0x80
         "CPU.Z" -> 0x02
+        "CPU.I" -> 0x04
+        "CPU.V" -> 0x40
+        "CPU.N" -> 0x80
         else -> throw error("No flag accessor for register $reg")
     }
 

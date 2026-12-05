@@ -104,4 +104,6 @@ private fun copyExpr(e: Expr): Expr = when (e) {
     is AsmExpr -> AsmExpr(e.template, e.constraints, e.args.map { copyExpr(it) }, copyType(e.type))
     is AddrOf -> AddrOf(copyExpr(e.target), copyType(e.type))
     is SliceExpr -> SliceExpr(copyExpr(e.array), copyExpr(e.offset), copyType(e.type))
+    is RotateExpr -> RotateExpr(e.left, copyExpr(e.value), e.count?.let { copyExpr(it) }, copyType(e.type))
+    is JoinWordsExpr -> JoinWordsExpr(copyExpr(e.hi), copyExpr(e.lo), copyType(e.targetType), copyType(e.type))
 }

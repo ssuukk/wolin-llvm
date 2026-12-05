@@ -11,14 +11,20 @@ package pl.qus.wolin.sema
 sealed interface ConstValue {
     val spelling: String
 
-    /** An integer of [type]'s width (`ubyte`, `byte`, `uword` or `word`). */
+    /** An integer of [type]'s width (`ubyte`, `byte`, `uword`, `word`, `udword` or `dword`). */
     data class IntValue(val bits: Long, val type: WolinType) : ConstValue {
         override val spelling: String
             get() {
-                val width = if (type.kind == TypeKind.UBYTE || type.kind == TypeKind.BYTE) 8 else 16
+                val width = when (type.kind) {
+                    TypeKind.UBYTE, TypeKind.BYTE -> 8
+                    TypeKind.UWORD, TypeKind.WORD -> 16
+                    else -> 32
+                }
                 val max = 1L shl width
                 var v = bits and (max - 1)
-                if ((type.kind == TypeKind.BYTE || type.kind == TypeKind.WORD) && v >= max / 2) v -= max
+                if ((type.kind == TypeKind.BYTE || type.kind == TypeKind.WORD || type.kind == TypeKind.DWORD) && v >= max / 2) {
+                    v -= max
+                }
                 return v.toString()
             }
     }
@@ -101,6 +107,7 @@ sealed interface ConstValue {
 internal fun llvmName(t: WolinType): String = when (t.kind) {
     TypeKind.UBYTE, TypeKind.BYTE -> "i8"
     TypeKind.UWORD, TypeKind.WORD -> "i16"
+    TypeKind.UDWORD, TypeKind.DWORD -> "i32"
     TypeKind.BOOL -> "i1"
     TypeKind.FLOAT -> "float"
     else -> throw IllegalArgumentException("Array element type $t has no LLVM spelling")

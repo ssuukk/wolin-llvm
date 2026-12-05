@@ -24,4 +24,18 @@ class StructGrammarTest {
     @Test fun `a field access on an array element parses`() {
         assertTrue(parse("struct Point { var x: ubyte }\nfun main() { points[0].x = 1 }"))
     }
+
+    @Test fun `volatile struct with val fields, offset, and pad parses`() {
+        assertTrue(
+            parse(
+                "volatile struct Vic {\n" +
+                    "    var sprite0X: ubyte\n" +
+                    "    pad(29)\n" +
+                    "    @offset(0x1e) val collision: ubyte\n" +
+                    "    @offset(0x20) var border: ubyte\n" +
+                    "    pad(15)\n" +
+                    "}",
+            ),
+        )
+    }
 }

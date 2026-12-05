@@ -27,6 +27,7 @@ import pl.qus.wolin.ast.FunDecl
 import pl.qus.wolin.ast.GlobalDecl
 import pl.qus.wolin.ast.IfExpr
 import pl.qus.wolin.ast.IfStmt
+import pl.qus.wolin.ast.JoinWordsExpr
 import pl.qus.wolin.ast.LabelStmt
 import pl.qus.wolin.ast.LocalDecl
 import pl.qus.wolin.ast.MemberAccess
@@ -34,6 +35,7 @@ import pl.qus.wolin.ast.ReturnAtAddress
 import pl.qus.wolin.ast.ReturnAtLabel
 import pl.qus.wolin.ast.ReturnAtStmt
 import pl.qus.wolin.ast.ReturnStmt
+import pl.qus.wolin.ast.RotateExpr
 import pl.qus.wolin.ast.SliceExpr
 import pl.qus.wolin.ast.Stmt
 import pl.qus.wolin.ast.StructDecl
@@ -188,7 +190,7 @@ class StmtEmitter(
         collectLocalDecls(fn.body, decls)
         decls.filter {
             it.location !is FixedAddress && it.location !is FixedArray &&
-                it.location !is CpuRegister && it.location !is DynamicAddress
+                (it.location !is CpuRegister || it.isVal) && it.location !is DynamicAddress
         }
              .filter { !it.isConst }
              .forEach { local ->
@@ -413,10 +415,24 @@ class StmtEmitter(
                 }
             }
             is CpuRegister -> {
-                d.init?.let { init ->
-                    CpuAccessors.writeFlag(b, loc.name, expr.emit(init))
+                if (d.isVal) {
+                    val slot = localSlots.getValue(d)
+                    val captured = when {
+                        d.type.kind == TypeKind.BOOL -> CpuAccessors.flagRead(b, loc.name)
+                        d.type.kind == TypeKind.UWORD -> CpuAccessors.readRegisterPair(b, loc.name)
+                        else -> CpuAccessors.readRegister(b, loc.name)
+                    }
+                    b.instr(
+                        IrType.Void,
+                        "store ${TypeMapper.ir(d.type).llvmName()} ${captured.name}, ptr ${slot.name}",
+                    )
+                    vars.declare(d.name, VarStorage.Local(slot, isVolatile = false))
+                } else {
+                    d.init?.let { init ->
+                        CpuAccessors.writeFlag(b, loc.name, expr.emit(init))
+                    }
+                    vars.declare(d.name, VarStorage.CpuFlag(loc.name))
                 }
-                vars.declare(d.name, VarStorage.CpuFlag(loc.name))
             }
             is DynamicAddress -> {
                 val addr = expr.emit(loc.expr)
@@ -527,7 +543,11 @@ class StmtEmitter(
     private fun emitArrayInit(init: Expr, address: Int, type: WolinType) {
         val ety = type.elementType ?: throw error("Array ${type} has no element type")
         val ity = TypeMapper.ir(ety)
-        val elemSize = if (ity == IrType.I16) 2 else 1
+        val elemSize = when (ity) {
+            IrType.I32, IrType.Float -> 4
+            IrType.I16 -> 2
+            else -> 1
+        }
         val elements: List<Expr> = when (init) {
             is ArrayLiteral -> init.elements
             is StringLit -> init.bytes.map { IntLit(it.toLong(), ety) } + IntLit(0, ety)
@@ -868,6 +888,14 @@ class StmtEmitter(
                 collectLocalDeclsInExpr(e.array, out)
                 collectLocalDeclsInExpr(e.offset, out)
             }
+            is RotateExpr -> {
+                collectLocalDeclsInExpr(e.value, out)
+                e.count?.let { collectLocalDeclsInExpr(it, out) }
+            }
+            is JoinWordsExpr -> {
+                collectLocalDeclsInExpr(e.hi, out)
+                collectLocalDeclsInExpr(e.lo, out)
+            }
             is ArrayLiteral -> e.elements.forEach { collectLocalDeclsInExpr(it, out) }
             is StringTemplate -> e.parts.forEach {
                 if (it is Ast.StringTemplate.Value) collectLocalDeclsInExpr(it.expr, out)
@@ -988,6 +1016,14 @@ class StmtEmitter(
                 collectTraitCellsInExpr(e.array, out)
                 collectTraitCellsInExpr(e.offset, out)
             }
+            is RotateExpr -> {
+                collectTraitCellsInExpr(e.value, out)
+                e.count?.let { collectTraitCellsInExpr(it, out) }
+            }
+            is JoinWordsExpr -> {
+                collectTraitCellsInExpr(e.hi, out)
+                collectTraitCellsInExpr(e.lo, out)
+            }
             is ArrayLiteral -> e.elements.forEach { collectTraitCellsInExpr(it, out) }
             is StringTemplate -> e.parts.forEach {
                 if (it is Ast.StringTemplate.Value) collectTraitCellsInExpr(it.expr, out)
@@ -1069,6 +1105,14 @@ class StmtEmitter(
             is SliceExpr -> {
                 collectLabelNamesInExpr(e.array, out)
                 collectLabelNamesInExpr(e.offset, out)
+            }
+            is RotateExpr -> {
+                collectLabelNamesInExpr(e.value, out)
+                e.count?.let { collectLabelNamesInExpr(it, out) }
+            }
+            is JoinWordsExpr -> {
+                collectLabelNamesInExpr(e.hi, out)
+                collectLabelNamesInExpr(e.lo, out)
             }
             is StringTemplate -> e.parts.forEach {
                 if (it is Ast.StringTemplate.Value) collectLabelNamesInExpr(it.expr, out)
