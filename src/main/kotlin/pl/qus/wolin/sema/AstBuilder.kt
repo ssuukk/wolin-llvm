@@ -1174,21 +1174,23 @@ class AstBuilder(private val baseDir: Path? = null) {
 
     private fun characterValue(text: String): Int {
         val body = text.removePrefix("'").removeSuffix("'")
+        fun petscii(byte: Byte): Int = byte.toInt() and 0xFF
         if (body.startsWith("\\")) {
             return when (body.getOrNull(1)) {
-                'n' -> '\n'.code
-                't' -> '\t'.code
-                'r' -> '\r'.code
-                'b' -> '\b'.code
-                '\\' -> '\\'.code
-                '\'' -> '\''.code
-                '"' -> '"'.code
-                '$' -> '$'.code
-                'u' -> body.drop(2).toInt(16)
+                'n' -> petscii(PetsciiConverter.byteToPetscii(0x0A.toByte()))
+                't' -> petscii(PetsciiConverter.byteToPetscii(0x09.toByte()))
+                'r' -> petscii(PetsciiConverter.byteToPetscii(0x0D.toByte()))
+                'b' -> petscii(PetsciiConverter.byteToPetscii(0x08.toByte()))
+                '\\' -> petscii(PetsciiConverter.byteToPetscii('\\'.code.toByte()))
+                '\'' -> petscii(PetsciiConverter.byteToPetscii('\''.code.toByte()))
+                '"' -> petscii(PetsciiConverter.byteToPetscii('"'.code.toByte()))
+                '$' -> petscii(PetsciiConverter.codePointToPetscii('$'.code))
+                'u' -> petscii(PetsciiConverter.codePointToPetscii(body.drop(2).toInt(16)))
                 else -> throw SemaException("Unsupported character literal $text")
             }
         }
-        return body.firstOrNull()?.code ?: throw SemaException("Unsupported character literal $text")
+        if (body.isEmpty()) throw SemaException("Unsupported character literal $text")
+        return petscii(PetsciiConverter.codePointToPetscii(body.codePointAt(0)))
     }
 
     /**

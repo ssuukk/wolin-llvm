@@ -1,0 +1,15 @@
+package wolin
+
+import c64.kernal.*
+
+// Wait for a key press and return its PETSCII byte.
+//
+// Polls KERNAL GETIN ($FFE4) until a non-zero character arrives from the
+// keyboard buffer (fed by the standard KERNAL IRQ via SCNKEY).
+fun waitKey(): ubyte {
+    var key: ubyte = 0
+    while (key == 0) {
+        key = getin()
+    }
+    return key
+}

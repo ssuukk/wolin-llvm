@@ -66,6 +66,42 @@ class PetsciiTest {
     }
 
     /**
+     * A character literal is a PETSCII byte, like a one-character string:
+     * the case inversion applies here too.
+     */
+    @Test fun `a character literal becomes its PETSCII byte`() {
+        val bytes = runProgram("""
+            fun main() {
+                var up: ubyte^0x400 = 0
+                var lo: ubyte^0x401 = 0
+                up = 'A'
+                lo = 'a'
+                while (true) {}
+            }
+        """)
+        assertEquals(0xC1, bytes[0].toInt() and 0xFF)
+        assertEquals(0x41, bytes[1].toInt() and 0xFF)
+    }
+
+    /**
+     * A non-ASCII character literal goes through the same mapping as a
+     * string, including escape decoding.
+     */
+    @Test fun `a non-ASCII character literal becomes its PETSCII byte`() {
+        val bytes = runProgram("""
+            fun main() {
+                var corner: ubyte^0x400 = 0
+                var nl: ubyte^0x401 = 0
+                corner = '┌'
+                nl = '\n'
+                while (true) {}
+            }
+        """)
+        assertEquals(0xB0, bytes[0].toInt() and 0xFF)
+        assertEquals(0x0A, bytes[1].toInt() and 0xFF)
+    }
+
+    /**
      * A string written straight into screen RAM holds screen codes, not
      * PETSCII: the VIC-II indexes the character ROM by the screen code.
      *

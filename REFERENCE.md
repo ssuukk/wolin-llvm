@@ -277,8 +277,9 @@ var fresh: ubyte = ++i
   context `-1` is a `byte`.
 - **Reals:** `1.5` → `float`.
 - **Booleans:** `true`, `false`.
-- **Characters:** `'A'`, `'\n'` → `ubyte`. Escapes: `\n` `\t` `\r` `\b` `\\`
-  `\'` `\"` `\uXXXX`.
+- **Characters:** `'A'`, `'\n'` → `ubyte`. The character is converted to
+  PETSCII with the same mapping as a string (see [PETSCII](#petscii)).
+  Escapes: `\n` `\t` `\r` `\b` `\\` `\'` `\"` `\uXXXX`.
 - **Strings:** `"text"` or triple-quoted `""""text"""`. Escapes: `\n` `\t`
   `\r` `\0` `\\` `\"` `\'` `\$` `\uXXXX`. Stored NUL-terminated in the data
   section. `${expr}` and `$name` interpolate (see below).
@@ -301,7 +302,8 @@ dollar; a `$` not followed by an identifier or `{` is ordinary text.
 | `string` | the pointed-to bytes |
 | `float` | 7 significant digits; fixed for exponents −3..6, `E` notation outside; `.0` on integral values |
 
-There is no `char` type: `'A'` is a `ubyte`, so `${'A'}` renders `65`.
+There is no `char` type: `'A'` is a `ubyte`, so `${'A'}` renders `193`
+(PETSCII $C1).
 `unit`, arrays and function pointers are compile errors.
 
 ```kotlin
@@ -1267,11 +1269,11 @@ character set.
 
 ## PETSCII
 
-A source string is mapped to PETSCII at compile time, through the 64tass
-Unicode → PETSCII table. The case is inverted on the way: an uppercase
-letter becomes the PETSCII high range ($C1–$DA), a lowercase letter the
-low range ($41–$5A). The box-drawing, block, suit and symbol characters
-have their PETSCII slots too, so a source frame like
+A source string or character literal is mapped to PETSCII at compile time,
+through the 64tass Unicode → PETSCII table. The case is inverted on the way:
+an uppercase letter becomes the PETSCII high range ($C1–$DA), a lowercase
+letter the low range ($41–$5A). The box-drawing, block, suit and symbol
+characters have their PETSCII slots too, so a source frame like
 
 ```wtk
 print("┌───────┐")
