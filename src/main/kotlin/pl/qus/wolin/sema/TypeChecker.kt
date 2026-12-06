@@ -44,6 +44,8 @@ class TypeChecker {
 
     /** The receiver of the impl method being checked, or null outside one. */
     private var currentThis: StructDecl? = null
+    /** The `impl` block whose method body is currently being checked. */
+    private var currentImpl: ImplDecl? = null
 
     /** Every method binding in the program, keyed by struct and method name. */
     private val methodsByStruct =
@@ -126,6 +128,7 @@ class TypeChecker {
         }
         // Traits and impls must be known before any method call is checked,
         // because a call resolves against the method table, not the AST walk.
+        prepareAllTraits(scopes, file)
         scopes.forEach { prepareTraitsAndImpls(it, scopes, file) }
         // Resolve all enums and `const val` declarations across all files before
         // checking runtime globals and functions, so constants can reference each
@@ -511,7 +514,172 @@ class TypeChecker {
         throw SemaException("Struct field ${field.name} initialiser must be a literal", field.line)
 
     /**
-     * Validates the traits and impls of one file and fills the program-wide
+     * Validates all traits across every file in the program, resolves their
+     * supertrait references in each trait's own declaring scope, rejects
+     * hierarchy cycles, and computes flattened [TraitDecl.effectiveMethods]
+     * and [TraitDecl.ancestorTraits].
+     */
+    private fun prepareAllTraits(scopes: List<FileScope>, program: Ast.Program) {
+        val allTraits = mutableListOf<TraitDecl>()
+        for (fileScope in scopes) {
+            fileImports = fileScope.imports
+            structTypes = structsByScope.getValue(fileScope)
+            traitTypes = traitsByScope.getValue(fileScope)
+            enumTypes = enumsByScope.getValue(fileScope)
+            (structTypes.keys intersect traitTypes.keys).firstOrNull()?.let { name ->
+                throw SemaException("Type name $name is both a struct and a trait")
+            }
+            (enumTypes.keys intersect (structTypes.keys + traitTypes.keys)).firstOrNull()?.let { name ->
+                throw SemaException("Type name $name is both an enum and a struct or trait")
+            }
+            enumTypes.values.forEach { decl ->
+                val name = decl.name!!
+                if (name in BUILTIN_TYPE_NAMES || name == "CPU") {
+                    throw SemaException("Enum name $name is reserved", decl.line)
+                }
+            }
+            for (decl in fileScope.traits) {
+                checkTraitDecl(decl)
+                val seenSupers = mutableSetOf<String>()
+                decl.resolvedSuperTraits = decl.superTraits.map { supName ->
+                    if (!seenSupers.add(supName)) {
+                        throw SemaException("Duplicate supertrait $supName in trait ${decl.name}", decl.line)
+                    }
+                    traitTypes[supName]
+                        ?: throw SemaException("Unknown supertrait $supName in trait ${decl.name}", decl.line)
+                }
+                allTraits += decl
+            }
+        }
+        val visiting = java.util.Collections.newSetFromMap(IdentityHashMap<TraitDecl, Boolean>())
+        val visited = java.util.Collections.newSetFromMap(IdentityHashMap<TraitDecl, Boolean>())
+        for (decl in allTraits) {
+            computeTraitHierarchy(decl, visiting, visited)
+        }
+    }
+
+    private data class EffectiveMethodSlot(
+        var decl: FunDecl,
+        var originTrait: TraitDecl,
+        var defaultOrigin: TraitDecl?,
+        var hasConflict: Boolean,
+    )
+
+    /**
+     * Merges method declarations across [orderedTraits] (ancestors before
+     * descendants) into vtable slot entries, verifying signature compatibility
+     * and tracking diamond default overrides or conflicts.
+     */
+    private fun mergeTraitSlots(
+        orderedTraits: List<TraitDecl>,
+        ownerTrait: TraitDecl?,
+        contextLabel: String,
+        line: Int?,
+    ): List<EffectiveMethodSlot> {
+        val slots = mutableListOf<EffectiveMethodSlot>()
+        for (t in orderedTraits) {
+            for (m in t.methods) {
+                val existing = slots.firstOrNull { it.decl.name == m.name && sameParams(it.decl, m) }
+                if (existing == null) {
+                    slots += EffectiveMethodSlot(
+                        decl = m,
+                        originTrait = t,
+                        defaultOrigin = if (!m.isAbstract) t else null,
+                        hasConflict = false,
+                    )
+                    continue
+                }
+                if (!sameType(existing.decl.retType ?: Types.unit, m.retType ?: Types.unit) ||
+                    !sameParamModifiers(existing.decl, m)
+                ) {
+                    throw SemaException("Conflicting signatures for method ${m.name} in $contextLabel", line)
+                }
+                if (ownerTrait != null && t === ownerTrait) {
+                    existing.decl = m
+                    existing.originTrait = t
+                    existing.defaultOrigin = if (!m.isAbstract) t else null
+                    existing.hasConflict = false
+                } else if (m.isAbstract) {
+                    val defOrigin = existing.defaultOrigin
+                    if (defOrigin != null) {
+                        if (defOrigin in t.ancestorTraits) {
+                            existing.decl = m
+                            existing.originTrait = t
+                            existing.defaultOrigin = null
+                            existing.hasConflict = false
+                        } else if (defOrigin !== t) {
+                            existing.hasConflict = true
+                        }
+                    } else if (existing.originTrait in t.ancestorTraits) {
+                        existing.originTrait = t
+                    }
+                } else {
+                    val defOrigin = existing.defaultOrigin
+                    if (defOrigin == null && !existing.hasConflict) {
+                        if (existing.originTrait in t.ancestorTraits) {
+                            existing.decl = m
+                            existing.originTrait = t
+                            existing.defaultOrigin = t
+                        } else {
+                            existing.hasConflict = true
+                        }
+                    } else if (defOrigin != null && defOrigin !== t) {
+                        if (defOrigin in t.ancestorTraits) {
+                            existing.decl = m
+                            existing.originTrait = t
+                            existing.defaultOrigin = t
+                            existing.hasConflict = false
+                        } else {
+                            existing.hasConflict = true
+                        }
+                    }
+                }
+            }
+        }
+        return slots
+    }
+
+    /**
+     * Computes [TraitDecl.ancestorTraits], [TraitDecl.effectiveMethods], and
+     * default conflict markers for [decl] in topological supertrait order,
+     * rejecting inheritance cycles.
+     */
+    private fun computeTraitHierarchy(
+        decl: TraitDecl,
+        visiting: MutableSet<TraitDecl>,
+        visited: MutableSet<TraitDecl>,
+    ) {
+        if (decl in visiting) {
+            throw SemaException("Circular trait hierarchy involving ${decl.name}", decl.line)
+        }
+        if (decl in visited) return
+        visiting += decl
+        for (sup in decl.resolvedSuperTraits) {
+            computeTraitHierarchy(sup, visiting, visited)
+        }
+        visiting -= decl
+        visited += decl
+
+        val ancestors = mutableListOf<TraitDecl>()
+        val ancestorSet = java.util.Collections.newSetFromMap(IdentityHashMap<TraitDecl, Boolean>())
+        for (sup in decl.resolvedSuperTraits) {
+            for (a in sup.ancestorTraits) {
+                if (ancestorSet.add(a)) ancestors += a
+            }
+            if (ancestorSet.add(sup)) ancestors += sup
+        }
+        decl.ancestorTraits = ancestors
+
+        val slots = mergeTraitSlots(ancestors + decl, ownerTrait = decl, contextLabel = "trait ${decl.name}", line = decl.line)
+        decl.effectiveMethods = slots.map { it.decl }
+        decl.conflictedDefaultIndices = slots.withIndex()
+            .filter { it.value.hasConflict }
+            .map { it.index }
+            .toSet()
+    }
+
+    /**
+     * Validates the impls of one file and fills the program-wide
      * method table. Runs before any body is checked: a call resolves against
      * the table, wherever in the file order the callee is declared.
      */
@@ -521,24 +689,9 @@ class TypeChecker {
         program: Ast.Program,
     ) {
         fileImports = fileScope.imports
-        structTypes = visibleStructs(fileScope, program)
-        traitTypes = visibleTraits(fileScope, program)
-        // The enums are known before any written type is resolved: an enum
-        // name is a ubyte alias, and `var phase: Status` must resolve to it.
-        enumTypes = visibleEnums(fileScope, program)
-        (structTypes.keys intersect traitTypes.keys).firstOrNull()?.let { name ->
-            throw SemaException("Type name $name is both a struct and a trait")
-        }
-        (enumTypes.keys intersect (structTypes.keys + traitTypes.keys)).firstOrNull()?.let { name ->
-            throw SemaException("Type name $name is both an enum and a struct or trait")
-        }
-        enumTypes.values.forEach { decl ->
-            val name = decl.name!!
-            if (name in BUILTIN_TYPE_NAMES || name == "CPU") {
-                throw SemaException("Enum name $name is reserved", decl.line)
-            }
-        }
-        traitTypes.values.forEach { checkTraitDecl(it) }
+        structTypes = structsByScope.getValue(fileScope)
+        traitTypes = traitsByScope.getValue(fileScope)
+        enumTypes = enumsByScope.getValue(fileScope)
         // Resolve every declaration's written type before any body is
         // checked, so a file that reads another file's global sees a trait
         // type, not a not-yet-retagged struct name. Locals are resolved when
@@ -555,6 +708,7 @@ class TypeChecker {
             }
         }
 
+        val touchedStructs = mutableListOf<StructDecl>()
         fileScope.impls.forEach { impl ->
             val struct = structTypes[impl.structName]
                 ?: throw SemaException("Unknown struct ${impl.structName} in impl", impl.line)
@@ -567,31 +721,50 @@ class TypeChecker {
                     impl.line,
                 )
             }
-            val trait = impl.traitName?.let { name ->
+            val seenDirect = mutableSetOf<String>()
+            val directTraits = impl.traitNames.map { name ->
+                if (!seenDirect.add(name)) {
+                    throw SemaException("Duplicate trait $name in impl for ${struct.name}", impl.line)
+                }
                 traitTypes[name] ?: throw SemaException("Unknown trait $name", impl.line)
             }
-            if (trait != null) {
+            val allTraits = mutableListOf<TraitDecl>()
+            val closureSet = java.util.Collections.newSetFromMap(IdentityHashMap<TraitDecl, Boolean>())
+            for (t in directTraits) {
+                for (a in t.ancestorTraits) {
+                    if (closureSet.add(a)) allTraits += a
+                }
+                if (closureSet.add(t)) allTraits += t
+            }
+            if (allTraits.isNotEmpty()) {
                 val implemented = implementedTraits.getOrPut(struct) {
                     java.util.Collections.newSetFromMap(
                         java.util.IdentityHashMap<TraitDecl, Boolean>(),
                     )
                 }
-                if (!implemented.add(trait)) {
-                    throw SemaException(
-                        "Duplicate impl of trait ${trait.name} for ${struct.name}",
-                        impl.line,
-                    )
+                for (t in allTraits) {
+                    if (!implemented.add(t)) {
+                        throw SemaException(
+                            "Duplicate impl of trait ${t.name} for ${struct.name}",
+                            impl.line,
+                        )
+                    }
                 }
             }
-            impl.methods = effectiveMethods(impl, struct, trait)
-            if (trait != null) {
+            impl.methods = effectiveMethods(impl, struct, directTraits, allTraits)
+            for (t in allTraits) {
+                val slots = t.effectiveMethods.map { tm ->
+                    impl.methods.first { it.name == tm.name && sameParams(it, tm) }
+                }
                 vtableInfos += Ast.VTableInfo(
                     structName = struct.name,
-                    traitName = trait.name,
+                    traitName = t.name,
                     prefix = fileScope.mangledPrefix,
-                    arity = impl.methods.size,
+                    slots = slots,
+                    superTraitNames = t.ancestorTraits.map { it.name },
                 )
             }
+            if (touchedStructs.none { it === struct }) touchedStructs += struct
             val table = methodsByStruct.getOrPut(struct) { LinkedHashMap() }
             impl.methods.forEach { method ->
                 checkMethodSignature(method, struct)
@@ -602,7 +775,7 @@ class TypeChecker {
                     )
                 }
                 val overloads = table.getOrPut(method.name) { mutableListOf() }
-                if (overloads.any { sameParams(it.decl, method) }) {
+                if (directTraits.isEmpty() && overloads.any { it.isInherent && sameParams(it.decl, method) }) {
                     throw SemaException(
                         "Duplicate method ${method.name} in struct ${struct.name}",
                         impl.line,
@@ -613,10 +786,26 @@ class TypeChecker {
                     name = method.name,
                     decl = method,
                     prefix = fileScope.mangledPrefix,
-                    traitName = trait?.name,
+                    traitNames = directTraits.map { it.name },
                 )
                 overloads += binding
                 methodBindings += binding
+            }
+        }
+        // Assign disambiguated trait qualifiers only when two or more impls on
+        // the same struct define the same (name, paramTypes) signature.
+        for (struct in touchedStructs) {
+            val table = methodsByStruct[struct] ?: continue
+            for ((_, overloads) in table) {
+                for (bucket in groupBindingsByParams(overloads)) {
+                    if (bucket.size > 1) {
+                        for (b in bucket) {
+                            if (!b.isInherent) {
+                                b.decl.mangledTraitQualifier = b.traitNames.joinToString("_")
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -669,17 +858,12 @@ class TypeChecker {
         }
         method.params.forEach { param ->
             resolveType(param.type)
-            if (param.isOut) {
-                throw SemaException("out parameters are only supported on fixed-address functions")
-            }
+            validateParamModifiers(param, allowOutNonStruct = false)
             if (param.location is DynamicAddress) {
                 throw SemaException("Dynamic address is only allowed on local declarations")
             }
             if (param.location != null) {
                 throw SemaException("Method ${method.name} takes no register parameter ${param.name}")
-            }
-            if (param.type.kind == TypeKind.STRUCT) {
-                throw SemaException("A struct value is not first class: parameter ${param.name}")
             }
         }
         method.retType?.let { ret ->
@@ -701,10 +885,15 @@ class TypeChecker {
 
     /**
      * The methods an impl actually provides: its own methods for an inherent
-     * impl, or exactly the trait's methods — an override where present, the
-     * default body otherwise — for a trait impl.
+     * impl, or the merged methods of all implemented traits — an override
+     * where present, the default body otherwise — for a trait impl.
      */
-    private fun effectiveMethods(impl: ImplDecl, struct: StructDecl, trait: TraitDecl?): List<FunDecl> {
+    private fun effectiveMethods(
+        impl: ImplDecl,
+        struct: StructDecl,
+        directTraits: List<TraitDecl>,
+        allTraits: List<TraitDecl>,
+    ): List<FunDecl> {
         val ownSeen = mutableListOf<FunDecl>()
         impl.methods.forEach { method ->
             if (ownSeen.any { it.name == method.name && sameParams(it, method) }) {
@@ -712,56 +901,76 @@ class TypeChecker {
             }
             ownSeen += method
         }
-        if (trait == null) {
+        if (directTraits.isEmpty()) {
             return impl.methods.map { it.copy(owner = struct.name, traitName = null) }
         }
+        val slots = mergeTraitSlots(
+            allTraits,
+            ownerTrait = null,
+            contextLabel = "impl for ${struct.name}",
+            line = impl.line,
+        )
+        val singlePlainTrait = directTraits.singleOrNull()?.takeIf { it.ancestorTraits.isEmpty() }
         for (own in impl.methods) {
-            val sameNameInTrait = trait.methods.filter { it.name == own.name }
-            if (sameNameInTrait.isEmpty()) {
-                throw SemaException(
-                    "Trait ${trait.name} does not declare method ${own.name}",
-                    impl.line,
-                )
+            val sameName = slots.filter { it.decl.name == own.name }
+            if (sameName.isEmpty()) {
+                val msg = if (singlePlainTrait != null) {
+                    "Trait ${singlePlainTrait.name} does not declare method ${own.name}"
+                } else {
+                    "Impl for ${struct.name} does not declare method ${own.name} in any implemented trait"
+                }
+                throw SemaException(msg, impl.line)
             }
-            val matched = sameNameInTrait.firstOrNull { sameParams(it, own) }
-                ?: if (sameNameInTrait.size == 1) {
+            val matched = sameName.firstOrNull { sameParams(it.decl, own) }
+                ?: if (singlePlainTrait != null && sameName.size == 1) {
                     throw SemaException(
-                        "Method ${own.name} does not match trait ${trait.name}: " +
-                            "expected ${signatureText(sameNameInTrait.single())}, got ${signatureText(own)}",
+                        "Method ${own.name} does not match trait ${singlePlainTrait.name}: " +
+                            "expected ${signatureText(sameName.single().decl)}, got ${signatureText(own)}",
                         impl.line,
                     )
                 } else {
+                    val label = singlePlainTrait?.name ?: directTraits.joinToString(", ") { it.name }
                     throw SemaException(
-                        "Trait ${trait.name} does not declare method ${signatureText(own)}",
+                        "Trait $label does not declare method ${signatureText(own)}",
                         impl.line,
                     )
                 }
-            if (!sameType(matched.retType ?: Types.unit, own.retType ?: Types.unit)) {
+            if (!sameType(matched.decl.retType ?: Types.unit, own.retType ?: Types.unit) ||
+                !sameParamModifiers(matched.decl, own)
+            ) {
                 throw SemaException(
-                    "Method ${own.name} does not match trait ${trait.name}: " +
-                        "expected ${signatureText(matched)}, got ${signatureText(own)}",
+                    "Method ${own.name} does not match trait ${matched.originTrait.name}: " +
+                        "expected ${signatureText(matched.decl)}, got ${signatureText(own)}",
                     impl.line,
                 )
             }
         }
         val effective = mutableListOf<FunDecl>()
-        for (traitMethod in trait.methods) {
-            val own = impl.methods.firstOrNull { it.name == traitMethod.name && sameParams(it, traitMethod) }
+        for (slot in slots) {
+            val tm = slot.decl
+            val own = impl.methods.firstOrNull { it.name == tm.name && sameParams(it, tm) }
+            val qualifierTrait = directTraits.singleOrNull()?.name ?: slot.originTrait.name
             if (own == null) {
-                if (traitMethod.isAbstract) {
+                if (slot.hasConflict) {
                     throw SemaException(
-                        "Impl of trait ${trait.name} for ${struct.name} is missing method ${traitMethod.name}",
+                        "Impl of trait ${slot.originTrait.name} for ${struct.name} has conflicting default for method ${tm.name}",
                         impl.line,
                     )
                 }
-                effective += traitMethod.copy(
-                    body = copyBody(traitMethod.body),
+                if (tm.isAbstract) {
+                    throw SemaException(
+                        "Impl of trait ${slot.originTrait.name} for ${struct.name} is missing method ${tm.name}",
+                        impl.line,
+                    )
+                }
+                effective += tm.copy(
+                    body = copyBody(tm.body),
                     isAbstract = false,
                     owner = struct.name,
-                    traitName = trait.name,
+                    traitName = qualifierTrait,
                 )
             } else {
-                effective += own.copy(owner = struct.name, traitName = trait.name)
+                effective += own.copy(owner = struct.name, traitName = qualifierTrait)
             }
         }
         return effective
@@ -770,6 +979,31 @@ class TypeChecker {
     private fun sameParams(a: FunDecl, b: FunDecl): Boolean =
         a.params.size == b.params.size &&
             a.params.zip(b.params).all { (x, y) -> sameType(x.type, y.type) }
+
+    /** Validates `var` / `out` parameter modifiers against [param]'s resolved type. */
+    private fun validateParamModifiers(param: Param, allowOutNonStruct: Boolean) {
+        if (param.isVar && param.type.kind != TypeKind.STRUCT) {
+            throw SemaException("var parameter is only supported for struct types")
+        }
+        if (param.isOut && !allowOutNonStruct && param.type.kind != TypeKind.STRUCT) {
+            throw SemaException("out parameters are only supported on fixed-address functions")
+        }
+    }
+
+    /** Groups struct [MethodBinding]s into buckets sharing the same `(name, paramTypes)`. */
+    private fun groupBindingsByParams(bindings: List<MethodBinding>): List<List<MethodBinding>> {
+        val buckets = mutableListOf<MutableList<MethodBinding>>()
+        for (binding in bindings) {
+            val bucket = buckets.firstOrNull { sameParams(it.first().decl, binding.decl) }
+            if (bucket != null) bucket += binding else buckets += mutableListOf(binding)
+        }
+        return buckets
+    }
+
+    /** Whether [a] and [b] share the same parameter mutability modifiers. */
+    private fun sameParamModifiers(a: FunDecl, b: FunDecl): Boolean =
+        a.params.size == b.params.size &&
+            a.params.zip(b.params).all { (x, y) -> x.isVar == y.isVar && x.isOut == y.isOut }
 
     // ---- constant and enum resolution ------------------------------------
 
@@ -1213,7 +1447,12 @@ class TypeChecker {
             }
             TypeKind.FUNCTION -> {
                 type.params.forEach { resolveType(it, line) }
-                type.retType?.let { resolveType(it, line) }
+                type.retType?.let { ret ->
+                    resolveType(ret, line)
+                    if (ret.kind == TypeKind.STRUCT) {
+                        throw SemaException("A struct value is not first class: return type", line)
+                    }
+                }
             }
             else -> Unit
         }
@@ -1387,7 +1626,13 @@ class TypeChecker {
         }
         fileScope.functions.forEach { fn -> checkFunction(fn, globals) }
         fileScope.impls.forEach { impl ->
-            impl.methods.forEach { method -> checkMethod(method, globals) }
+            val savedImpl = currentImpl
+            currentImpl = impl
+            try {
+                impl.methods.forEach { method -> checkMethod(method, globals) }
+            } finally {
+                currentImpl = savedImpl
+            }
         }
     }
     // ---- declarations -----------------------------------------------------
@@ -1648,14 +1893,9 @@ class TypeChecker {
         }
         fn.params.forEach { param ->
             resolveType(param.type)
-            if (param.isOut && fn.fixedAddress == null) {
-                throw SemaException("out parameters are only supported on fixed-address functions")
-            }
+            validateParamModifiers(param, allowOutNonStruct = fn.fixedAddress != null)
             if (param.location is DynamicAddress) {
                 throw SemaException("Dynamic address is only allowed on local declarations")
-            }
-            if (param.type.kind == TypeKind.STRUCT) {
-                throw SemaException("A struct value is not first class: parameter ${param.name}")
             }
         }
         fn.retType?.let { ret ->
@@ -1681,10 +1921,10 @@ class TypeChecker {
         try {
             currentLabels = collectLabels(fn.body)
             fn.params.forEach { param ->
-                // A parameter is a `val`: reassigning it is not allowed.
+                val isVal = !(param.type.kind == TypeKind.STRUCT && (param.isVar || param.isOut))
                 functionScope.declare(
                     param.name,
-                    Symbol.DataSymbol(param.type, param.location, null, isVal = true, isParam = true),
+                    Symbol.DataSymbol(param.type, param.location, null, isVal = isVal, isParam = true),
                 )
             }
             fn.body.forEach { checkStmt(it) }
@@ -1752,9 +1992,7 @@ class TypeChecker {
             ?: throw SemaException("Unknown struct $ownerName")
         fn.params.forEach { param ->
             resolveType(param.type)
-            if (param.type.kind == TypeKind.STRUCT) {
-                throw SemaException("A struct value is not first class: parameter ${param.name}")
-            }
+            validateParamModifiers(param, allowOutNonStruct = false)
         }
         fn.retType?.let { ret ->
             resolveType(ret)
@@ -1772,10 +2010,10 @@ class TypeChecker {
         try {
             currentLabels = collectLabels(fn.body)
             fn.params.forEach { param ->
-                // A parameter is a `val`: reassigning it is not allowed.
+                val isVal = !(param.type.kind == TypeKind.STRUCT && (param.isVar || param.isOut))
                 methodScope.declare(
                     param.name,
-                    Symbol.DataSymbol(param.type, param.location, null, isVal = true, isParam = true),
+                    Symbol.DataSymbol(param.type, param.location, null, isVal = isVal, isParam = true),
                 )
             }
             fn.body.forEach { checkStmt(it) }
@@ -2169,7 +2407,7 @@ class TypeChecker {
                     if (expected == null) {
                         throw SemaException("Unit function $currentFunctionName has no return type")
                     }
-                    if (expected.kind == TypeKind.TRAIT && valueType.kind == TypeKind.STRUCT) {
+                    if (expected.kind == TypeKind.TRAIT && (valueType.kind == TypeKind.STRUCT || valueType.kind == TypeKind.TRAIT)) {
                         checkTraitAssignable(valueType, expected)
                     } else if (!sameType(valueType, expected)) {
                         throw SemaException("Attempt reassign $expected $valueType")
@@ -2419,11 +2657,7 @@ class TypeChecker {
         if (expr.entries.none { it.isElse }) {
             throw SemaException("this when expression may not match any branch")
         }
-        expr.type = if (branchTypes.all { sameType(it, branchTypes.firstOrNull() ?: Types.unit) }) {
-            branchTypes.firstOrNull() ?: Types.unit
-        } else {
-            Types.unit
-        }
+        expr.type = unifyBranchTypes(branchTypes)
         return expr.type
     }
 
@@ -2482,12 +2716,11 @@ class TypeChecker {
         stmts.dropLast(1).forEach { checkStmt(it) }
         return when (val last = stmts.last()) {
             is ExprStmt -> {
-                // A branch in a trait-typed position may be a struct that
-                // implements the trait: the branch's type unifies to the
-                // trait type.
+                // A branch in a trait-typed position may be a struct or subtrait:
+                // the branch's type unifies to the expected trait type.
                 val traitExpected = expected?.takeIf { it.kind == TypeKind.TRAIT }
                 val type = checkExpr(last.expr, expected, allowStruct = traitExpected != null)
-                if (traitExpected != null && type.kind == TypeKind.STRUCT) {
+                if (traitExpected != null && (type.kind == TypeKind.STRUCT || type.kind == TypeKind.TRAIT)) {
                     checkTraitAssignable(type, traitExpected)
                     traitExpected
                 } else {
@@ -2511,7 +2744,7 @@ class TypeChecker {
                 requireBool(checkExpr(last.cond, null), "if")
                 val thenType = checkBranch(last.then, expected)
                 val elseType = checkBranch(last.otherwise, expected)
-                if (sameType(thenType, elseType)) thenType else Types.unit
+                unifyBranchTypes(listOf(thenType, elseType))
             } else {
                 checkStmt(last)
                 Types.unit
@@ -2520,11 +2753,7 @@ class TypeChecker {
                 val branchTypes = checkWhenEntries(last.subject, last.entries) { entry ->
                     checkBranch(entry.body, expected)
                 }
-                if (branchTypes.all { sameType(it, branchTypes.firstOrNull() ?: Types.unit) }) {
-                    branchTypes.firstOrNull() ?: Types.unit
-                } else {
-                    Types.unit
-                }
+                unifyBranchTypes(branchTypes)
             } else {
                 checkStmt(last)
                 Types.unit
@@ -3114,17 +3343,59 @@ class TypeChecker {
         checkTraitAssignable(valueType, target)
     }
 
+    /** Resolves a trait declaration by [name] in the current scope or whole program. */
+    private fun traitDeclOf(name: String?): TraitDecl? =
+        name?.let { traitTypes[it] ?: program?.traits?.firstOrNull { t -> t.name == it } }
+
+    /** Whether trait [subName] equals or inherits from [supName]. */
+    private fun isSubTrait(subName: String, supName: String): Boolean =
+        subName == supName || traitDeclOf(subName)?.ancestorTraits?.any { it.name == supName } == true
+
+    /** Whether a value of [source] is assignable to [target] (including trait coercion/upcast). */
+    private fun isAssignable(source: WolinType, target: WolinType): Boolean {
+        if (target.kind != TypeKind.TRAIT) return assignableTo(source, target)
+        val targetName = target.traitName ?: return false
+        return when (source.kind) {
+            TypeKind.TRAIT -> isSubTrait(source.traitName ?: return false, targetName)
+            TypeKind.STRUCT -> {
+                val owner = structDeclOf(source) ?: return false
+                implementsTrait(owner, targetName)
+            }
+            else -> false
+        }
+    }
+
+    /**
+     * Unifies branch result types: returns the shared type when identical, or
+     * the most specific common supertrait when all branches are trait values.
+     */
+    private fun unifyBranchTypes(types: List<WolinType>): WolinType {
+        if (types.isEmpty()) return Types.unit
+        val first = types.first()
+        if (types.all { sameType(it, first) }) return first
+        if (types.all { it.kind == TypeKind.TRAIT && it.traitName != null }) {
+            val firstDecl = traitDeclOf(first.traitName) ?: return Types.unit
+            val candidates = listOf(firstDecl) + firstDecl.ancestorTraits.reversed()
+            val common = candidates.firstOrNull { cand ->
+                types.all { isSubTrait(it.traitName!!, cand.name) }
+            }
+            if (common != null) return WolinType(TypeKind.TRAIT, traitName = common.name)
+        }
+        return Types.unit
+    }
+
     /**
      * Whether a value of type [valueType] may be stored in a trait-typed
-     * position of type [target]: another value of the same trait, or a
-     * struct that implements the trait.
+     * position of type [target]: a trait assignable to [target], or a struct
+     * that implements the trait.
      */
     private fun checkTraitAssignable(valueType: WolinType, target: WolinType) {
         val traitName = target.traitName
             ?: throw SemaException("Trait type has no name")
         when (valueType.kind) {
             TypeKind.TRAIT -> {
-                if (valueType.traitName != traitName) {
+                val sourceName = valueType.traitName ?: throw SemaException("Trait type has no name")
+                if (!isSubTrait(sourceName, traitName)) {
                     throw SemaException("Attempt reassign $target $valueType")
                 }
             }
@@ -3208,7 +3479,7 @@ class TypeChecker {
             if (receiverType.kind == TypeKind.TRAIT) {
                 val trait = traitTypes[receiverType.traitName]
                     ?: throw SemaException("Unknown trait ${receiverType.traitName}")
-                val matching = trait.methods.withIndex().filter { it.value.name == callee.name }
+                val matching = trait.effectiveMethods.withIndex().filter { it.value.name == callee.name }
                 if (matching.isEmpty()) {
                     throw SemaException("Trait ${trait.name} has no method ${callee.name}")
                 }
@@ -3224,8 +3495,26 @@ class TypeChecker {
             if (candidates.isNullOrEmpty()) {
                 throw SemaException("Struct ${owner.name} has no method ${callee.name}")
             }
-            val chosenIdx = resolveOverload(callee.name, candidates.map { it.decl }, expr)
-            val binding = candidates[chosenIdx]
+            val groups = groupBindingsByParams(candidates)
+            val thisCallImpl = if (callee.receiver is ThisRef && currentThis === owner) currentImpl else null
+            val resolvedGroupBindings = groups.map { group ->
+                val implMatch = thisCallImpl?.let { imp ->
+                    group.firstOrNull { b -> imp.methods.any { it === b.decl } }
+                }
+                val inherent = group.firstOrNull { it.isInherent }
+                when {
+                    implMatch != null -> implMatch to null
+                    inherent != null -> inherent to null
+                    group.size == 1 -> group.single() to null
+                    else -> group.first() to group
+                }
+            }
+            val chosenIdx = resolveOverload(callee.name, resolvedGroupBindings.map { it.first.decl }, expr)
+            val (binding, ambiguousGroup) = resolvedGroupBindings[chosenIdx]
+            if (ambiguousGroup != null) {
+                val traitsList = ambiguousGroup.flatMap { it.traitNames }.distinct().joinToString(", ")
+                throw SemaException("Ambiguous method ${callee.name} in struct ${owner.name} (defined in $traitsList)")
+            }
             expr.resolvedMethod = binding.decl
             expr.methodPrefix = binding.prefix
             expr.type = binding.decl.retType ?: Types.unit
@@ -3284,12 +3573,20 @@ class TypeChecker {
                         )
                     }
                     expr.args.forEachIndexed { index, argument ->
-                        val argumentType = checkExpr(argument, params[index])
-                        if (!sameType(argumentType, params[index])) {
+                        val paramType = params[index]
+                        val argumentType = checkExpr(
+                            argument,
+                            paramType,
+                            allowStruct = paramType.kind == TypeKind.STRUCT || paramType.kind == TypeKind.TRAIT,
+                        )
+                        if (!isAssignable(argumentType, paramType)) {
                             throw SemaException(
-                                "Attempt reassign ${params[index]} $argumentType"
+                                "Attempt reassign $paramType $argumentType"
                             )
                         }
+                    }
+                    expr.argTraitTargets = params.mapIndexed { index, pType ->
+                        coercedTraitTarget(expr.args[index].type, pType)
                     }
                     expr.type = symbol.type.retType ?: Types.unit
                     return expr.type
@@ -3348,7 +3645,8 @@ class TypeChecker {
                     if (sym.isParam &&
                         sym.type.kind != TypeKind.ARRAY &&
                         sym.type.kind != TypeKind.TRAIT &&
-                        sym.type.kind != TypeKind.STRING
+                        sym.type.kind != TypeKind.STRING &&
+                        sym.type.kind != TypeKind.STRUCT
                     ) {
                         throw SemaException("Cannot take address of parameter ${target.name}")
                     }
@@ -3442,8 +3740,14 @@ class TypeChecker {
 
         // Pre-check non-lambda arguments once with no expected type so literals
         // receive smallestType and AST nodes are not mutated across probes.
-        val argTypes = expr.args.map { arg ->
-            if (arg is FunctionLit) null else checkExpr(arg, null)
+        val argTypes = expr.args.mapIndexed { i, arg ->
+            if (arg is FunctionLit) null else {
+                val allowStruct = arityIndices.any {
+                    val k = candidates[it].params[i].type.kind
+                    k == TypeKind.STRUCT || k == TypeKind.TRAIT
+                }
+                checkExpr(arg, null, allowStruct = allowStruct)
+            }
         }
 
         fun matchesLambda(arg: FunctionLit, paramType: WolinType): Boolean =
@@ -3461,8 +3765,9 @@ class TypeChecker {
             val params = candidates[chosen].params
             expr.args.forEachIndexed { i, arg ->
                 if (arg is FunctionLit) checkExpr(arg, params[i].type)
-                if (params[i].isOut) checkOutArgument(arg, params[i].type)
+                checkChosenParamArg(arg, params[i])
             }
+            expr.argTraitTargets = List(params.size) { null }
             return chosen
         }
         if (exact.size > 1) {
@@ -3475,7 +3780,7 @@ class TypeChecker {
             when {
                 isContextualIntLiteral(arg) -> pType.isInteger && fits(literalValue(arg), pType)
                 arg is FunctionLit -> matchesLambda(arg, pType)
-                else -> assignableTo(argTypes[i]!!, pType)
+                else -> isAssignable(argTypes[i]!!, pType)
             }
         }
 
@@ -3487,8 +3792,9 @@ class TypeChecker {
                 if (isContextualIntLiteral(arg) || arg is FunctionLit) {
                     checkExpr(arg, params[i].type)
                 }
-                if (params[i].isOut) checkOutArgument(arg, params[i].type)
+                checkChosenParamArg(arg, params[i])
             }
+            expr.argTraitTargets = params.mapIndexed { i, p -> coercedTraitTarget(expr.args[i].type, p.type) }
             return chosen
         }
         if (contextual.size > 1) {
@@ -3498,22 +3804,82 @@ class TypeChecker {
         throw SemaException("No matching overload for call to $name($argDesc)")
     }
 
+    /** Returns [paramType] when [argType] needs a temporary trait cell for a struct/subtrait coercion. */
+    private fun coercedTraitTarget(argType: WolinType, paramType: WolinType): WolinType? =
+        if (paramType.kind == TypeKind.TRAIT &&
+            (argType.kind == TypeKind.STRUCT || (argType.kind == TypeKind.TRAIT && argType.traitName != paramType.traitName))
+        ) paramType else null
+
+    /** Enforces `var`/`out` storage mutability rules on an already-typed argument [arg] for [param]. */
+    private fun checkChosenParamArg(arg: Expr, param: Param) {
+        if (param.type.kind == TypeKind.STRUCT && (param.isVar || param.isOut)) {
+            checkMutableStructArg(arg, param)
+        } else if (param.isOut) {
+            checkOutArgument(arg, param.type)
+        }
+    }
+
     private fun checkCallArgs(expr: Call, name: String, params: List<Param>) {
         if (params.size != expr.args.size) {
             throw SemaException(
                 "Function $name expects ${params.size} arguments but got ${expr.args.size}"
             )
         }
+        val targets = MutableList<WolinType?>(params.size) { null }
         expr.args.forEachIndexed { index, argument ->
             val param = params[index]
-            if (param.isOut) {
-                checkOutArgument(argument, param.type)
-            } else {
-                val argumentType = checkExpr(argument, param.type)
-                if (!assignableTo(argumentType, param.type)) {
-                    throw SemaException("Attempt reassign ${param.type} $argumentType")
+            when {
+                param.type.kind == TypeKind.STRUCT -> {
+                    val argumentType = checkExpr(argument, param.type, allowStruct = true)
+                    if (param.isVar || param.isOut) {
+                        checkMutableStructArg(argument, param)
+                    } else if (!isAssignable(argumentType, param.type)) {
+                        throw SemaException("Attempt reassign ${param.type} $argumentType")
+                    }
+                }
+                param.type.kind == TypeKind.TRAIT -> {
+                    val argumentType = checkExpr(argument, param.type, allowStruct = true)
+                    checkTraitAssignable(argumentType, param.type)
+                    targets[index] = coercedTraitTarget(argumentType, param.type)
+                }
+                param.isOut -> checkOutArgument(argument, param.type)
+                else -> {
+                    val argumentType = checkExpr(argument, param.type)
+                    if (!isAssignable(argumentType, param.type)) {
+                        throw SemaException("Attempt reassign ${param.type} $argumentType")
+                    }
                 }
             }
+        }
+        expr.argTraitTargets = targets
+    }
+
+    /** Validates that [argument] is mutable struct storage matching [param]. */
+    private fun checkMutableStructArg(argument: Expr, param: Param) {
+        val kindLabel = if (param.isOut) "out" else "mutable struct"
+        when (argument) {
+            is VarRef -> {
+                val sym = resolved[argument] as? Symbol.DataSymbol
+                    ?: throw SemaException("Argument to $kindLabel parameter must be a mutable struct, not ${argument.name}")
+                if (sym.isVal) {
+                    throw SemaException("Cannot pass val ${argument.name} to $kindLabel parameter")
+                }
+            }
+            is ThisRef -> Unit
+            is ArrayAccess, is MemberAccess -> {
+                val valRoot = valRootOf(argument)
+                if (valRoot != null) {
+                    throw SemaException("Cannot pass val $valRoot to $kindLabel parameter")
+                }
+                val roField = valFieldOf(argument)
+                if (roField != null) {
+                    throw SemaException("Cannot pass val field ${roField.name} to $kindLabel parameter")
+                }
+            }
+            else -> throw SemaException("Argument to $kindLabel parameter must be mutable struct storage")
+        }
+        if (!sameType(argument.type, param.type)) {
+            throw SemaException("Attempt reassign ${param.type} ${argument.type}")
         }
     }
 
@@ -3637,7 +4003,7 @@ class TypeChecker {
         requireBool(checkExpr(expr.cond, null), "if")
         val thenType = checkBranch(expr.then, expected)
         val elseType = checkBranch(expr.otherwise, expected)
-        expr.type = if (sameType(thenType, elseType)) thenType else Types.unit
+        expr.type = unifyBranchTypes(listOf(thenType, elseType))
         return expr.type
     }
 

@@ -10,10 +10,10 @@ catalogue in `UnsupportedTest`, and a code audit of 2026-11-15.
 
 ## This cycle — open
 
-- [ ] **Trait hierarchy** — supertraits (`trait S : Base`) and several traits
-      per impl (`impl P : A, B`). Needs grammar work (the trait and impl
-      rules allow no supertype list and one trait only) plus a vtable slot
-      layout and the method obligations an implementor inherits.
+- [x] **Trait hierarchy** — supertraits (`trait S : Base`) and several traits
+      per impl (`impl P : A, B`). Implemented with flattened vtable method
+      slots, trailing ancestor vtable pointers for O(1) upcasting, and
+      per-trait vtable disambiguation across overlapping trait impls.
 - [ ] **Downcasting** — `as` / `is` on trait values. The grammar already
       parses both; the analyser rejects them. Needs a runtime type identity;
       the vtable address is the cheapest one available. Depends on the

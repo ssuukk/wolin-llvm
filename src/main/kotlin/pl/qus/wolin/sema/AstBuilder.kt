@@ -249,24 +249,31 @@ class AstBuilder(private val baseDir: Path? = null) {
         return BuiltEnum(ctx.simpleIdentifier()?.text, entries, ctx.start.line, type)
     }
 
-    private fun buildTrait(ctx: KotlinParser.TraitDeclarationContext): TraitDecl =
-        TraitDecl(
-            name = ctx.simpleIdentifier().text,
-            methods = ctx.traitBody().functionDeclaration().map { function ->
+    private fun buildTrait(ctx: KotlinParser.TraitDeclarationContext): TraitDecl {
+        val names = ctx.simpleIdentifier()
+        val name = names[0].text
+        val superTraits = names.drop(1).map { it.text }
+        val funcs = ctx.traitBody()?.functionDeclaration().orEmpty()
+        return TraitDecl(
+            name = name,
+            methods = funcs.map { function ->
                 buildFunction(function).copy(
                     isAbstract = function.functionBody() == null,
-                    traitName = ctx.simpleIdentifier().text,
+                    traitName = name,
                 )
             },
+            superTraits = superTraits,
             line = ctx.start.line,
         )
+    }
 
     private fun buildImpl(ctx: KotlinParser.ImplDeclarationContext): ImplDecl {
         val names = ctx.simpleIdentifier()
+        val funcs = ctx.implBody()?.functionDeclaration().orEmpty()
         return ImplDecl(
             structName = names[0].text,
-            traitName = names.getOrNull(1)?.text,
-            methods = ctx.implBody().functionDeclaration().map { function ->
+            traitNames = names.drop(1).map { it.text },
+            methods = funcs.map { function ->
                 buildFunction(function).copy(isAbstract = function.functionBody() == null)
             },
             line = ctx.start.line,
@@ -376,8 +383,16 @@ class AstBuilder(private val baseDir: Path? = null) {
                 }
             }
         }
+        val isVar = ctx.VAR() != null
+        val isVal = ctx.VAL() != null
+        if (isOut && (isVar || isVal)) {
+            throw SemaException(
+                "Parameter ${param.simpleIdentifier().text} cannot combine out with var/val",
+                ctx.start.line,
+            )
+        }
         val info = buildType(param.type())
-        return Param(param.simpleIdentifier().text, info.type, info.location, isOut = isOut)
+        return Param(param.simpleIdentifier().text, info.type, info.location, isOut = isOut, isVar = isVar)
     }
 
     private fun buildFunctionBody(ctx: KotlinParser.FunctionBodyContext?): List<Stmt> {

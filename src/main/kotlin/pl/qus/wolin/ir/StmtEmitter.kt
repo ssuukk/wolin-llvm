@@ -132,6 +132,9 @@ class StmtEmitter(
      */
     private val traitBranchCells = IdentityHashMap<Expr, List<IrValue>>()
 
+    /** Entry-block temporary trait cells for call arguments coerced from struct or subtrait. */
+    private val traitArgCells = IdentityHashMap<Call, Array<IrValue?>>()
+
     /** Active IRQ exit-target dispatch when emitting an `interrupt fun` body behind a trampoline. */
     private var irqDispatch: IrqExitDispatch? = null
     /** Whether the current function is a `naked interrupt fun`. */
@@ -169,6 +172,7 @@ class StmtEmitter(
         labelBlocks.clear()
         traitCells.clear()
         traitBranchCells.clear()
+        traitArgCells.clear()
         currentReturnTrait = fn.retType?.takeIf { it.kind == TypeKind.TRAIT }?.traitName
 
         // A global of another file lives under that file's prefix, so the
@@ -238,6 +242,14 @@ class StmtEmitter(
             when (site) {
                 is IfExpr -> traitBranchCells[site] = List(2) { cell() }
                 is WhenExpr -> traitBranchCells[site] = List(site.entries.size) { cell() }
+                is Call -> {
+                    if (site.type.kind == TypeKind.TRAIT) traitCells[site] = cell()
+                    if (site.argTraitTargets.any { it != null }) {
+                        traitArgCells[site] = Array(site.argTraitTargets.size) { i ->
+                            if (site.argTraitTargets[i] != null) cell() else null
+                        }
+                    }
+                }
                 else -> traitCells[site] = cell()
             }
         }
@@ -253,17 +265,7 @@ class StmtEmitter(
             val head = if (last is ExprStmt) fn.body.dropLast(1) else fn.body
             head.forEach { emit(it) }
             if (!terminated && last is ExprStmt) {
-                // A literal that returns a trait hands back the packed cell,
-                // like any other trait return. The literal's checker rejects
-                // a struct-typed body, so the coerced struct return that a
-                // `return` statement allows cannot occur here.
-                val value = last.expr
-                val ret = if (value.type.kind == TypeKind.TRAIT) {
-                    expr.packTraitCell(expr.emit(value))
-                } else {
-                    expr.emit(value)
-                }
-                b.ret(ret)
+                b.ret(emitReturnValue(last.expr))
                 terminated = true
             }
         } else {
@@ -287,6 +289,15 @@ class StmtEmitter(
                 throw error("Function ${fn.name} must return a value")
             }
         }
+    }
+
+    /** Emits [value] in return position, packing struct/subtrait values into trait returns. */
+    private fun emitReturnValue(value: Expr): IrValue = when {
+        value.type.kind == TypeKind.STRUCT && currentReturnTrait != null ->
+            expr.packStructAsTrait(value, currentReturnTrait!!)
+        value.type.kind == TypeKind.TRAIT ->
+            expr.packTraitCell(expr.emit(value), value.type.traitName, currentReturnTrait)
+        else -> expr.emit(value)
     }
 
     /**
@@ -341,17 +352,7 @@ class StmtEmitter(
                     return
                 }
                 val value = s.value
-                val ret = when {
-                    value == null -> null
-                    // A struct returned as a trait: its address plus the
-                    // vtable of (struct, trait). A struct is not a value,
-                    // so it cannot be emitted as one.
-                    value.type.kind == TypeKind.STRUCT && currentReturnTrait != null ->
-                        expr.packStructAsTrait(value, currentReturnTrait!!)
-                    // A trait value returned: pack the cell's two pointers.
-                    value.type.kind == TypeKind.TRAIT -> expr.packTraitCell(expr.emit(value))
-                    else -> expr.emit(value)
-                }
+                val ret = value?.let { emitReturnValue(it) }
                 b.ret(ret)
                 terminated = true
             }
@@ -1149,6 +1150,9 @@ class StmtEmitter(
     /** The entry-block cells for a trait-typed if/when expression's branches. */
     fun traitBranchCellsFor(e: Expr): List<IrValue>? = traitBranchCells[e]
 
+    /** The entry-block temporary trait cell for argument [index] of [call]. */
+    fun traitArgCellFor(call: Call, index: Int): IrValue? = traitArgCells[call]?.getOrNull(index)
+
     /**
      * Every position in the body that needs trait cells, in source order: a
      * call whose result is a trait value (one cell), and a trait-typed
@@ -1203,7 +1207,7 @@ class StmtEmitter(
     private fun collectTraitCellsInExpr(e: Expr, out: MutableList<Expr>) {
         when (e) {
             is Call -> {
-                if (e.type.kind == TypeKind.TRAIT) out += e
+                if (e.type.kind == TypeKind.TRAIT || e.argTraitTargets.any { it != null }) out += e
                 // The callee may be a member access on a call:
                 // `pick().held()`.
                 collectTraitCellsInExpr(e.callee, out)

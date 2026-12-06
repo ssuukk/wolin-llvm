@@ -185,4 +185,52 @@ class StructTest {
         """)
         assertEquals(2, bytes[0].toInt() and 0xFF)
     }
+
+    @Test fun `struct parameters read and mutate global, local, nested, and array structs on 6502`() {
+        val bytes = runProgram("""
+            struct Point {
+                var x: ubyte
+                var y: ubyte
+            }
+            struct Box {
+                var inner: Point
+            }
+            impl Point {
+                fun sum(): ubyte { return this.x + this.y }
+            }
+            fun mutate(var p: Point, dx: ubyte) {
+                p.x += dx
+            }
+            fun setOut(out p: Point, y: ubyte) {
+                p.y = y
+            }
+            fun inspect(p: Point): ubyte {
+                return p.x + p.sum()
+            }
+            var g: Point
+            var arr: Point[ubyte, 2]
+            fun main() {
+                var l: Box
+                g.x = 10
+                g.y = 5
+                mutate(g, 3)
+                l.inner.x = 20
+                setOut(l.inner, 4)
+                arr[1].x = 7
+                arr[1].y = 2
+                mutate(arr[1], 1)
+
+                var out0: ubyte^0x400 = 0
+                var out1: ubyte^0x401 = 0
+                var out2: ubyte^0x402 = 0
+                out0 = inspect(g)
+                out1 = inspect(l.inner)
+                out2 = inspect(arr[1])
+                while (true) {}
+            }
+        """)
+        assertEquals(31, bytes[0].toInt() and 0xFF) // 13 + (13 + 5)
+        assertEquals(44, bytes[1].toInt() and 0xFF) // 20 + (20 + 4)
+        assertEquals(18, bytes[2].toInt() and 0xFF) // 8 + (8 + 2)
+    }
 }

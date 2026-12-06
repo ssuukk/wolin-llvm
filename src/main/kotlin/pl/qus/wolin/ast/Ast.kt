@@ -118,17 +118,27 @@ sealed interface Ast {
         val members: List<StructMember> = fields.map { StructMember.Field(it) },
     ) : Ast
 
-    /** A trait declaration: method signatures, with optional default bodies. */
+    /** A trait declaration: method signatures, optional default bodies, and optional supertraits. */
     data class TraitDecl(
         val name: String,
         val methods: List<FunDecl>,
+        val superTraits: List<String> = emptyList(),
         val line: Int? = null,
-    ) : Ast
+    ) : Ast {
+        /** Direct supertraits resolved by the checker. */
+        var resolvedSuperTraits: List<TraitDecl> = emptyList()
+        /** Transitive supertraits in deterministic topological order (ancestors before descendants). */
+        var ancestorTraits: List<TraitDecl> = emptyList()
+        /** Flattened methods (supertraits + own) in vtable slot order, filled by the checker. */
+        var effectiveMethods: List<FunDecl> = methods
+        /** Method slots (name + paramTypes key) with unresolved conflicting supertrait defaults. */
+        var conflictedDefaultIndices: Set<Int> = emptySet()
+    }
 
-    /** `impl Type` (inherent methods) or `impl Type : Trait`. */
+    /** `impl Type` (inherent methods) or `impl Type : Trait, ...`. */
     data class ImplDecl(
         val structName: String,
-        val traitName: String?,
+        val traitNames: List<String> = emptyList(),
         var methods: List<FunDecl>,
         val line: Int? = null,
     ) : Ast
@@ -139,22 +149,28 @@ sealed interface Ast {
         val name: String,
         val decl: FunDecl,
         val prefix: String,
-        val traitName: String? = null,
-    ) : Ast
+        val traitNames: List<String> = emptyList(),
+    ) : Ast {
+        val isInherent: Boolean get() = traitNames.isEmpty()
+    }
 
     /**
      * One static vtable: the function-pointer table for `impl Struct : Trait`.
      *
      * [prefix] is the mangled prefix of the file that declares the struct and
-     * therefore emits the table. [arity] is the number of trait methods; the
-     * slot of a method is its declaration index in the trait.
+     * therefore emits the table. [slots] are the trait's effective method
+     * implementations in slot order, followed in the emitted constant by
+     * [superTraitNames] ancestor vtable pointers.
      */
     data class VTableInfo(
         val structName: String,
         val traitName: String,
         val prefix: String,
-        val arity: Int,
-    ) : Ast
+        val slots: List<FunDecl>,
+        val superTraitNames: List<String> = emptyList(),
+    ) : Ast {
+        val arity: Int get() = slots.size + superTraitNames.size
+    }
 
     /** A global of another file, visible in this one. */
     data class ForeignGlobal(val decl: GlobalDecl, val prefix: String) : Ast
@@ -238,13 +254,17 @@ sealed interface Ast {
         val isNoinline: Boolean = false,
         /** `naked interrupt fun`: emitted with LLVM `naked` and no prologue/epilogue. */
         val isNaked: Boolean = false,
-    ) : Ast
+    ) : Ast {
+        /** Trait qualifier added to mangled symbol when two trait impls on one struct share a signature. */
+        var mangledTraitQualifier: String? = null
+    }
 
     data class Param(
         val name: String,
         val type: WolinType,
         val location: Location?,
         val isOut: Boolean = false,
+        val isVar: Boolean = false,
     ) : Ast
     data class ReturnAt(val address: Int) : Ast
 
@@ -280,6 +300,8 @@ sealed interface Ast {
         var methodPrefix: String = ""
         /** The trait-method slot for a dynamic call, or -1 for a static call. */
         var traitSlot: Int = -1
+        /** Non-null entry `i` means argument `i` must be packed/upcast into a temporary trait cell of that type. */
+        var argTraitTargets: List<WolinType?> = emptyList()
     }
     /** `this` inside an impl method: the receiver's storage. */
     data class ThisRef(override var type: WolinType) : Expr

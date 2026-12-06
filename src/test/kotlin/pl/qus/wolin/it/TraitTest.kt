@@ -524,4 +524,77 @@ class TraitTest {
         )
         assertEquals(8, bytes[0].toInt() and 0xFF)
     }
+
+    @Test fun `supertraits, upcasting, and direct struct to trait args execute on 6502`() {
+        val bytes = runProgram(
+            """
+            trait Base { fun tag(): ubyte { return 100 } }
+            trait Reader : Base { fun read(): ubyte }
+            trait Writer : Base { fun write(v: ubyte) }
+            trait IoStream : Reader, Writer { fun flush(): ubyte }
+            struct File { var data: ubyte }
+            impl File : IoStream {
+                fun read(): ubyte { return this.data }
+                fun write(v: ubyte) { this.data += v }
+                fun flush(): ubyte { return this.data + 1 }
+            }
+            fun readThrough(r: Reader): ubyte { return r.read() + r.tag() }
+            fun asWriter(io: IoStream): Writer { return io }
+            var f: File
+            fun main() {
+                f.data = 10
+                var io: IoStream = f
+                var w: Writer = asWriter(io)
+                w.write(5)
+                var out0: ubyte^0x400 = 0
+                var out1: ubyte^0x401 = 0
+                var out2: ubyte^0x402 = 0
+                out0 = readThrough(io)
+                out1 = readThrough(f)
+                out2 = io.flush()
+                while (true) {}
+            }
+            """
+        )
+        assertEquals(115, bytes[0].toInt() and 0xFF) // 15 + 100
+        assertEquals(115, bytes[1].toInt() and 0xFF) // 15 + 100
+        assertEquals(16, bytes[2].toInt() and 0xFF)  // 15 + 1
+    }
+
+    @Test fun `separate trait impls with overlapping signatures dispatch distinctly on 6502`() {
+        val bytes = runProgram(
+            """
+            trait Reader { fun read(): ubyte; fun close(): ubyte }
+            trait Writer { fun write(b: ubyte); fun close(): ubyte }
+            struct File { var state: ubyte }
+            impl File : Reader {
+                fun read(): ubyte { return this.state }
+                fun close(): ubyte { this.state += 1; return 10 }
+            }
+            impl File : Writer {
+                fun write(b: ubyte) { this.state += b }
+                fun close(): ubyte { this.state += 2; return 20 }
+            }
+            var f: File
+            fun main() {
+                f.state = 5
+                var r: Reader = f
+                var w: Writer = f
+                w.write(3)
+                var rc: ubyte = r.close()
+                var wc: ubyte = w.close()
+                var out0: ubyte^0x400 = 0
+                var out1: ubyte^0x401 = 0
+                var out2: ubyte^0x402 = 0
+                out0 = rc
+                out1 = wc
+                out2 = f.read()
+                while (true) {}
+            }
+            """
+        )
+        assertEquals(10, bytes[0].toInt() and 0xFF)
+        assertEquals(20, bytes[1].toInt() and 0xFF)
+        assertEquals(11, bytes[2].toInt() and 0xFF) // 5 + 3 + 1 + 2
+    }
 }

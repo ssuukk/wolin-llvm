@@ -38,4 +38,31 @@ class TraitGrammarTest {
     @Test fun `this in a method body parses`() {
         assertTrue(parse("struct P { var x: ubyte }\nimpl P { fun bump() { this.x = 1 } }"))
     }
+
+    @Test fun `a trait with multiple supertraits parses`() {
+        assertTrue(
+            parse(
+                "trait Reader { fun read(): ubyte }\n" +
+                    "trait Writer { fun write(b: ubyte) }\n" +
+                    "trait IoStream : Reader, Writer { fun flush() }"
+            )
+        )
+    }
+
+    @Test fun `a trait combining supertraits without a body parses`() {
+        assertTrue(parse("trait IoStream : Reader, Writer"))
+    }
+
+    @Test fun `an impl with multiple traits parses`() {
+        assertTrue(
+            parse(
+                "struct File { var fd: ubyte }\n" +
+                    "impl File : Reader, Writer { fun read(): ubyte { return 0 }; fun write(b: ubyte) { } }"
+            )
+        )
+    }
+
+    @Test fun `an impl without a body parses`() {
+        assertTrue(parse("struct File { var fd: ubyte }\nimpl File : IoStream"))
+    }
 }

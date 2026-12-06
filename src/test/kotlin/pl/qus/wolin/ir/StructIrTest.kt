@@ -142,4 +142,30 @@ class StructIrTest {
         assertTrue(out.contains("load volatile i8"), out)
         assertTrue(out.contains("store volatile i8"), out)
     }
+
+    @Test fun `struct parameters pass ptr and volatile struct parameters emit volatile accesses`() {
+        val out = ir(
+            """
+            struct Point { var x: ubyte; var y: uword }
+            volatile struct HwReg { var status: ubyte }
+            fun sum(p: Point): uword { return p.x.toUword() + p.y }
+            fun bump(var p: Point) { p.x++ }
+            fun poll(h: HwReg): ubyte { return h.status }
+            var pt: Point
+            var hw: HwReg^0xd000
+            fun main() {
+                bump(pt)
+                var s: uword = sum(pt)
+                var r: ubyte = poll(hw)
+                while (true) {}
+            }
+            """.trimIndent(),
+        )
+        assertTrue(out.contains("define i16 @\"t.sum\$S5_Point\"(ptr %p)"), out)
+        assertTrue(out.contains("define void @\"t.bump\$S5_Point\"(ptr %p)"), out)
+        assertTrue(out.contains("call void @\"t.bump\$S5_Point\"(ptr @t.pt)"), out)
+        assertTrue(out.contains("call i16 @\"t.sum\$S5_Point\"(ptr @t.pt)"), out)
+        val pollBody = out.substringAfter("define i8 @\"t.poll\$S5_HwReg\"(ptr %h)").substringBefore("}")
+        assertTrue(pollBody.contains("load volatile i8"), pollBody)
+    }
 }

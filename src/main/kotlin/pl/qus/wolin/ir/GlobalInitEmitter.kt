@@ -171,7 +171,8 @@ class GlobalInitEmitter(
                     IrType.Ptr,
                     "getelementptr i8, ptr ${sourceCell.name}, i16 2",
                 )
-                val vtable = b.instr(IrType.Ptr, "load ptr, ptr ${srcSlot.name}")
+                val rawVt = b.instr(IrType.Ptr, "load ptr, ptr ${srcSlot.name}")
+                val vtable = upcastTraitVtable(b, program.traits, rawVt, init.type.traitName, g.type.traitName)
                 b.instr(IrType.Void, "store ptr ${data.name}, ptr ${target.name}")
                 val dstSlot = b.instr(
                     IrType.Ptr,

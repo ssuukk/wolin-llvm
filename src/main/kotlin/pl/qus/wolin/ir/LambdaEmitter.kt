@@ -51,7 +51,7 @@ class LambdaEmitter(
     private fun emitFunction(name: String, lit: FunctionLit, globals: List<GlobalDecl>) {
         val paramTypes = lit.paramTypes
         val params = lit.params.mapIndexed { index, param ->
-            IrValue("%$param", TypeMapper.ir(paramTypes.getOrElse(index) { Types.unit }))
+            IrValue("%$param", TypeMapper.irParam(paramTypes.getOrElse(index) { Types.unit }))
         }
         val retType = lit.type.retType ?: Types.unit
         b.startFunction(name, TypeMapper.irReturn(retType), params)

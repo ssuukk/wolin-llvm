@@ -38,4 +38,8 @@ class StructGrammarTest {
             ),
         )
     }
+
+    @Test fun `struct parameters with val, var, and out modifiers parse`() {
+        assertTrue(parse("struct P { var x: ubyte }\nfun f(a: P, val b: P, var c: P, out d: P) { }"))
+    }
 }

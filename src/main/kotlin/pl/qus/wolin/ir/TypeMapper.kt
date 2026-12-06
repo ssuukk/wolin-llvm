@@ -39,4 +39,11 @@ object TypeMapper {
      */
     fun irReturn(t: WolinType): IrType =
         if (t.kind == TypeKind.TRAIT) IrType.I32 else ir(t)
+
+    /**
+     * The IR type of a parameter: `out` parameters and pass-by-reference struct
+     * parameters arrive as a 16-bit pointer to the caller's storage.
+     */
+    fun irParam(t: WolinType, isOut: Boolean = false): IrType =
+        if (isOut || t.kind == TypeKind.STRUCT) IrType.Ptr else ir(t)
 }

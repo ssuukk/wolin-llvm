@@ -80,6 +80,10 @@ object Mangler {
 
     /** Full mangled symbol name for method [decl] under [prefix]. */
     fun methodSymbol(prefix: String, decl: FunDecl): String =
-        listOfNotNull(prefix.ifEmpty { null }, decl.owner, "${decl.name}\$${signatureTag(decl)}")
-            .joinToString(".")
+        listOfNotNull(
+            prefix.ifEmpty { null },
+            decl.owner,
+            decl.mangledTraitQualifier?.takeIf { it.isNotEmpty() },
+            "${decl.name}\$${signatureTag(decl)}",
+        ).joinToString(".")
 }

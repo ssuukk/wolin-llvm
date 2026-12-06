@@ -250,4 +250,95 @@ class TraitIrTest {
         assertTrue(out.contains("@\"t.shapes\" = global [2 x [4 x i8]] zeroinitializer"), out)
         assertTrue(out.contains("getelementptr [4 x i8], ptr @t.shapes, i16 1"), out)
     }
+
+    @Test fun `supertrait vtable stores method slots followed by ancestor vtable pointers`() {
+        val out = ir(
+            """
+            trait Reader { fun read(): ubyte }
+            trait Writer { fun write(b: ubyte) }
+            trait IoStream : Reader, Writer { fun flush() }
+            struct File { var fd: ubyte }
+            impl File : IoStream {
+                fun read(): ubyte { return this.fd }
+                fun write(b: ubyte) {}
+                fun flush() {}
+            }
+            var f: File
+            fun useReader(r: Reader): ubyte { return r.read() }
+            fun asReader(io: IoStream): Reader { return io }
+            fun main() {
+                var io: IoStream = f
+                var r: Reader = io
+                var a: ubyte = useReader(f) + useReader(io) + asReader(io).read()
+                while (true) {}
+            }
+            """.trimIndent(),
+        )
+        assertTrue(
+            out.contains(
+                "@\"vt.t.File.IoStream\" = constant [5 x ptr] [ptr @\"t.File.read\$\", ptr @\"t.File.write\$u8\", ptr @\"t.File.flush\$\", ptr @\"vt.t.File.Reader\", ptr @\"vt.t.File.Writer\"]",
+            ),
+            out,
+        )
+        assertTrue(
+            out.contains("@\"vt.t.File.Reader\" = constant [1 x ptr] [ptr @\"t.File.read\$\"]"),
+            out,
+        )
+        // Upcast from IoStream -> Reader loads supertrait vtable at offset 3*2 = 6.
+        assertTrue(out.contains("i16 6"), out)
+    }
+
+    @Test fun `overlapping methods across separate trait impls emit distinct trait-qualified symbols`() {
+        val out = ir(
+            """
+            trait Reader { fun read(): ubyte; fun close(): ubyte }
+            trait Writer { fun write(b: ubyte); fun close(): ubyte }
+            struct File { var fd: ubyte }
+            impl File : Reader {
+                fun read(): ubyte { return this.fd }
+                fun close(): ubyte { return 10 }
+            }
+            impl File : Writer {
+                fun write(b: ubyte) {}
+                fun close(): ubyte { return 20 }
+            }
+            var f: File
+            fun main() {
+                var r: Reader = f
+                var w: Writer = f
+                var a: ubyte = r.close() + w.close() + f.read()
+                while (true) {}
+            }
+            """.trimIndent(),
+        )
+        assertTrue(out.contains("define i8 @\"t.File.read\$\"(ptr %this)"), out)
+        assertTrue(out.contains("define i8 @\"t.File.Reader.close\$\"(ptr %this)"), out)
+        assertTrue(out.contains("define i8 @\"t.File.Writer.close\$\"(ptr %this)"), out)
+        assertTrue(
+            out.contains("@\"vt.t.File.Reader\" = constant [2 x ptr] [ptr @\"t.File.read\$\", ptr @\"t.File.Reader.close\$\"]"),
+            out,
+        )
+        assertTrue(
+            out.contains("@\"vt.t.File.Writer\" = constant [2 x ptr] [ptr @\"t.File.write\$u8\", ptr @\"t.File.Writer.close\$\"]"),
+            out,
+        )
+    }
+
+    @Test fun `non-trait-returning call with coerced struct argument allocates only one temporary cell`() {
+        val out = ir(
+            """
+            trait Shape { fun area(): uword }
+            struct R { var w: ubyte }
+            impl R : Shape { fun area(): uword { return this.w.toUword() } }
+            fun measure(s: Shape): uword { return s.area() }
+            var r: R
+            fun main() {
+                var a: uword = measure(r)
+                while (true) {}
+            }
+            """.trimIndent(),
+        )
+        val mainBody = out.substringAfter("define void @\"t.main\"()").substringBefore("}")
+        assertEquals(1, Regex("alloca \\[4 x i8\\]").findAll(mainBody).count(), mainBody)
+    }
 }

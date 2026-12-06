@@ -100,7 +100,7 @@ structPad
     ;
 
 traitDeclaration
-    : TRAIT NL* simpleIdentifier NL* traitBody
+    : TRAIT NL* simpleIdentifier (NL* COLON NL* simpleIdentifier (NL* COMMA NL* simpleIdentifier)*)? (NL* traitBody)?
     ;
 
 traitBody
@@ -108,7 +108,7 @@ traitBody
     ;
 
 implDeclaration
-    : IMPL NL* simpleIdentifier (NL* COLON NL* simpleIdentifier)? NL* implBody
+    : IMPL NL* simpleIdentifier (NL* COLON NL* simpleIdentifier (NL* COMMA NL* simpleIdentifier)*)? (NL* implBody)?
     ;
 
 implBody
@@ -202,7 +202,7 @@ functionValueParameters
     ;
 
 functionValueParameter
-    : modifierList? parameter (ASSIGNMENT expression)?
+    : modifierList? (VAL | VAR)? parameter (ASSIGNMENT expression)?
     ;
 
 parameter

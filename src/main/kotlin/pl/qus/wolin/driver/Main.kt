@@ -303,7 +303,7 @@ private fun emitFiles(program: Ast.Program): List<CompiledFile>? {
                 functions = scope.functions,
                 structs = program.structs,
                 enums = scope.enums,
-                traits = scope.traits,
+                traits = program.traits,
                 impls = scope.impls,
                 imports = scope.imports,
                 resolved = program.resolved,

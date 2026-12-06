@@ -94,7 +94,7 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
         val stmt = StmtEmitter(b, structs)
         stmt.expr = ExprEmitter(
             b, stmt, constants, mangledPrefix, program.resolved, program.globals, structs,
-            program.vtables,
+            program.vtables, program.traits,
         )
 
         emitGlobals(program, mangledPrefix, constants)
@@ -104,7 +104,7 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
 
         for (fn in program.functions) {
             val params = fn.params.map {
-                IrValue("%${it.name}", if (it.isOut) IrType.Ptr else TypeMapper.ir(it.type))
+                IrValue("%${it.name}", TypeMapper.irParam(it.type, it.isOut))
             }
             if (fn.isExternal) {
                 // An external function's body lives outside the program, so
@@ -155,7 +155,7 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
             for (fn in impl.methods) {
                 val self = IrValue("%this", IrType.Ptr)
                 val params = listOf(self) + fn.params.map {
-                    IrValue("%${it.name}", TypeMapper.ir(it.type))
+                    IrValue("%${it.name}", TypeMapper.irParam(it.type, it.isOut))
                 }
                 b.startFunction(
                     Mangler.methodSymbol(mangledPrefix, fn),
@@ -201,19 +201,20 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
      * which is also the order [ImplDecl.methods] was filled in.
      */
     private fun emitVtables(program: Program, prefix: String, constants: MutableList<String>) {
-        for (impl in program.impls) {
-            val trait = impl.traitName ?: continue
-            val symbol = vtableSymbol(prefix, impl.structName, trait)
-            val entries = impl.methods.joinToString(", ") {
-                "ptr @\"${Mangler.methodSymbol(prefix, it)}\""
-            }
-            constants +=
-                "@\"$symbol\" = constant [${impl.methods.size} x ptr] [$entries]"
-        }
         for (vt in program.vtables) {
-            if (vt.prefix == prefix) continue
             val symbol = vtableSymbol(vt.prefix, vt.structName, vt.traitName)
-            constants += "@\"$symbol\" = external constant [${vt.arity} x ptr]"
+            if (vt.prefix == prefix) {
+                val methodEntries = vt.slots.map {
+                    "ptr @\"${Mangler.methodSymbol(prefix, it)}\""
+                }
+                val superEntries = vt.superTraitNames.map { sup ->
+                    "ptr @\"${vtableSymbol(prefix, vt.structName, sup)}\""
+                }
+                val entries = (methodEntries + superEntries).joinToString(", ")
+                constants += "@\"$symbol\" = constant [${vt.arity} x ptr] [$entries]"
+            } else {
+                constants += "@\"$symbol\" = external constant [${vt.arity} x ptr]"
+            }
         }
     }
 
@@ -379,7 +380,7 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
         for ((name, fn) in foreign) {
             val ret = TypeMapper.irReturn(fn.retType ?: Types.unit).llvmName()
             val params = fn.params.joinToString(", ") { p ->
-                val paramType = if (p.isOut) IrType.Ptr else TypeMapper.ir(p.type)
+                val paramType = TypeMapper.irParam(p.type, p.isOut)
                 "${paramType.llvmName()} %${p.name}"
             }
             constants += "declare $ret @\"$name\"($params)"
@@ -391,7 +392,7 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
             val fn = binding.decl
             val ret = TypeMapper.irReturn(fn.retType ?: Types.unit).llvmName()
             val params = (listOf("ptr %this") + fn.params.map { p ->
-                "${TypeMapper.ir(p.type).llvmName()} %${p.name}"
+                "${TypeMapper.irParam(p.type, p.isOut).llvmName()} %${p.name}"
             }).joinToString(", ")
             constants += "declare $ret @\"${Mangler.methodSymbol(binding.prefix, fn)}\"($params)"
         }

@@ -435,4 +435,224 @@ class TraitTest {
                 "fun main() {}"
         )
     }
+
+    @Test fun `supertraits and multi-trait impl satisfy inherited methods`() {
+        typeChecker(
+            "trait Base { fun id(): ubyte }\n" +
+                "trait Reader : Base { fun read(): ubyte; fun close() }\n" +
+                "trait Writer : Base { fun write(b: ubyte); fun close() }\n" +
+                "trait IoStream : Reader, Writer { fun flush() }\n" +
+                "struct File { var fd: ubyte }\n" +
+                "impl File : IoStream {\n" +
+                "    fun id(): ubyte { return this.fd }\n" +
+                "    fun read(): ubyte { return 1 }\n" +
+                "    fun write(b: ubyte) {}\n" +
+                "    fun close() {}\n" +
+                "    fun flush() {}\n" +
+                "}\n" +
+                "var f: File\n" +
+                "fun main() {\n" +
+                "    var io: IoStream = f\n" +
+                "    var r: Reader = io\n" +
+                "    var w: Writer = f\n" +
+                "    var b: Base = r\n" +
+                "    var x: ubyte = b.id() + io.read() + r.read()\n" +
+                "    w.write(x)\n" +
+                "    io.close()\n" +
+                "    while (true) {}\n" +
+                "}"
+        )
+    }
+
+    @Test fun `multi-trait impl satisfies both traits with shared method`() {
+        typeChecker(
+            "trait Reader { fun read(): ubyte; fun close() }\n" +
+                "trait Writer { fun write(b: ubyte); fun close() }\n" +
+                "struct File { var fd: ubyte }\n" +
+                "impl File : Reader, Writer {\n" +
+                "    fun read(): ubyte { return this.fd }\n" +
+                "    fun write(b: ubyte) {}\n" +
+                "    fun close() {}\n" +
+                "}\n" +
+                "var f: File\n" +
+                "fun main() { f.close(); while (true) {} }"
+        )
+    }
+
+    @Test fun `circular, unknown, and duplicate supertraits are rejected`() {
+        assertRejected(
+            "trait A : B { fun a() }\ntrait B : A { fun b() }\nfun main() {}",
+            "Circular trait hierarchy",
+        )
+        assertRejected(
+            "trait A : Missing { fun a() }\nfun main() {}",
+            "Unknown supertrait Missing",
+        )
+        assertRejected(
+            "trait B { fun b() }\ntrait A : B, B { fun a() }\nfun main() {}",
+            "Duplicate supertrait B",
+        )
+    }
+
+    @Test fun `conflicting return types across supertraits are rejected`() {
+        assertRejected(
+            "trait A { fun x(): ubyte }\n" +
+                "trait B { fun x(): uword }\n" +
+                "trait C : A, B {}\n" +
+                "fun main() {}",
+            "Conflicting signatures",
+        )
+    }
+
+    @Test fun `diamond default inherited from shared base works, while conflicting defaults require override`() {
+        typeChecker(
+            "trait Base { fun tag(): ubyte { return 7 } }\n" +
+                "trait Left : Base { fun l() }\n" +
+                "trait Right : Base { fun r() }\n" +
+                "trait Both : Left, Right\n" +
+                "struct S { var x: ubyte }\n" +
+                "impl S : Both { fun l() {}\n fun r() {} }\n" +
+                "var s: S\n" +
+                "fun main() { var b: Both = s; var t: ubyte = b.tag(); while (true) {} }"
+        )
+        assertRejected(
+            "trait A { fun tag(): ubyte { return 1 } }\n" +
+                "trait B { fun tag(): ubyte { return 2 } }\n" +
+                "trait C : A, B\n" +
+                "struct S { var x: ubyte }\n" +
+                "impl S : C {}\n" +
+                "fun main() {}",
+            "conflicting default",
+        )
+        typeChecker(
+            "trait A { fun tag(): ubyte { return 1 } }\n" +
+                "trait B { fun tag(): ubyte { return 2 } }\n" +
+                "trait C : A, B\n" +
+                "struct S { var x: ubyte }\n" +
+                "impl S : C { fun tag(): ubyte { return 3 } }\n" +
+                "fun main() {}"
+        )
+    }
+
+    @Test fun `duplicate trait impl via subtrait and separate impl is rejected`() {
+        assertRejected(
+            "trait Base { fun id(): ubyte }\n" +
+                "trait Sub : Base { fun sub() }\n" +
+                "struct S { var x: ubyte }\n" +
+                "impl S : Base { fun id(): ubyte { return 1 } }\n" +
+                "impl S : Sub { fun id(): ubyte { return 2 }; fun sub() {} }\n" +
+                "fun main() {}",
+            "Duplicate impl of trait Base",
+        )
+    }
+
+    @Test fun `upcasting works in return, if, when, and call arguments with exact overload preference`() {
+        typeChecker(
+            "trait Reader { fun read(): ubyte }\n" +
+                "trait IoStream : Reader { fun write(b: ubyte) }\n" +
+                "struct File { var x: ubyte }\n" +
+                "impl File : IoStream { fun read(): ubyte { return this.x }\n fun write(b: ubyte) {} }\n" +
+                "fun useReader(r: Reader): ubyte { return r.read() }\n" +
+                "fun pick(s: IoStream): ubyte { return 1 }\n" +
+                "fun pick(r: Reader): ubyte { return 2 }\n" +
+                "fun asReader(s: IoStream): Reader { return s }\n" +
+                "var f: File\n" +
+                "fun main() {\n" +
+                "    var io: IoStream = f\n" +
+                "    var r0: Reader = if (true) io else f\n" +
+                "    var r1: Reader = when { else -> io }\n" +
+                "    var a: ubyte = useReader(f) + useReader(io) + pick(io) + asReader(io).read()\n" +
+                "    while (true) {}\n" +
+                "}"
+        )
+    }
+
+    @Test fun `supertrait declared in another package is inherited across files`() {
+        ProgramBuilder().build(
+            listOf(
+                SourceFile("base.wtk", "package base\ntrait Reader { fun read(): ubyte }"),
+                SourceFile(
+                    "mid.wtk",
+                    "package mid\nimport base.Reader\ntrait IoStream : Reader { fun write(b: ubyte) }",
+                ),
+                SourceFile(
+                    "app.wtk",
+                    "package app\nimport mid.IoStream\nimport base.Reader\n" +
+                        "struct File { var x: ubyte }\n" +
+                        "impl File : IoStream { fun read(): ubyte { return this.x }\n fun write(b: ubyte) {} }\n" +
+                        "var f: File\n" +
+                        "fun main() { var io: IoStream = f; var r: Reader = io; r.read(); while (true) {} }",
+                ),
+            ),
+        )
+    }
+
+    @Test fun `separate trait impls with the same method signature are allowed and disambiguated via trait ref`() {
+        typeChecker(
+            "trait Reader { fun read(): ubyte; fun close(): ubyte { return this.tag() }\n fun tag(): ubyte }\n" +
+                "trait Writer { fun write(b: ubyte); fun close(): ubyte }\n" +
+                "struct File { var fd: ubyte }\n" +
+                "impl File : Reader {\n" +
+                "    fun read(): ubyte { return this.fd }\n" +
+                "    fun tag(): ubyte { return 10 }\n" +
+                "}\n" +
+                "impl File : Writer {\n" +
+                "    fun write(b: ubyte) {}\n" +
+                "    fun close(): ubyte { return 20 }\n" +
+                "}\n" +
+                "var f: File\n" +
+                "fun main() {\n" +
+                "    var r: Reader = f\n" +
+                "    var w: Writer = f\n" +
+                "    var a: ubyte = r.close() + w.close() + f.read()\n" +
+                "    while (true) {}\n" +
+                "}"
+        )
+    }
+
+    @Test fun `concrete call to method defined in two separate trait impls is rejected as ambiguous unless inherent exists`() {
+        assertRejected(
+            "trait Reader { fun close(): ubyte }\n" +
+                "trait Writer { fun close(): ubyte }\n" +
+                "struct File { var fd: ubyte }\n" +
+                "impl File : Reader { fun close(): ubyte { return 1 } }\n" +
+                "impl File : Writer { fun close(): ubyte { return 2 } }\n" +
+                "var f: File\n" +
+                "fun main() { var a: ubyte = f.close(); while (true) {} }",
+            "Ambiguous method close",
+        )
+        typeChecker(
+            "trait Reader { fun close(): ubyte }\n" +
+                "trait Writer { fun close(): ubyte }\n" +
+                "struct File { var fd: ubyte }\n" +
+                "impl File { fun close(): ubyte { return 0 } }\n" +
+                "impl File : Reader { fun close(): ubyte { return 1 } }\n" +
+                "impl File : Writer { fun close(): ubyte { return 2 } }\n" +
+                "var f: File\n" +
+                "fun main() { var a: ubyte = f.close(); while (true) {} }"
+        )
+    }
+
+    @Test fun `abstract vs default conflict across supertraits is symmetric regardless of inheritance order`() {
+        val baseAndSides =
+            "trait Base { fun f(): ubyte }\n" +
+                "trait Left : Base { fun f(): ubyte }\n" +
+                "trait Right : Base { fun f(): ubyte { return 1 } }\n"
+        assertRejected(
+            baseAndSides +
+                "trait Both : Left, Right\n" +
+                "struct S { var x: ubyte }\n" +
+                "impl S : Both {}\n" +
+                "fun main() {}",
+            "conflicting default",
+        )
+        assertRejected(
+            baseAndSides +
+                "trait Both : Right, Left\n" +
+                "struct S { var x: ubyte }\n" +
+                "impl S : Both {}\n" +
+                "fun main() {}",
+            "conflicting default",
+        )
+    }
 }

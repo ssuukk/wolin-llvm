@@ -201,4 +201,106 @@ class StructTest {
                 "fun main() { p.x++; p.y += 2; while (true) {} }",
         )
     }
+
+    @Test fun `read-only struct parameter allows reading fields, calling methods, binding traits, and addrOf`() {
+        typeChecker(
+            "trait HasX { fun getX(): ubyte }\n" +
+                "struct P { var x: ubyte }\n" +
+                "impl P : HasX { fun getX(): ubyte { return this.x } }\n" +
+                "fun read(p: P): ubyte {\n" +
+                "    var t: HasX = p\n" +
+                "    var a: uword = addrOf(p)\n" +
+                "    return p.x + p.getX() + t.getX() + (a & 1).toUbyte()\n" +
+                "}\n" +
+                "val g: P\n" +
+                "fun main() { var r: ubyte = read(g); while (true) {} }",
+        )
+    }
+
+    @Test fun `read-only struct parameter rejects field mutation`() {
+        assertRejected(
+            "struct P { var x: ubyte }\n" +
+                "fun bad(p: P) { p.x = 1 }\n" +
+                "fun main() {}",
+            "Cannot assign to val p",
+        )
+        assertRejected(
+            "struct P { var x: ubyte }\n" +
+                "fun bad(p: P) { p.x++ }\n" +
+                "fun main() {}",
+            "Cannot increment a val p",
+        )
+    }
+
+    @Test fun `mutable var and out struct parameters allow field mutation and forwarding`() {
+        typeChecker(
+            "struct P { var x: ubyte; var arr: ubyte[2] }\n" +
+                "struct Outer { var inner: P; val roInner: P }\n" +
+                "fun inc(var p: P) { p.x++; p.arr[0] = p.x }\n" +
+                "fun setOut(out p: P, v: ubyte) { p.x = v; inc(p) }\n" +
+                "var o: Outer\n" +
+                "var arr: P[ubyte, 2]\n" +
+                "fun main() { inc(o.inner); setOut(arr[1], 9); while (true) {} }",
+        )
+    }
+
+    @Test fun `passing val struct or val field to mutable struct parameter is rejected`() {
+        assertRejected(
+            "struct P { var x: ubyte }\n" +
+                "fun mut(var p: P) { p.x = 1 }\n" +
+                "val p: P\n" +
+                "fun main() { mut(p) }",
+            "Cannot pass val p",
+        )
+        assertRejected(
+            "struct P { var x: ubyte }\n" +
+                "struct Outer { val inner: P }\n" +
+                "fun mut(out p: P) { p.x = 1 }\n" +
+                "var o: Outer\n" +
+                "fun main() { mut(o.inner) }",
+            "Cannot pass val",
+        )
+        assertRejected(
+            "struct P { var x: ubyte }\n" +
+                "fun mut(var p: P) { p.x = 1 }\n" +
+                "fun ro(p: P) { mut(p) }\n" +
+                "fun main() {}",
+            "Cannot pass val p",
+        )
+    }
+
+    @Test fun `var parameter on non-struct type and struct return remain rejected`() {
+        assertRejected(
+            "fun bad(var x: ubyte) {}\nfun main() {}",
+            "var parameter is only supported for struct types",
+        )
+        assertRejected(
+            "struct P { var x: ubyte }\nfun bad(): P {}\nfun main() {}",
+            "struct value is not first class: return type",
+        )
+    }
+
+    @Test fun `struct parameter on fixed-address function is rejected`() {
+        assertRejected(
+            "struct P { var x: ubyte }\nfun bad^0xff00(p: P^CPU.A)\nfun main() {}",
+            "must be ubyte, uword or bool",
+        )
+    }
+
+    @Test fun `function literal and trait method may take struct parameters`() {
+        typeChecker(
+            "struct P { var x: ubyte }\n" +
+                "trait Reader { fun readFrom(p: P): ubyte }\n" +
+                "struct R { var k: ubyte }\n" +
+                "impl R : Reader { fun readFrom(p: P): ubyte { return p.x + this.k } }\n" +
+                "var fn: (P) -> ubyte\n" +
+                "var p: P\n" +
+                "var r: R\n" +
+                "fun main() {\n" +
+                "    fn = { q -> q.x }\n" +
+                "    var a: ubyte = r.readFrom(p) + fn(p)\n" +
+                "    while (true) {}\n" +
+                "}",
+        )
+    }
 }

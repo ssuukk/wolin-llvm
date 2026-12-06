@@ -541,8 +541,9 @@ val frame2: ubyte[] = incbin("sprites.bin", 64, 64)          // 64-byte subrange
 ## Structs
 
 A `struct` is a named packed layout. It is storage, not a first-class value:
-fields are readable and writable, but the struct itself cannot be copied,
-passed, returned, compared, or allocated on a heap.
+fields are readable and writable, and a struct may be passed by reference as a
+function or method parameter, but the struct itself cannot be copied, returned,
+compared, or allocated on a heap.
 
 ```kotlin
 struct Point {
@@ -617,8 +618,18 @@ fun main() {
 - A field of a `val` struct cannot be assigned, incremented or decremented,
   including through nested access and array fields. A `val` array's elements
   stay writable, because the `val` is the reference.
+- **Struct parameters (pass by reference).** Functions, methods, and function
+  literals accept struct parameters (`fun read(p: Point)`). Parameters are
+  read-only (`val`) by default: fields can be read, methods called, traits
+  bound, and `addrOf(p)` taken, while writes to `p`'s fields are rejected.
+  Mark a struct parameter `var` or `out` (`fun move(var p: Point)`,
+  `fun move(out p: Point)`) to allow mutating its fields; call sites must pass
+  mutable struct storage. All struct parameters pass a 2-byte pointer to the
+  caller's storage with no copy. Struct parameters are rejected on fixed-address
+  (`^0xADDR`) functions, and `volatile struct` parameters emit LLVM `volatile`
+  loads and stores.
 - Not supported: constructors, struct literals, copying, assignment of one
-  struct to another, struct parameters/returns, struct array list
+  struct to another, struct return values, struct array list
   initialisers, and per-field `^0x...` fixed addresses (use `@offset(N)` and
   `pad(N)` with a fixed-address struct variable instead).
 
@@ -666,22 +677,34 @@ fun main() {
 }
 ```
 
-- An `impl Type` block adds inherent methods; an `impl Type : Trait` block
-  adds the trait's methods. One impl per `(trait, struct)`.
+- An `impl Type` block adds inherent methods; an `impl Type : Trait` (or
+  `impl Type : TraitA, TraitB`) block adds the listed traits' methods and any
+  inherited supertraits' methods. Each trait may be implemented at most once per
+  struct (directly or via a subtrait).
 - An impl must be in the **same file** as the struct. A trait from another
   package must be imported to write the impl.
+- **Trait hierarchy (`trait IoStream : Reader, Writer`).** A trait may declare
+  one or more supertraits. A subtrait inherits all effective methods of its
+  supertraits (with subtrait defaults overriding supertrait defaults, and
+  conflicting defaults from unrelated supertraits requiring an override in the
+  subtrait or `impl`).
 - A trait declares methods only. No fields, state, constructors, associated
-  types or constants, supertraits, or generics. Method parameters and
-  return types are scalar; a struct value is still not first class.
+  types or constants, or generics. Method parameters may be scalars, arrays,
+  traits, or pass-by-reference structs; return types may be scalars or traits
+  (except the trait itself); returning a struct by value is not supported.
 - Every trait method overload must be present exactly once in the impl, unless
-  the trait supplies a default body. An impl may not add methods the trait does
-  not declare.
+  the trait supplies an unambiguous default body. An impl may not add methods
+  none of its traits declare.
 - A default body is copied into each implementor and checked there, so it
   may use that struct's fields (`this.w`) and its other methods. A method
   name may not collide with a field. Inherent and trait methods may be
   overloaded by parameter count and parameter types (across one or more
-  `impl` blocks on the same struct, and inside a `trait`); duplicate
-  parameter signatures are rejected.
+  `impl` blocks on the same struct, and inside a `trait`). Two inherent `impl`
+  blocks may not duplicate the same `(name, paramTypes)` signature; two
+  separate trait `impl` blocks *may* declare the same `(name, paramTypes)`
+  signature (each gets a trait-qualified LLVM symbol and populates its own
+  vtable; concrete `s.m(...)` calls are rejected as ambiguous unless an
+  inherent method resolves the collision).
   The copy trades code size for a shared runtime body; every `(struct, trait)`
   vtable points at its implementor's copy.
 - `this` names the receiver storage. Inside an impl method, fields are
@@ -690,8 +713,11 @@ fun main() {
 - A method is emitted as a function with a hidden receiver pointer and
   parameter-type mangling: `define i8 @"app.Point.get$"(ptr %this)`,
   `define void @"app.Point.set$u8"(ptr %this, i8 %v)`. The call passes the
-  struct's address. A trait impl also emits a static vtable:
-  `@"vt.app.Point.Shape" = constant [N x ptr] [...]`.
+  struct's address. A trait impl also emits a static vtable per implemented
+  trait (including inherited supertraits):
+  `@"vt.app.Point.Shape" = constant [N x ptr] [...]`. For traits with
+  supertraits, the vtable appends one 2-byte pointer per ancestor trait after the
+  method slots to enable O(1) upcasting.
 - A method call on a **concrete** struct is static: the receiver's struct
   type and argument types select the method at compile time. It works on a
   global, local, fixed-address, or array-element struct: `p.get()`,
@@ -706,7 +732,7 @@ fun main() {
   `this` inside `impl` methods and `val` read-only registers — emit LLVM
   `volatile`.
 - Not supported: trait bounds or generics, downcasting,
-  methods on arrays or scalars, and methods that pass or return a struct.
+  methods on arrays or scalars, and methods that return a struct.
 
 ### Trait values
 
@@ -732,6 +758,12 @@ fun pick(which: ubyte): Shape {   // a trait return
 - Trait arrays are supported; every element is a 4-byte cell.
 - A trait value may be a function parameter: `fun f(s: Shape)`. The cell
   address is passed, so the callee reads the same data and vtable pointers.
+  Call sites may pass a `Shape`, a subtrait of `Shape` (upcast), or a concrete
+  struct that implements `Shape` directly.
+- **Trait upcasting.** A subtrait value (`IoStream`) may be assigned, returned,
+  unified in `if`/`when`, or passed anywhere a supertrait (`Reader`) is
+  expected; the compiler loads the supertrait vtable pointer from the subtrait
+  vtable while keeping the same data pointer.
 - A trait value may be returned and stored in a struct field. It may not be
   compared or used in arithmetic.
 - A trait return carries the cell's contents, not its address: the two

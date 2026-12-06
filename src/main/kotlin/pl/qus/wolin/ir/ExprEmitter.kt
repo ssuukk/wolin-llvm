@@ -28,6 +28,7 @@ import pl.qus.wolin.ast.SliceExpr
 import pl.qus.wolin.ast.StringLit
 import pl.qus.wolin.ast.StringTemplate
 import pl.qus.wolin.ast.StructDecl
+import pl.qus.wolin.ast.TraitDecl
 import pl.qus.wolin.ast.ThisRef
 import pl.qus.wolin.ast.UnaryOp
 import pl.qus.wolin.ast.VarRef
@@ -110,6 +111,29 @@ internal fun vtableSymbol(prefix: String, structName: String, traitName: String)
         .joinToString(".")
 
 /**
+ * Emits a GEP + load to resolve the supertrait vtable pointer for
+ * [targetTraitName] from a vtable pointer [rawVt] of [sourceTraitName].
+ */
+internal fun upcastTraitVtable(
+    b: IrBuilder,
+    traits: List<TraitDecl>,
+    rawVt: IrValue,
+    sourceTraitName: String?,
+    targetTraitName: String?,
+): IrValue {
+    if (sourceTraitName == null || targetTraitName == null || sourceTraitName == targetTraitName) {
+        return rawVt
+    }
+    val sub = traits.firstOrNull { it.name == sourceTraitName }
+        ?: error("Unknown trait $sourceTraitName during upcast")
+    val supIdx = sub.ancestorTraits.indexOfFirst { it.name == targetTraitName }
+    require(supIdx >= 0) { "$sourceTraitName does not inherit from $targetTraitName" }
+    val slot = sub.effectiveMethods.size + supIdx
+    val entry = b.instr(IrType.Ptr, "getelementptr i8, ptr ${rawVt.name}, i16 ${slot * 2}")
+    return b.instr(IrType.Ptr, "load ptr, ptr ${entry.name}")
+}
+
+/**
  * Emits expressions into the current function of [b].
  *
  * Literals are inline constants (see `IrValue`): they are not materialised
@@ -130,6 +154,8 @@ class ExprEmitter(
     private val structs: List<StructDecl> = emptyList(),
     /** The program's static vtables, for trait-to-struct coercions. */
     private val vtables: List<Ast.VTableInfo> = emptyList(),
+    /** The program's trait declarations, for supertrait vtable upcasts. */
+    private val traits: List<TraitDecl> = emptyList(),
 ) {
     private val floatConsts = LinkedHashMap<String, String>()
     private val stringConsts = LinkedHashMap<String, String>()
@@ -977,6 +1003,7 @@ class ExprEmitter(
                 is VarStorage.Local -> storage.ptr
                 is VarStorage.Fixed -> fixedPtr(storage.address, IrType.I8)
                 is VarStorage.Dynamic -> storage.ptr
+                is VarStorage.Param -> storage.value
                 else -> throw error("Unsupported struct storage for ${expr.name}")
             }
         }
@@ -1023,10 +1050,14 @@ class ExprEmitter(
         return vtableSymbol(info.prefix, info.structName, info.traitName)
     }
 
+    /** Resolves the vtable pointer for [targetTraitName] from [vt] of [sourceTraitName]. */
+    private fun upcastVtable(vt: IrValue, sourceTraitName: String?, targetTraitName: String?): IrValue =
+        upcastTraitVtable(b, traits, vt, sourceTraitName, targetTraitName)
+
     /**
      * Stores a trait reference into [cell]. A struct value contributes its
      * address plus the vtable of `(struct, trait)`; another trait value
-     * contributes a copy of its data and vtable pointers.
+     * contributes a copy of its data and (possibly upcast) vtable pointers.
      */
     internal fun storeTraitRef(cell: IrValue, targetType: WolinType, value: Expr) {
         when (value.type.kind) {
@@ -1037,7 +1068,8 @@ class ExprEmitter(
                     IrType.Ptr,
                     "getelementptr i8, ptr ${src.name}, i16 2",
                 )
-                val vt = b.instr(IrType.Ptr, "load ptr, ptr ${srcVtSlot.name}")
+                val rawVt = b.instr(IrType.Ptr, "load ptr, ptr ${srcVtSlot.name}")
+                val vt = upcastVtable(rawVt, value.type.traitName, targetType.traitName)
                 b.instr(IrType.Void, "store ptr ${data.name}, ptr ${cell.name}")
                 val dstVtSlot = b.instr(
                     IrType.Ptr,
@@ -1078,10 +1110,15 @@ class ExprEmitter(
      * A trait return cannot be the cell's address — the callee's frame dies
      * with the call — so the return carries the cell's contents.
      */
-    internal fun packTraitCell(cell: IrValue): IrValue {
+    internal fun packTraitCell(
+        cell: IrValue,
+        sourceTraitName: String? = null,
+        targetTraitName: String? = null,
+    ): IrValue {
         val data = b.instr(IrType.Ptr, "load ptr, ptr ${cell.name}")
         val vtSlot = b.instr(IrType.Ptr, "getelementptr i8, ptr ${cell.name}, i16 2")
-        val vt = b.instr(IrType.Ptr, "load ptr, ptr ${vtSlot.name}")
+        val rawVt = b.instr(IrType.Ptr, "load ptr, ptr ${vtSlot.name}")
+        val vt = upcastVtable(rawVt, sourceTraitName, targetTraitName)
         val d16 = b.instr(IrType.I16, "ptrtoint ptr ${data.name} to i16")
         val v16 = b.instr(IrType.I16, "ptrtoint ptr ${vt.name} to i16")
         return packPointers(d16, v16)
@@ -1404,6 +1441,26 @@ class ExprEmitter(
         return b.call(TypeMapper.irReturn(e.type), target, args)
     }
 
+    /**
+     * Emits argument [index] of [call], using its pre-allocated trait cell if
+     * coerced from a struct/subtrait, an lvalue pointer for `out`, or the struct
+     * storage pointer for struct parameters.
+     */
+    private fun emitCallArg(call: Call, index: Int, arg: Expr, isOut: Boolean = false): IrValue {
+        val traitTarget = call.argTraitTargets.getOrNull(index)
+        if (traitTarget != null) {
+            val cell = stmt.traitArgCellFor(call, index)
+                ?: error("No trait arg cell for call argument $index")
+            storeTraitRef(cell, traitTarget, arg)
+            return cell
+        }
+        return when {
+            isOut -> lvaluePtr(arg)
+            arg.type.kind == TypeKind.STRUCT -> structBase(arg)
+            else -> emit(arg)
+        }
+    }
+
     private fun emitCall(e: Call): IrValue {
         if (e.traitSlot >= 0) {
             val member = e.callee as? MemberAccess
@@ -1420,7 +1477,7 @@ class ExprEmitter(
                 "getelementptr i8, ptr ${vtable.name}, i16 ${e.traitSlot * 2}",
             )
             val fn = b.instr(IrType.Ptr, "load ptr, ptr ${entry.name}")
-            val args = listOf(data) + e.args.map { emit(it) }
+            val args = listOf(data) + e.args.mapIndexed { index, arg -> emitCallArg(e, index, arg) }
             // A trait-returning method hands back a packed cell, like any
             // other trait-returning call.
             if (e.type.kind == TypeKind.TRAIT) {
@@ -1436,7 +1493,7 @@ class ExprEmitter(
         if (method != null) {
             val member = e.callee as? MemberAccess ?: throw error("Method call without a receiver")
             val self = structBase(member.receiver)
-            val args = listOf(self) + e.args.map { emit(it) }
+            val args = listOf(self) + e.args.mapIndexed { index, arg -> emitCallArg(e, index, arg) }
             return callWithResult(e, Mangler.methodSymbol(e.methodPrefix, method), args)
         }
         val callee = e.callee as? VarRef ?: throw error("Unsupported call target")
@@ -1446,7 +1503,7 @@ class ExprEmitter(
         }
         val funParams = (symbol as? Symbol.FunSymbol)?.decl?.params
         val args = e.args.mapIndexed { index, arg ->
-            if (funParams?.getOrNull(index)?.isOut == true) lvaluePtr(arg) else emit(arg)
+            emitCallArg(e, index, arg, isOut = funParams?.getOrNull(index)?.isOut == true)
         }
         return when (symbol) {
             is Symbol.FunSymbol -> callWithResult(
