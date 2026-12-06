@@ -655,4 +655,92 @@ class TraitTest {
             "conflicting default",
         )
     }
+
+    @Test fun `trait and impl methods may use named enum parameters and return types`() {
+        typeChecker(
+            """
+            enum IoErr { OK, FAIL }
+            enum RegAddr : uword { CTRL = 0xd011 }
+            trait Channel {
+                fun error(): IoErr
+                fun setReg(reg: RegAddr, err: IoErr): IoErr
+            }
+            trait Stream : Channel
+            struct File {
+                var lastErr: IoErr = IoErr.OK
+                var reg: RegAddr = RegAddr.CTRL
+            }
+            impl File : Stream {
+                fun error(): IoErr { return this.lastErr }
+                fun setReg(reg: RegAddr, err: IoErr): IoErr {
+                    this.reg = reg
+                    this.lastErr = err
+                    return this.lastErr
+                }
+            }
+            var f: File
+            fun main() {
+                var c: Channel = f
+                var e: IoErr = c.setReg(RegAddr.CTRL, IoErr.FAIL)
+                var e2: IoErr = c.error()
+                while (true) {}
+            }
+            """.trimIndent(),
+        )
+    }
+
+    @Test fun `trait and impl enum return width mismatch is rejected`() {
+        assertRejected(
+            "enum Wide : uword { A = 300 }\n" +
+                "trait T { fun f(): Wide }\n" +
+                "struct S { var x: ubyte }\n" +
+                "impl S : T { fun f(): ubyte { return 1 } }\n" +
+                "fun main() {}",
+            "does not match trait",
+        )
+    }
+
+    @Test fun `cross-file imported named enums work in struct fields and trait signatures`() {
+        val program = ProgramBuilder().build(
+            listOf(
+                SourceFile(
+                    "types.wtk",
+                    """
+                    package defs
+                    const val VIC: uword = 0xd000
+                    enum IoErr { OK, ERR_IO = 5 }
+                    enum VicReg : uword { BORDER = VIC + 0x20 }
+                    """.trimIndent(),
+                ),
+                SourceFile(
+                    "main.wtk",
+                    """
+                    package app
+                    import defs.IoErr
+                    import defs.VicReg
+                    trait Device {
+                        fun status(): IoErr
+                        fun target(): VicReg
+                    }
+                    struct Dev {
+                        var err: IoErr = IoErr.ERR_IO
+                        var reg: VicReg = VicReg.BORDER
+                    }
+                    impl Dev : Device {
+                        fun status(): IoErr { return this.err }
+                        fun target(): VicReg { return this.reg }
+                    }
+                    var d: Dev
+                    fun main() {
+                        var dev: Device = d
+                        var e: IoErr = dev.status()
+                        var r: VicReg = dev.target()
+                        while (true) {}
+                    }
+                    """.trimIndent(),
+                ),
+            ),
+        )!!
+        TypeChecker().check(program)
+    }
 }

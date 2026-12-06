@@ -8,7 +8,7 @@ package wolin
 // Example (HTTP POST + RFC 6901 JSON Pointer query):
 //   var http: HttpClient
 //   var out: ubyte[128]
-//   if (http.open(DEV_DISK, "https://example.com/api")) {
+//   if (http.open(IoDevice.DISK, "https://example.com/api")) {
 //       http.method("post")
 //       http.header("content-type", "application/json")
 //       http.body("{\"query\":\"hello\"}")
@@ -22,7 +22,7 @@ package wolin
 // Example (DOS command channel):
 //   var dos: DosChannel
 //   var msg: ubyte[64]
-//   if (dos.open(DEV_DISK)) {
+//   if (dos.open(IoDevice.DISK)) {
 //       val code: ubyte = dos.command("cd//sd/games", msg, 64)
 //       dos.close()
 //   }
@@ -31,7 +31,7 @@ const val ML_HTTP_IO_ERR: word = -100  // Local channel/IEC failure in send()/re
 const val ML_JSON_ERR: word = -99      // Meatloaf status code on JSON parse/pointer error
 const val ML_DOS_IO_ERR: ubyte = 255   // Local channel/parse failure in DosChannel
 
-// --- Full-mode Meatloaf HTTP client (secondary address SA_DATA = 2) ---
+// --- Full-mode Meatloaf HTTP client (secondary address SecondaryAddr.DATA = 2) ---
 
 // Drives Meatloaf's line-oriented HTTP client protocol (`m`, `h`, `h+`, `b`,
 // `b+`, `s`, `status`, `r-h`, `r-b`, `j`, `c`) over any `IoStream`.
@@ -42,17 +42,17 @@ struct HttpClient {
     var io: IoStream
     var attached: bool = false
     var statusCode: word = 0
-    var lastErr: ubyte = 0
+    var lastErr: IoError = IoError.OK
 }
 
 impl HttpClient {
-    // Open `url` on IEC device `dev` using secondary address `SA_DATA` (2).
-    fun open(dev: ubyte, url: string): bool {
+    // Open `url` on IEC device `dev` using secondary address `SecondaryAddr.DATA` (2).
+    fun open(dev: IoDevice, url: string): bool {
         if (this.attached && this.io.isOpen()) {
-            this.lastErr = IO_ERR_ALREADY_OPEN
+            this.lastErr = IoError.ALREADY_OPEN
             return false
         }
-        if (!this.file.open(dev, SA_DATA, url)) {
+        if (!this.file.open(dev, SecondaryAddr.DATA, url)) {
             this.lastErr = this.file.error()
             this.attached = false
             return false
@@ -60,17 +60,17 @@ impl HttpClient {
         this.io = this.file
         this.attached = true
         this.statusCode = 0
-        this.lastErr = IO_OK
+        this.lastErr = IoError.OK
         return true
     }
 
     // Open a URL stored in a mutable `ubyte[]` buffer (up to `maxLen` bytes).
-    fun open(dev: ubyte, url: ubyte[], maxLen: uword): bool {
+    fun open(dev: IoDevice, url: ubyte[], maxLen: uword): bool {
         if (this.attached && this.io.isOpen()) {
-            this.lastErr = IO_ERR_ALREADY_OPEN
+            this.lastErr = IoError.ALREADY_OPEN
             return false
         }
-        if (!this.file.open(dev, SA_DATA, url, maxLen)) {
+        if (!this.file.open(dev, SecondaryAddr.DATA, url, maxLen)) {
             this.lastErr = this.file.error()
             this.attached = false
             return false
@@ -78,7 +78,7 @@ impl HttpClient {
         this.io = this.file
         this.attached = true
         this.statusCode = 0
-        this.lastErr = IO_OK
+        this.lastErr = IoError.OK
         return true
     }
 
@@ -87,7 +87,7 @@ impl HttpClient {
         this.io = stream
         this.attached = true
         this.statusCode = 0
-        this.lastErr = IO_OK
+        this.lastErr = IoError.OK
     }
 
     // Close the underlying stream and detach it.
@@ -108,8 +108,8 @@ impl HttpClient {
         return this.attached && this.io.isOpen()
     }
 
-    // Return the last `IO_OK` / `IO_ERR_*` code.
-    fun error(): ubyte {
+    // Return the last `IoError` code.
+    fun error(): IoError {
         return this.lastErr
     }
 
@@ -129,7 +129,7 @@ impl HttpClient {
     // channel and TCP/TLS connection open for another request.
     fun clear(): bool {
         if (!this.attached || !this.io.isOpen()) {
-            this.lastErr = IO_ERR_NOT_OPEN
+            this.lastErr = IoError.NOT_OPEN
             return false
         }
         this.io.clearError()
@@ -139,14 +139,14 @@ impl HttpClient {
             return false
         }
         this.statusCode = 0
-        this.lastErr = IO_OK
+        this.lastErr = IoError.OK
         return true
     }
 
     // Set HTTP method (`"get"`, `"post"`, `"put"`, `"head"`).
     fun method(m: string): bool {
         if (!this.attached || !this.io.isOpen()) {
-            this.lastErr = IO_ERR_NOT_OPEN
+            this.lastErr = IoError.NOT_OPEN
             return false
         }
         this.io.clearError()
@@ -156,14 +156,14 @@ impl HttpClient {
             this.lastErr = this.io.error()
             return false
         }
-        this.lastErr = IO_OK
+        this.lastErr = IoError.OK
         return true
     }
 
     // Set/replace a request header using a `"name: value"` line.
     fun header(line: string): bool {
         if (!this.attached || !this.io.isOpen()) {
-            this.lastErr = IO_ERR_NOT_OPEN
+            this.lastErr = IoError.NOT_OPEN
             return false
         }
         this.io.clearError()
@@ -173,14 +173,14 @@ impl HttpClient {
             this.lastErr = this.io.error()
             return false
         }
-        this.lastErr = IO_OK
+        this.lastErr = IoError.OK
         return true
     }
 
     // Set/replace a request header from separate `name` and `value` strings.
     fun header(name: string, value: string): bool {
         if (!this.attached || !this.io.isOpen()) {
-            this.lastErr = IO_ERR_NOT_OPEN
+            this.lastErr = IoError.NOT_OPEN
             return false
         }
         this.io.clearError()
@@ -192,14 +192,14 @@ impl HttpClient {
             this.lastErr = this.io.error()
             return false
         }
-        this.lastErr = IO_OK
+        this.lastErr = IoError.OK
         return true
     }
 
     // Append a request header (`h+`), allowing duplicate header names.
     fun addHeader(line: string): bool {
         if (!this.attached || !this.io.isOpen()) {
-            this.lastErr = IO_ERR_NOT_OPEN
+            this.lastErr = IoError.NOT_OPEN
             return false
         }
         this.io.clearError()
@@ -209,14 +209,14 @@ impl HttpClient {
             this.lastErr = this.io.error()
             return false
         }
-        this.lastErr = IO_OK
+        this.lastErr = IoError.OK
         return true
     }
 
     // Set/replace the request body (`b`), supporting strings longer than 255 bytes.
     fun body(text: string): bool {
         if (!this.attached || !this.io.isOpen()) {
-            this.lastErr = IO_ERR_NOT_OPEN
+            this.lastErr = IoError.NOT_OPEN
             return false
         }
         this.io.clearError()
@@ -226,14 +226,14 @@ impl HttpClient {
             this.lastErr = this.io.error()
             return false
         }
-        this.lastErr = IO_OK
+        this.lastErr = IoError.OK
         return true
     }
 
     // Set/replace the request body from `len` raw bytes in `buf`.
     fun body(buf: ubyte[], len: uword): bool {
         if (!this.attached || !this.io.isOpen()) {
-            this.lastErr = IO_ERR_NOT_OPEN
+            this.lastErr = IoError.NOT_OPEN
             return false
         }
         this.io.clearError()
@@ -246,14 +246,14 @@ impl HttpClient {
             this.lastErr = this.io.error()
             return false
         }
-        this.lastErr = IO_OK
+        this.lastErr = IoError.OK
         return true
     }
 
     // Append text to the queued request body (`b+`) for chunked payload building.
     fun appendBody(text: string): bool {
         if (!this.attached || !this.io.isOpen()) {
-            this.lastErr = IO_ERR_NOT_OPEN
+            this.lastErr = IoError.NOT_OPEN
             return false
         }
         this.io.clearError()
@@ -263,14 +263,14 @@ impl HttpClient {
             this.lastErr = this.io.error()
             return false
         }
-        this.lastErr = IO_OK
+        this.lastErr = IoError.OK
         return true
     }
 
     // Append `len` raw bytes from `buf` to the queued request body (`b+`).
     fun appendBody(buf: ubyte[], len: uword): bool {
         if (!this.attached || !this.io.isOpen()) {
-            this.lastErr = IO_ERR_NOT_OPEN
+            this.lastErr = IoError.NOT_OPEN
             return false
         }
         this.io.clearError()
@@ -283,7 +283,7 @@ impl HttpClient {
             this.lastErr = this.io.error()
             return false
         }
-        this.lastErr = IO_OK
+        this.lastErr = IoError.OK
         return true
     }
 
@@ -291,7 +291,7 @@ impl HttpClient {
     // `statusCode`, and return it (or `ML_HTTP_IO_ERR` on local stream failure).
     fun readStatus(): word {
         if (!this.attached || !this.io.isOpen()) {
-            this.lastErr = IO_ERR_NOT_OPEN
+            this.lastErr = IoError.NOT_OPEN
             this.statusCode = ML_HTTP_IO_ERR
             return ML_HTTP_IO_ERR
         }
@@ -306,19 +306,19 @@ impl HttpClient {
         var buf: ubyte[16]
         val n: uword = this.io.readLine(buf, 16)
         if (this.io.hasError() || n == 0) {
-            this.lastErr = if (this.io.hasError()) this.io.error() else IO_ERR_READ
+            this.lastErr = if (this.io.hasError()) this.io.error() else IoError.READ
             this.statusCode = ML_HTTP_IO_ERR
             return ML_HTTP_IO_ERR
         }
         this.statusCode = strToWord(buf, 16)
-        this.lastErr = IO_OK
+        this.lastErr = IoError.OK
         return this.statusCode
     }
 
     // Send the queued HTTP request (`s`) and immediately read/return `readStatus()`.
     fun send(): word {
         if (!this.attached || !this.io.isOpen()) {
-            this.lastErr = IO_ERR_NOT_OPEN
+            this.lastErr = IoError.NOT_OPEN
             this.statusCode = ML_HTTP_IO_ERR
             return ML_HTTP_IO_ERR
         }
@@ -335,7 +335,7 @@ impl HttpClient {
     // Position the read cursor on response headers (`r-h`).
     fun beginHeaders(): bool {
         if (!this.attached || !this.io.isOpen()) {
-            this.lastErr = IO_ERR_NOT_OPEN
+            this.lastErr = IoError.NOT_OPEN
             return false
         }
         this.io.clearError()
@@ -345,7 +345,7 @@ impl HttpClient {
             return false
         }
         this.io.resetEof()
-        this.lastErr = IO_OK
+        this.lastErr = IoError.OK
         return true
     }
 
@@ -355,7 +355,7 @@ impl HttpClient {
             if (maxLen > 0) {
                 buf[0] = 0
             }
-            this.lastErr = IO_ERR_NOT_OPEN
+            this.lastErr = IoError.NOT_OPEN
             return 0
         }
         val n: uword = this.io.readLine(buf, maxLen)
@@ -366,7 +366,7 @@ impl HttpClient {
     // Position the read cursor on the raw response body (`r-b`).
     fun beginBody(): bool {
         if (!this.attached || !this.io.isOpen()) {
-            this.lastErr = IO_ERR_NOT_OPEN
+            this.lastErr = IoError.NOT_OPEN
             return false
         }
         this.io.clearError()
@@ -376,14 +376,14 @@ impl HttpClient {
             return false
         }
         this.io.resetEof()
-        this.lastErr = IO_OK
+        this.lastErr = IoError.OK
         return true
     }
 
     // Read up to `maxLen` raw response body bytes after `beginBody()`.
     fun readBody(buf: ubyte[], maxLen: uword): uword {
         if (!this.attached || !this.io.isOpen()) {
-            this.lastErr = IO_ERR_NOT_OPEN
+            this.lastErr = IoError.NOT_OPEN
             return 0
         }
         val n: uword = this.io.readBytes(buf, maxLen)
@@ -398,7 +398,7 @@ impl HttpClient {
             if (maxLen > 0) {
                 buf[0] = 0
             }
-            this.lastErr = IO_ERR_NOT_OPEN
+            this.lastErr = IoError.NOT_OPEN
             return 0
         }
         val n: uword = this.io.readString(buf, maxLen)
@@ -416,7 +416,7 @@ impl HttpClient {
         }
         if (!this.attached || !this.io.isOpen()) {
             buf[0] = 0
-            this.lastErr = IO_ERR_NOT_OPEN
+            this.lastErr = IoError.NOT_OPEN
             return 0
         }
         this.io.clearError()
@@ -440,7 +440,7 @@ impl HttpClient {
         }
         if (!this.attached || !this.io.isOpen()) {
             buf[0] = 0
-            this.lastErr = IO_ERR_NOT_OPEN
+            this.lastErr = IoError.NOT_OPEN
             return 0
         }
         this.io.clearError()
@@ -458,7 +458,7 @@ impl HttpClient {
     }
 }
 
-// --- Meatloaf / CBM DOS command channel (secondary address SA_CMD = 15) ---
+// --- Meatloaf / CBM DOS command channel (secondary address SecondaryAddr.CMD = 15) ---
 
 // Drives CBM DOS / SD2IEC / Meatloaf drive commands (`cd`, `pwd`, `md:`, `rd:`,
 // `s:`, `r:`, `auth:`, `t-ra`, `t-ri`, `vd+`, etc.) over any `IoStream`.
@@ -467,17 +467,17 @@ struct DosChannel {
     var io: IoStream
     var attached: bool = false
     var lastCode: ubyte = 0
-    var lastErr: ubyte = 0
+    var lastErr: IoError = IoError.OK
 }
 
 impl DosChannel {
-    // Open the command channel (`SA_CMD = 15`, empty filename) on IEC device `dev`.
-    fun open(dev: ubyte): bool {
+    // Open the command channel (`SecondaryAddr.CMD = 15`, empty filename) on IEC device `dev`.
+    fun open(dev: IoDevice): bool {
         if (this.attached && this.io.isOpen()) {
-            this.lastErr = IO_ERR_ALREADY_OPEN
+            this.lastErr = IoError.ALREADY_OPEN
             return false
         }
-        if (!this.file.open(dev, SA_CMD, "")) {
+        if (!this.file.open(dev, SecondaryAddr.CMD, "")) {
             this.lastErr = this.file.error()
             this.attached = false
             return false
@@ -485,7 +485,7 @@ impl DosChannel {
         this.io = this.file
         this.attached = true
         this.lastCode = 0
-        this.lastErr = IO_OK
+        this.lastErr = IoError.OK
         return true
     }
 
@@ -494,7 +494,7 @@ impl DosChannel {
         this.io = stream
         this.attached = true
         this.lastCode = 0
-        this.lastErr = IO_OK
+        this.lastErr = IoError.OK
     }
 
     // Close the command channel.
@@ -515,8 +515,8 @@ impl DosChannel {
         return this.attached && this.io.isOpen()
     }
 
-    // Return the last `IO_OK` / `IO_ERR_*` code.
-    fun error(): ubyte {
+    // Return the last `IoError` code.
+    fun error(): IoError {
         return this.lastErr
     }
 
@@ -533,7 +533,7 @@ impl DosChannel {
     // Send a DOS command line without reading back a status response.
     fun send(cmd: string): bool {
         if (!this.attached || !this.io.isOpen()) {
-            this.lastErr = IO_ERR_NOT_OPEN
+            this.lastErr = IoError.NOT_OPEN
             return false
         }
         this.io.clearError()
@@ -542,7 +542,7 @@ impl DosChannel {
             this.lastErr = this.io.error()
             return false
         }
-        this.lastErr = IO_OK
+        this.lastErr = IoError.OK
         return true
     }
 
@@ -550,13 +550,13 @@ impl DosChannel {
     // return the leading numeric DOS status code (or `ML_DOS_IO_ERR` on error).
     fun readStatus(buf: ubyte[], maxLen: uword): ubyte {
         if (maxLen == 0) {
-            this.lastErr = IO_ERR_BAD_ARG
+            this.lastErr = IoError.BAD_ARG
             this.lastCode = ML_DOS_IO_ERR
             return ML_DOS_IO_ERR
         }
         if (!this.attached || !this.io.isOpen()) {
             buf[0] = 0
-            this.lastErr = IO_ERR_NOT_OPEN
+            this.lastErr = IoError.NOT_OPEN
             this.lastCode = ML_DOS_IO_ERR
             return ML_DOS_IO_ERR
         }
@@ -564,13 +564,13 @@ impl DosChannel {
         this.io.resetEof()
         val n: uword = this.io.readLine(buf, maxLen)
         if (this.io.hasError() || n == 0 || !isDigit(buf[0])) {
-            this.lastErr = if (this.io.hasError()) this.io.error() else IO_ERR_READ
+            this.lastErr = if (this.io.hasError()) this.io.error() else IoError.READ
             this.lastCode = ML_DOS_IO_ERR
             return ML_DOS_IO_ERR
         }
         val parsed: uword = strToUword(buf, maxLen)
         this.lastCode = if (parsed > 254) 254 else parsed.toUbyte()
-        this.lastErr = IO_OK
+        this.lastErr = IoError.OK
         return this.lastCode
     }
 

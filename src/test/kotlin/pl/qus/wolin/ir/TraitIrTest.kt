@@ -341,4 +341,40 @@ class TraitIrTest {
         val mainBody = out.substringAfter("define void @\"t.main\"()").substringBefore("}")
         assertEquals(1, Regex("alloca \\[4 x i8\\]").findAll(mainBody).count(), mainBody)
     }
+
+    @Test fun `trait methods with named enum parameters and return types mangle and dispatch as underlying integers`() {
+        val out = ir(
+            """
+            enum IoErr { OK, FAIL = 9 }
+            enum RegAddr : uword { BORDER = 0xd020 }
+            trait Channel {
+                fun error(): IoErr
+                fun apply(err: IoErr, reg: RegAddr): RegAddr
+            }
+            struct Dev {
+                var err: IoErr = IoErr.FAIL
+                var reg: RegAddr = RegAddr.BORDER
+            }
+            impl Dev : Channel {
+                fun error(): IoErr { return this.err }
+                fun apply(err: IoErr, reg: RegAddr): RegAddr {
+                    this.err = err
+                    this.reg = reg
+                    return this.reg
+                }
+            }
+            var d: Dev
+            fun main() {
+                var c: Channel = d
+                var e: IoErr = c.error()
+                var r: RegAddr = c.apply(e, RegAddr.BORDER)
+                while (true) {}
+            }
+            """.trimIndent(),
+        )
+        assertTrue(out.contains("define i8 @\"t.Dev.error\$\"(ptr %this)"), out)
+        assertTrue(out.contains("define i16 @\"t.Dev.apply\$u8\$u16\"(ptr %this, i8 %err, i16 %reg)"), out)
+        assertTrue(out.contains("call i8 %"), out)
+        assertTrue(out.contains("call i16 %"), out)
+    }
 }

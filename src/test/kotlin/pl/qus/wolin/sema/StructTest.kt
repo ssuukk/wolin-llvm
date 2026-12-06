@@ -303,4 +303,37 @@ class StructTest {
                 "}",
         )
     }
+
+    @Test fun `struct fields may be initialised with enum entries and const vals`() {
+        typeChecker(
+            """
+            const val BASE: uword = 0xd000
+            const val DEFAULT_FLAGS: ubyte = 0x05
+            struct Box {
+                var status: Status = Status.BUSY
+                var reg: VicReg = VicReg.BG0
+                var flags: ubyte = DEFAULT_FLAGS | 0x02
+                var history: Status[2] = [Status.IDLE, Status.BUSY]
+            }
+            enum Status { IDLE, BUSY }
+            enum VicReg : uword { BORDER = BASE + 0x20, BG0 }
+            var b: Box
+            fun main() { while (true) {} }
+            """.trimIndent(),
+        )
+    }
+
+    @Test fun `an enum field initialiser of the wrong underlying width is rejected`() {
+        assertRejected(
+            "enum Wide : uword { BIG = 300 }\nstruct P { var x: ubyte = Wide.BIG }\nfun main() {}",
+            "initialiser has type",
+        )
+    }
+
+    @Test fun `a colliding enum and struct name is rejected before field resolution`() {
+        assertRejected(
+            "struct A { var b: B }\nstruct B { var x: ubyte }\nenum B { X }\nfun main() {}",
+            "both an enum and a struct or trait",
+        )
+    }
 }

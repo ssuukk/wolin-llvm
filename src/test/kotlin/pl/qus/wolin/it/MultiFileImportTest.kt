@@ -52,6 +52,54 @@ class MultiFileImportTest {
         assertEquals(42, bytes[0].toInt() and 0xFF)
     }
 
+    @Test fun `an imported named enum works in struct field initialiser and trait signature`() {
+        val bytes = runProgramFiles(
+            listOf(
+                SourceFile(
+                    "lib.wtk",
+                    """
+                    package lib
+                    enum IoErr { OK, NOT_OPEN = 3 }
+                    enum VicReg : uword { BORDER = 0xd020, BG0 }
+                    """.trimIndent(),
+                ),
+                SourceFile(
+                    "app.wtk",
+                    """
+                    package app
+                    import lib.IoErr
+                    import lib.VicReg
+                    trait Dev {
+                        fun err(): IoErr
+                        fun reg(): VicReg
+                    }
+                    struct Handle {
+                        var lastErr: IoErr = IoErr.NOT_OPEN
+                        var lastReg: VicReg = VicReg.BG0
+                    }
+                    impl Handle : Dev {
+                        fun err(): IoErr { return this.lastErr }
+                        fun reg(): VicReg { return this.lastReg }
+                    }
+                    var h: Handle
+                    fun main() {
+                        var d: Dev = h
+                        var out0: ubyte^0x400 = 0
+                        var out1: uword^0x401 = 0
+                        out0 = d.err()
+                        out1 = d.reg()
+                        while (true) {}
+                    }
+                    """.trimIndent(),
+                ),
+            ),
+        )
+        assertEquals(3, bytes[0].toInt() and 0xFF)
+        val lo = bytes[1].toInt() and 0xFF
+        val hi = bytes[2].toInt() and 0xFF
+        assertEquals(0xd021, lo or (hi shl 8))
+    }
+
     /** Compiles [files] into one `.prg`, runs it under VICE, returns $0400-$040F. */
     private fun runProgramFiles(files: List<SourceFile>): ByteArray {
         val dir = Files.createTempDirectory("wolinc-multi")

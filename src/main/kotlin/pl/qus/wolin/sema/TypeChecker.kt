@@ -113,6 +113,7 @@ class TypeChecker {
             scope.enums.forEach { enumOwners[it] = scope }
             scope.globals.forEach { globalOwners[it] = scope }
         }
+        validateTypeNames(scopes)
         // A field may name another struct, so the layout of the named struct
         // is prepared first. The visiting set catches a containment cycle.
         scopes.forEach { scope ->
@@ -131,9 +132,11 @@ class TypeChecker {
         prepareAllTraits(scopes, file)
         scopes.forEach { prepareTraitsAndImpls(it, scopes, file) }
         // Resolve all enums and `const val` declarations across all files before
-        // checking runtime globals and functions, so constants can reference each
-        // other and enums across files regardless of command-line order.
+        // checking struct field initialisers, runtime globals, and functions, so
+        // constants and enum entries can initialise struct fields and reference
+        // each other across files regardless of command-line order.
         prepareConstantsAndEnums(scopes)
+        checkAllStructFieldInitialisers(scopes)
         scopes.forEach { fileScope ->
             checkFile(fileScope, file)
         }
@@ -351,7 +354,6 @@ class TypeChecker {
                         if (type.kind == TypeKind.ARRAY) {
                             validateArrayType(type, null, "field ${field.name}", field.line)
                         }
-                        checkFieldInitialiser(field, type)
                         decl.fieldOffsets[field.name] = offset
                         offset += typeSize(type)
                     }
@@ -414,9 +416,26 @@ class TypeChecker {
     }
 
     /**
-     * A field initialiser is a literal (optionally negated) or, for an array
-     * field, a list of literals. It is checked here because the layout is
-     * known before any function body; no variable or call can be folded.
+     * Checks struct field initialisers across all files after enums and `const val`s
+     * have been resolved, so fields may be initialised with enum entries or `const val`
+     * constant expressions.
+     */
+    private fun checkAllStructFieldInitialisers(scopes: List<FileScope>) {
+        scopes.forEach { fileScope ->
+            if (fileScope.structs.isEmpty()) return@forEach
+            withConstantScope(fileScope) {
+                fileScope.structs.forEach { decl ->
+                    decl.fields.forEach { field ->
+                        checkFieldInitialiser(field, field.type)
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Validates a struct field initialiser: a scalar literal or constant expression,
+     * or for an array field, a string literal or list of constant expressions.
      */
     private fun checkFieldInitialiser(field: GlobalDecl, type: WolinType) {
         val init = field.init ?: return
@@ -467,51 +486,72 @@ class TypeChecker {
                         field.line,
                     )
                 }
-                elements.forEach { checkFieldLiteral(it, element, field) }
-                field.init = Ast.ArrayLiteral(elements, type)
+                val checked = elements.map { checkFieldLiteral(it, element, field) }
+                field.init = Ast.ArrayLiteral(checked, type)
             }
-            else -> checkFieldLiteral(init, type, field)
+            else -> field.init = checkFieldLiteral(init, type, field)
         }
     }
 
-    /** Types one literal against [expected], the field's type. */
-    private fun checkFieldLiteral(expr: Expr, expected: WolinType, field: GlobalDecl) {
-        when (expr) {
-            // An integer literal takes an integer field's type; a float
-            // field needs a real literal, because there is no promotion.
-            is IntLit -> expr.type = literalType(expr.value, expected.takeIf { it.isInteger })
-            is CharLit -> expr.type = Types.ubyte
-            is RealLit -> expr.type = Types.float
-            is BoolLit -> expr.type = Types.bool
-            is StringLit -> expr.type = Types.string
-            is UnaryOp -> {
-                if (expr.op != "-" && expr.op != "+") fieldLiteralError(field)
-                when (val operand = expr.operand) {
-                    is IntLit -> {
-                        val value = if (expr.op == "-") -operand.value else operand.value
-                        val type = literalType(value, expected.takeIf { it.isInteger })
-                        operand.type = type
-                        expr.type = type
-                    }
-                    is RealLit -> {
-                        expr.type = Types.float
-                        operand.type = Types.float
-                    }
-                    else -> fieldLiteralError(field)
-                }
+    /** Types and folds one field initialiser expression against [expected]. */
+    private fun checkFieldLiteral(expr: Expr, expected: WolinType, field: GlobalDecl): Expr {
+        if (expr is StringLit) {
+            expr.type = Types.string
+            if (!sameType(expr.type, expected)) {
+                throw SemaException(
+                    "Struct field ${field.name} initialiser has type ${expr.type}, not $expected",
+                    field.line,
+                )
             }
-            else -> fieldLiteralError(field)
+            return expr
         }
-        if (!sameType(expr.type, expected)) {
+        if (expr is Ast.ArrayLiteral) fieldLiteralError(field)
+        val exprType = checkExpr(expr, expected.takeIf { it.isInteger })
+        if (!sameType(exprType, expected)) {
             throw SemaException(
-                "Struct field ${field.name} initialiser has type ${expr.type}, not $expected",
+                "Struct field ${field.name} initialiser has type $exprType, not $expected",
                 field.line,
             )
+        }
+        if (!isConstantExpr(expr)) {
+            fieldLiteralError(field)
+        }
+        val folded = ConstFolder.fold(expr, constMapForExpr(expr), emptyMap())
+            ?: fieldLiteralError(field)
+        return when (folded) {
+            is ConstValue.IntValue -> IntLit(ConstOps.signedOrUnsigned(folded), expected)
+            is ConstValue.FloatValue -> RealLit(folded.value, expected)
+            is ConstValue.BoolValue -> BoolLit(folded.value, expected)
+            else -> fieldLiteralError(field)
         }
     }
 
     private fun fieldLiteralError(field: GlobalDecl): Nothing =
-        throw SemaException("Struct field ${field.name} initialiser must be a literal", field.line)
+        throw SemaException(
+            "Struct field ${field.name} initialiser must be a literal or constant expression",
+            field.line,
+        )
+
+    /** Checks type-name collisions across structs, traits, and enums, and reserved enum names. */
+    private fun validateTypeNames(scopes: List<FileScope>) {
+        for (fileScope in scopes) {
+            val structs = structsByScope.getValue(fileScope)
+            val traits = traitsByScope.getValue(fileScope)
+            val enums = enumsByScope.getValue(fileScope)
+            (structs.keys intersect traits.keys).firstOrNull()?.let { name ->
+                throw SemaException("Type name $name is both a struct and a trait")
+            }
+            (enums.keys intersect (structs.keys + traits.keys)).firstOrNull()?.let { name ->
+                throw SemaException("Type name $name is both an enum and a struct or trait")
+            }
+            enums.values.forEach { decl ->
+                val name = decl.name!!
+                if (name in BUILTIN_TYPE_NAMES || name == "CPU") {
+                    throw SemaException("Enum name $name is reserved", decl.line)
+                }
+            }
+        }
+    }
 
     /**
      * Validates all traits across every file in the program, resolves their
@@ -526,18 +566,6 @@ class TypeChecker {
             structTypes = structsByScope.getValue(fileScope)
             traitTypes = traitsByScope.getValue(fileScope)
             enumTypes = enumsByScope.getValue(fileScope)
-            (structTypes.keys intersect traitTypes.keys).firstOrNull()?.let { name ->
-                throw SemaException("Type name $name is both a struct and a trait")
-            }
-            (enumTypes.keys intersect (structTypes.keys + traitTypes.keys)).firstOrNull()?.let { name ->
-                throw SemaException("Type name $name is both an enum and a struct or trait")
-            }
-            enumTypes.values.forEach { decl ->
-                val name = decl.name!!
-                if (name in BUILTIN_TYPE_NAMES || name == "CPU") {
-                    throw SemaException("Enum name $name is reserved", decl.line)
-                }
-            }
             for (decl in fileScope.traits) {
                 checkTraitDecl(decl)
                 val seenSupers = mutableSetOf<String>()

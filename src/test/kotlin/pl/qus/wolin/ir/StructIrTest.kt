@@ -168,4 +168,24 @@ class StructIrTest {
         val pollBody = out.substringAfter("define i8 @\"t.poll\$S5_HwReg\"(ptr %h)").substringBefore("}")
         assertTrue(pollBody.contains("load volatile i8"), pollBody)
     }
+
+    @Test fun `enum struct field initialisers fold to underlying integer stores`() {
+        val out = ir(
+            """
+            const val VIC_BASE: uword = 0xd000
+            enum Status { IDLE, BUSY }
+            enum VicReg : uword { BORDER = VIC_BASE + 0x20, BG0 }
+            struct Device {
+                var status: Status = Status.BUSY
+                var reg: VicReg = VicReg.BG0
+            }
+            var d: Device
+            fun main() { while (true) {} }
+            """.trimIndent(),
+        )
+        assertTrue(out.contains("store i8 1"), out)
+        assertTrue(out.contains("store i16 53281"), out)
+        assertTrue(!out.contains("Status"), out)
+        assertTrue(!out.contains("VicReg"), out)
+    }
 }

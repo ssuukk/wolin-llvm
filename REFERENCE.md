@@ -220,8 +220,10 @@ var reg: VicReg = VicReg.BG0  // uword alias
   package wildcard. Importing an entry directly is not supported.
 - Named entries are not bare constants outside the enum: write
   `Status.RUNNING`, not `RUNNING`.
-- No local enums, no `enum class`, no enum-typed struct fields or
-  trait/impl method signatures. There is no `when` exhaustiveness check.
+- Named enums work as underlying-type aliases in struct fields (including
+  enum-entry and `const val` field initialisers) and trait/impl method
+  signatures.
+- No local enums, no `enum class`, and no `when` exhaustiveness check.
 
 ## Statements and control flow
 
@@ -586,14 +588,16 @@ fun main() {
   through normal code (writes, compound assignments, `++`/`--`, and `out`
   arguments are rejected, including through nested fields and `val` array
   fields), while zero-init and field initialisers still apply at construction.
-  A field may have an **initialiser**: a literal, a negated
-  literal, or, for an array field, a list of those or a string for `ubyte`
-  elements. A variable, call or other expression is rejected; a struct-typed
-  field has no initialiser, and its own field initialisers apply instead.
+  A field may have an **initialiser**: a literal, a compile-time constant
+  expression (including named/anonymous enum entries and `const val`
+  references), or, for an array field, a list of those or a string for
+  `ubyte` elements. A runtime variable, call or other non-constant
+  expression is rejected; a struct-typed or trait-typed field has no
+  initialiser, and a struct-typed field's own field initialisers apply instead.
 - Field types are a scalar (`ubyte`, `byte`, `uword`, `word`, `udword`,
-  `dword`, `bool`, `float`, `string`), a trait, another struct, or a
-  one-dimensional array of a scalar or a struct. Arrays of arrays are not
-  types the grammar can spell.
+  `dword`, `bool`, `float`, `string`, or a named enum alias), a trait,
+  another struct, or a one-dimensional array of a scalar or a struct. Arrays of
+  arrays are not types the grammar can spell.
 - A struct cannot contain itself, directly or through another struct: the
   layout would have no fixed size.
 - A struct is stored as a byte blob. An array of structs is a contiguous
@@ -1319,6 +1323,15 @@ wolinc stdlib/c64/kernal.wtk stdlib/c64/vic.wtk stdlib/c64/sid.wtk stdlib/c64/ci
 - `wolin/input.wtk` (`package wolin`) — keyboard input built on the kernal:
   `waitKey(): ubyte` polls `getin` (`GETIN`, `$FFE4`) until a non-zero
   PETSCII byte arrives from the keyboard buffer and returns it.
+  `inputLine(buf: ubyte[], maxLen: uword): uword` reads a line into `buf`
+  (capacity `maxLen` bytes including the NUL terminator) at the current
+  cursor position, so call it after `println` to get a field on the next
+  line. The field has a reverse-video block cursor, insert-at-cursor
+  typing, cursor left/right, delete/backspace, Return, and a scrolling
+  window when the line is wider than the screen from the cursor column.
+  Returns the stored length and always NUL-terminates; on Return the
+  cursor moves to the start of the next line. `input.wtk` uses the screen
+  helpers, so link `wolin/screen.wtk` before it.
 - `wolin/string.wtk` (`package wolin`) — safe, length-bounded operations for
   NUL-terminated PETSCII strings (`string` and mutable `ubyte[]` views,
   overloaded where inputs are read-only):
@@ -1545,7 +1558,7 @@ Errors are `SemaException`s with a message that names the problem:
 | `impl for X must be in the same file as the struct` | a cross-file inherent/trait impl |
 | `Struct field X is not a scalar, trait, struct or array type: Y` | an unsupported field type |
 | `Struct X contains itself` | a direct or indirect recursive struct field |
-| `Struct field X initialiser must be a literal` | a variable, call or other expression as a field initialiser |
+| `Struct field X initialiser must be a literal or constant expression` | a runtime variable, call or other non-constant expression as a field initialiser |
 | `Struct field X initialiser has type Y, not Z` | a field initialiser that does not match the field type |
 | `Struct field X of struct type cannot have an initialiser` | a struct-typed field with `= …` |
 | `Struct array field X must be initialised with a list or a string` | a non-list, non-string initialiser on an array field |

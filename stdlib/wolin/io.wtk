@@ -10,7 +10,7 @@ import c64.kernal.*
 //
 // Example (file / trait usage):
 //   var f: File
-//   if (f.open(DEV_DISK, SA_DATA, "data.txt,s,r")) {
+//   if (f.open(IoDevice.DISK, SecondaryAddr.DATA, "data.txt,s,r")) {
 //       var r: Reader = f
 //       var line: ubyte[300]
 //       while (!r.isEof() && !r.hasError()) {
@@ -30,51 +30,59 @@ import c64.kernal.*
 
 // --- KERNAL READST ($FFB7) status bit masks ---
 
-const val IO_ST_OK: ubyte = 0x00
-const val IO_ST_WRITE_TIMEOUT: ubyte = 0x01
-const val IO_ST_READ_TIMEOUT: ubyte = 0x02
-const val IO_ST_SHORT_BLOCK: ubyte = 0x04
-const val IO_ST_LONG_BLOCK: ubyte = 0x08
-const val IO_ST_READ_ERROR: ubyte = 0x10
-const val IO_ST_CHECKSUM_ERR: ubyte = 0x20
-const val IO_ST_EOI: ubyte = 0x40              // Last valid byte in stream/chunk
-const val IO_ST_DEV_NOT_PRESENT: ubyte = 0x80
-const val IO_ST_ERR_MASK: ubyte = 0xbf         // All non-EOI bits (error mask)
+enum IoStatus {
+    OK = 0x00,
+    WRITE_TIMEOUT = 0x01,
+    READ_TIMEOUT = 0x02,
+    SHORT_BLOCK = 0x04,
+    LONG_BLOCK = 0x08,
+    READ_ERROR = 0x10,
+    CHECKSUM_ERR = 0x20,
+    EOI = 0x40,              // Last valid byte in stream/chunk
+    DEV_NOT_PRESENT = 0x80,
+    ERR_MASK = 0xbf          // All non-EOI bits (error mask)
+}
 
 // --- Library error codes (1..9 match KERNAL OPEN/CHKIN/CHKOUT codes) ---
 
-const val IO_OK: ubyte = 0
-const val IO_ERR_TOO_MANY_FILES: ubyte = 1     // KERNAL: >10 open logical files
-const val IO_ERR_LFN_IN_USE: ubyte = 2         // KERNAL: logical file already open
-const val IO_ERR_NOT_OPEN: ubyte = 3           // File not open
-const val IO_ERR_FILE_NOT_FOUND: ubyte = 4     // KERNAL: file not found
-const val IO_ERR_DEV_NOT_PRESENT: ubyte = 5    // IEC device did not respond
-const val IO_ERR_NOT_INPUT: ubyte = 6          // KERNAL: channel not opened for input
-const val IO_ERR_NOT_OUTPUT: ubyte = 7         // KERNAL: channel not opened for output
-const val IO_ERR_MISSING_NAME: ubyte = 8       // KERNAL: missing filename
-const val IO_ERR_ILLEGAL_DEV: ubyte = 9        // KERNAL: illegal device number
-const val IO_ERR_ALREADY_OPEN: ubyte = 10      // `open` called on an already-open File
-const val IO_ERR_NAME_TOO_LONG: ubyte = 11     // Non-IEC device (<4) filename > 255 bytes
-const val IO_ERR_NO_FREE_LFN: ubyte = 12       // No free logical file slot (1..127)
-const val IO_ERR_READ: ubyte = 13              // Read error (inspect `status()` bits)
-const val IO_ERR_WRITE: ubyte = 14             // Write error (inspect `status()` bits)
-const val IO_ERR_CLOSE: ubyte = 15             // KERNAL CLOSE returned Carry set
-const val IO_ERR_BAD_ARG: ubyte = 16           // Invalid argument (e.g. `lfn == 0`)
-const val IO_ERR_FULL: ubyte = 17              // MemStream buffer capacity exhausted
+enum IoError {
+    OK = 0,
+    TOO_MANY_FILES = 1,      // KERNAL: >10 open logical files
+    LFN_IN_USE = 2,          // KERNAL: logical file already open
+    NOT_OPEN = 3,            // File not open
+    FILE_NOT_FOUND = 4,      // KERNAL: file not found
+    DEV_NOT_PRESENT = 5,     // IEC device did not respond
+    NOT_INPUT = 6,           // KERNAL: channel not opened for input
+    NOT_OUTPUT = 7,          // KERNAL: channel not opened for output
+    MISSING_NAME = 8,        // KERNAL: missing filename
+    ILLEGAL_DEV = 9,         // KERNAL: illegal device number
+    ALREADY_OPEN = 10,       // `open` called on an already-open File
+    NAME_TOO_LONG = 11,      // Non-IEC device (<4) filename > 255 bytes
+    NO_FREE_LFN = 12,        // No free logical file slot (1..127)
+    READ = 13,               // Read error (inspect `status()` bits)
+    WRITE = 14,              // Write error (inspect `status()` bits)
+    CLOSE = 15,              // KERNAL CLOSE returned Carry set
+    BAD_ARG = 16,            // Invalid argument (e.g. `lfn == 0`)
+    FULL = 17                // MemStream buffer capacity exhausted
+}
 
 // --- Standard C64 device numbers and secondary addresses ---
 
-const val DEV_KEYBOARD: ubyte = 0
-const val DEV_TAPE: ubyte = 1
-const val DEV_RS232: ubyte = 2
-const val DEV_SCREEN: ubyte = 3
-const val DEV_PRINTER: ubyte = 4
-const val DEV_DISK: ubyte = 8
+enum IoDevice {
+    KEYBOARD = 0,
+    TAPE = 1,
+    RS232 = 2,
+    SCREEN = 3,
+    PRINTER = 4,
+    DISK = 8
+}
 
-const val SA_READ: ubyte = 0                   // Standard LOAD channel
-const val SA_WRITE: ubyte = 1                  // Standard SAVE channel
-const val SA_DATA: ubyte = 2                   // Sequential data / Meatloaf HTTP mode
-const val SA_CMD: ubyte = 15                   // DOS command & error/status channel
+enum SecondaryAddr {
+    READ = 0,                // Standard LOAD channel
+    WRITE = 1,               // Standard SAVE channel
+    DATA = 2,                // Sequential data / Meatloaf HTTP mode
+    CMD = 15                 // DOS command & error/status channel
+}
 
 // --- Trait hierarchy: Channel <- (Reader, Writer) <- IoStream ---
 
@@ -90,14 +98,14 @@ trait Channel {
     fun isEof(): bool
 
     // Return the raw device/KERNAL READST byte from the last operation.
-    fun status(): ubyte
+    fun status(): IoStatus
 
-    // Return `IO_OK` (0) or an `IO_ERR_*` code from the last operation.
-    fun error(): ubyte
+    // Return `IoError.OK` (0) or an `IoError.*` code from the last operation.
+    fun error(): IoError
 
-    // Return true if `error() != IO_OK`.
+    // Return true if `error() != IoError.OK`.
     fun hasError(): bool {
-        return this.error() != IO_OK
+        return this.error() != IoError.OK
     }
 
     // Clear sticky error and status flags before retrying or starting a new command.
@@ -347,13 +355,13 @@ fun ioAllocLfn(): ubyte {
 // and restores default channels with `clrchn()` on return so screen output via
 // `wolin.print()` never accidentally goes to the serial bus.
 struct File {
-    var lfn: ubyte = 0          // Assigned KERNAL logical file number (1..127)
-    var dev: ubyte = 0          // Device number (e.g. 8 for disk/Meatloaf)
-    var sa: ubyte = 0           // Secondary address (0=load, 1=save, 2=data/HTTP, 15=cmd)
-    var opened: bool = false    // True while KERNAL LFN is open
-    var eofReached: bool = false // Latched when EOI (bit 6) or read error occurs
-    var lastStatus: ubyte = 0   // Last KERNAL READST ($FFB7) byte
-    var lastErr: ubyte = 0      // Last IO_OK / IO_ERR_* code
+    var lfn: ubyte = 0                      // Assigned KERNAL logical file number (1..127)
+    var dev: IoDevice = IoDevice.KEYBOARD   // Device number (e.g. IoDevice.DISK = 8)
+    var sa: SecondaryAddr = SecondaryAddr.READ // Secondary address (0=load, 1=save, 2=data/HTTP, 15=cmd)
+    var opened: bool = false                // True while KERNAL LFN is open
+    var eofReached: bool = false            // Latched when EOI (bit 6) or read error occurs
+    var lastStatus: IoStatus = IoStatus.OK  // Last KERNAL READST ($FFB7) byte
+    var lastErr: IoError = IoError.OK       // Last IoError code
 }
 
 impl File {
@@ -362,17 +370,17 @@ impl File {
     // devices (`dev >= 4`) with names > 255 bytes (such as long Meatloaf URLs),
     // allocates the LFN with SETNAM(0, 0) + KOPEN and streams the full filename
     // directly over IEC using LISTEN / SECOND($F0|sa) / CIOUT / UNLSN.
-    fun openAddr(lfn: ubyte, dev: ubyte, sa: ubyte, nameAddr: uword, len: uword): bool {
+    fun openAddr(lfn: ubyte, dev: IoDevice, sa: SecondaryAddr, nameAddr: uword, len: uword): bool {
         if (this.opened) {
-            this.lastErr = IO_ERR_ALREADY_OPEN
+            this.lastErr = IoError.ALREADY_OPEN
             return false
         }
         if (lfn == 0) {
-            this.lastErr = IO_ERR_BAD_ARG
+            this.lastErr = IoError.BAD_ARG
             return false
         }
         if (len > 255 && dev < 4) {
-            this.lastErr = IO_ERR_NAME_TOO_LONG
+            this.lastErr = IoError.NAME_TOO_LONG
             return false
         }
         ioClearKernalStatus()
@@ -386,7 +394,7 @@ impl File {
         val code: ubyte = kopen(kErr)
         if (kErr) {
             this.lastStatus = readst()
-            this.lastErr = if (code != 0) code else IO_ERR_DEV_NOT_PRESENT
+            this.lastErr = if (code != 0) code else IoError.DEV_NOT_PRESENT
             this.opened = false
             this.eofReached = false
             this.lfn = 0
@@ -396,23 +404,23 @@ impl File {
             ioClearKernalStatus()
             listen(dev)
             second(0xf0 | (sa & 0x0f))
-            var st: ubyte = readst()
-            if ((st & IO_ST_DEV_NOT_PRESENT) == 0) {
+            var st: IoStatus = readst()
+            if ((st & IoStatus.DEV_NOT_PRESENT) == 0) {
                 var i: uword = 0
                 while (i < len) {
                     ciout(peek(nameAddr + i))
                     st = readst()
-                    if ((st & IO_ST_ERR_MASK) != 0) {
+                    if ((st & IoStatus.ERR_MASK) != 0) {
                         break
                     }
                     i++
                 }
             }
             unlsn()
-            if ((st & IO_ST_ERR_MASK) != 0) {
+            if ((st & IoStatus.ERR_MASK) != 0) {
                 close(lfn)
                 this.lastStatus = st
-                this.lastErr = if ((st & IO_ST_DEV_NOT_PRESENT) != 0) IO_ERR_DEV_NOT_PRESENT else IO_ERR_WRITE
+                this.lastErr = if ((st & IoStatus.DEV_NOT_PRESENT) != 0) IoError.DEV_NOT_PRESENT else IoError.WRITE
                 this.opened = false
                 this.eofReached = false
                 this.lfn = 0
@@ -424,46 +432,46 @@ impl File {
         this.sa = sa
         this.opened = true
         this.eofReached = false
-        this.lastStatus = IO_ST_OK
-        this.lastErr = IO_OK
+        this.lastStatus = IoStatus.OK
+        this.lastErr = IoError.OK
         return true
     }
 
     // Open a file or URL with an explicit logical file number `lfn` (1..127).
-    fun open(lfn: ubyte, dev: ubyte, sa: ubyte, name: string): bool {
+    fun open(lfn: ubyte, dev: IoDevice, sa: SecondaryAddr, name: string): bool {
         val len: uword = strLen(name, 0xffff)
         return this.openAddr(lfn, dev, sa, addrOf(name), len)
     }
 
     // Open a file or URL, automatically choosing a free LFN from KERNAL tables.
-    fun open(dev: ubyte, sa: ubyte, name: string): bool {
+    fun open(dev: IoDevice, sa: SecondaryAddr, name: string): bool {
         if (this.opened) {
-            this.lastErr = IO_ERR_ALREADY_OPEN
+            this.lastErr = IoError.ALREADY_OPEN
             return false
         }
         val freeLfn: ubyte = ioAllocLfn()
         if (freeLfn == 0) {
-            this.lastErr = IO_ERR_NO_FREE_LFN
+            this.lastErr = IoError.NO_FREE_LFN
             return false
         }
         return this.open(freeLfn, dev, sa, name)
     }
 
     // Open using a mutable `ubyte[]` filename/URL buffer (explicit `lfn`).
-    fun open(lfn: ubyte, dev: ubyte, sa: ubyte, name: ubyte[], maxLen: uword): bool {
+    fun open(lfn: ubyte, dev: IoDevice, sa: SecondaryAddr, name: ubyte[], maxLen: uword): bool {
         val len: uword = strLen(name, maxLen)
         return this.openAddr(lfn, dev, sa, addrOf(name), len)
     }
 
     // Open using a mutable `ubyte[]` filename/URL buffer (auto-allocated LFN).
-    fun open(dev: ubyte, sa: ubyte, name: ubyte[], maxLen: uword): bool {
+    fun open(dev: IoDevice, sa: SecondaryAddr, name: ubyte[], maxLen: uword): bool {
         if (this.opened) {
-            this.lastErr = IO_ERR_ALREADY_OPEN
+            this.lastErr = IoError.ALREADY_OPEN
             return false
         }
         val freeLfn: ubyte = ioAllocLfn()
         if (freeLfn == 0) {
-            this.lastErr = IO_ERR_NO_FREE_LFN
+            this.lastErr = IoError.NO_FREE_LFN
             return false
         }
         return this.open(freeLfn, dev, sa, name, maxLen)
@@ -472,7 +480,7 @@ impl File {
     // Prepare this file as the active KERNAL input channel; caller must call `clrchn()`.
     fun beginInput(): bool {
         if (!this.opened) {
-            this.lastErr = IO_ERR_NOT_OPEN
+            this.lastErr = IoError.NOT_OPEN
             return false
         }
         if (this.eofReached) {
@@ -484,7 +492,7 @@ impl File {
         if (chErr) {
             clrchn()
             this.lastStatus = readst()
-            this.lastErr = if (kErr != 0) kErr else IO_ERR_READ
+            this.lastErr = if (kErr != 0) kErr else IoError.READ
             return false
         }
         return true
@@ -493,7 +501,7 @@ impl File {
     // Prepare this file as the active KERNAL output channel; caller must call `clrchn()`.
     fun beginOutput(): bool {
         if (!this.opened) {
-            this.lastErr = IO_ERR_NOT_OPEN
+            this.lastErr = IoError.NOT_OPEN
             return false
         }
         ioClearKernalStatus()
@@ -502,7 +510,7 @@ impl File {
         if (chErr) {
             clrchn()
             this.lastStatus = readst()
-            this.lastErr = if (kErr != 0) kErr else IO_ERR_WRITE
+            this.lastErr = if (kErr != 0) kErr else IoError.WRITE
             return false
         }
         return true
@@ -520,7 +528,7 @@ impl File : IoStream {
         this.lfn = 0
         if (cErr) {
             this.lastStatus = readst()
-            this.lastErr = IO_ERR_CLOSE
+            this.lastErr = IoError.CLOSE
             return false
         }
         return true
@@ -534,17 +542,17 @@ impl File : IoStream {
         return this.eofReached
     }
 
-    fun status(): ubyte {
+    fun status(): IoStatus {
         return this.lastStatus
     }
 
-    fun error(): ubyte {
+    fun error(): IoError {
         return this.lastErr
     }
 
     fun clearError() {
-        this.lastErr = IO_OK
-        this.lastStatus = IO_ST_OK
+        this.lastErr = IoError.OK
+        this.lastStatus = IoStatus.OK
     }
 
     fun resetEof() {
@@ -556,16 +564,16 @@ impl File : IoStream {
             return -1
         }
         val b: ubyte = chrin()
-        val st: ubyte = readst()
+        val st: IoStatus = readst()
         clrchn()
         this.lastStatus = st
-        if ((st & IO_ST_ERR_MASK) != 0) {
+        if ((st & IoStatus.ERR_MASK) != 0) {
             this.eofReached = true
-            this.lastErr = IO_ERR_READ
+            this.lastErr = IoError.READ
             return -1
         }
         // EOI (bit 6) accompanies the last valid byte; latch EOF for the next read.
-        if ((st & IO_ST_EOI) != 0) {
+        if ((st & IoStatus.EOI) != 0) {
             this.eofReached = true
         }
         return b.toUword().toWord()
@@ -578,16 +586,16 @@ impl File : IoStream {
         var count: uword = 0
         while (count < maxLen) {
             val b: ubyte = chrin()
-            val st: ubyte = readst()
+            val st: IoStatus = readst()
             this.lastStatus = st
-            if ((st & IO_ST_ERR_MASK) != 0) {
+            if ((st & IoStatus.ERR_MASK) != 0) {
                 this.eofReached = true
-                this.lastErr = IO_ERR_READ
+                this.lastErr = IoError.READ
                 break
             }
             buf[count] = b
             count++
-            if ((st & IO_ST_EOI) != 0) {
+            if ((st & IoStatus.EOI) != 0) {
                 this.eofReached = true
                 break
             }
@@ -602,7 +610,7 @@ impl File : IoStream {
         }
         if (maxLen == 1 || !this.opened || this.eofReached) {
             if (!this.opened) {
-                this.lastErr = IO_ERR_NOT_OPEN
+                this.lastErr = IoError.NOT_OPEN
             }
             buf[0] = 0
             return 0
@@ -624,14 +632,14 @@ impl File : IoStream {
         var count: uword = 0
         while (count < limit) {
             val b: ubyte = chrin()
-            val st: ubyte = readst()
+            val st: IoStatus = readst()
             this.lastStatus = st
-            if ((st & IO_ST_ERR_MASK) != 0) {
+            if ((st & IoStatus.ERR_MASK) != 0) {
                 this.eofReached = true
-                this.lastErr = IO_ERR_READ
+                this.lastErr = IoError.READ
                 break
             }
-            if ((st & IO_ST_EOI) != 0) {
+            if ((st & IoStatus.EOI) != 0) {
                 this.eofReached = true
             }
             if (b == 0x0d || b == 0x0a) {
@@ -660,14 +668,14 @@ impl File : IoStream {
         var count: uword = 0
         while (count < limit) {
             val b: ubyte = chrin()
-            val st: ubyte = readst()
+            val st: IoStatus = readst()
             this.lastStatus = st
-            if ((st & IO_ST_ERR_MASK) != 0) {
+            if ((st & IoStatus.ERR_MASK) != 0) {
                 this.eofReached = true
-                this.lastErr = IO_ERR_READ
+                this.lastErr = IoError.READ
                 break
             }
-            if ((st & IO_ST_EOI) != 0) {
+            if ((st & IoStatus.EOI) != 0) {
                 this.eofReached = true
             }
             if (b == delim) {
@@ -691,15 +699,15 @@ impl File : IoStream {
         var skipped: uword = 0
         while (skipped < count) {
             val dummy: ubyte = chrin()
-            val st: ubyte = readst()
+            val st: IoStatus = readst()
             this.lastStatus = st
-            if ((st & IO_ST_ERR_MASK) != 0) {
+            if ((st & IoStatus.ERR_MASK) != 0) {
                 this.eofReached = true
-                this.lastErr = IO_ERR_READ
+                this.lastErr = IoError.READ
                 break
             }
             skipped++
-            if ((st & IO_ST_EOI) != 0) {
+            if ((st & IoStatus.EOI) != 0) {
                 this.eofReached = true
                 break
             }
@@ -715,15 +723,15 @@ impl File : IoStream {
         var count: uword = 0
         while (true) {
             val dummy: ubyte = chrin()
-            val st: ubyte = readst()
+            val st: IoStatus = readst()
             this.lastStatus = st
-            if ((st & IO_ST_ERR_MASK) != 0) {
+            if ((st & IoStatus.ERR_MASK) != 0) {
                 this.eofReached = true
-                this.lastErr = IO_ERR_READ
+                this.lastErr = IoError.READ
                 break
             }
             count++
-            if ((st & IO_ST_EOI) != 0) {
+            if ((st & IoStatus.EOI) != 0) {
                 this.eofReached = true
                 break
             }
@@ -737,11 +745,11 @@ impl File : IoStream {
             return false
         }
         chrout(b)
-        val st: ubyte = readst()
+        val st: IoStatus = readst()
         clrchn()
         this.lastStatus = st
-        if ((st & IO_ST_ERR_MASK) != 0) {
-            this.lastErr = IO_ERR_WRITE
+        if ((st & IoStatus.ERR_MASK) != 0) {
+            this.lastErr = IoError.WRITE
             return false
         }
         // Writing on a bidirectional channel starts a new response phase.
@@ -752,7 +760,7 @@ impl File : IoStream {
     fun writeBytes(buf: ubyte[], len: uword): uword {
         if (len == 0) {
             if (!this.opened) {
-                this.lastErr = IO_ERR_NOT_OPEN
+                this.lastErr = IoError.NOT_OPEN
                 return 0
             }
             this.eofReached = false
@@ -764,10 +772,10 @@ impl File : IoStream {
         var count: uword = 0
         while (count < len) {
             chrout(buf[count])
-            val st: ubyte = readst()
+            val st: IoStatus = readst()
             this.lastStatus = st
-            if ((st & IO_ST_ERR_MASK) != 0) {
-                this.lastErr = IO_ERR_WRITE
+            if ((st & IoStatus.ERR_MASK) != 0) {
+                this.lastErr = IoError.WRITE
                 break
             }
             count++
@@ -782,7 +790,7 @@ impl File : IoStream {
     fun writeString(s: string): uword {
         if (s[0] == 0) {
             if (!this.opened) {
-                this.lastErr = IO_ERR_NOT_OPEN
+                this.lastErr = IoError.NOT_OPEN
                 return 0
             }
             this.eofReached = false
@@ -794,10 +802,10 @@ impl File : IoStream {
         var count: uword = 0
         while (count < 0xffff && s[count] != 0) {
             chrout(s[count])
-            val st: ubyte = readst()
+            val st: IoStatus = readst()
             this.lastStatus = st
-            if ((st & IO_ST_ERR_MASK) != 0) {
-                this.lastErr = IO_ERR_WRITE
+            if ((st & IoStatus.ERR_MASK) != 0) {
+                this.lastErr = IoError.WRITE
                 break
             }
             count++
@@ -812,7 +820,7 @@ impl File : IoStream {
     fun writeString(buf: ubyte[], maxLen: uword): uword {
         if (maxLen == 0 || buf[0] == 0) {
             if (!this.opened) {
-                this.lastErr = IO_ERR_NOT_OPEN
+                this.lastErr = IoError.NOT_OPEN
                 return 0
             }
             this.eofReached = false
@@ -824,10 +832,10 @@ impl File : IoStream {
         var count: uword = 0
         while (count < maxLen && buf[count] != 0) {
             chrout(buf[count])
-            val st: ubyte = readst()
+            val st: IoStatus = readst()
             this.lastStatus = st
-            if ((st & IO_ST_ERR_MASK) != 0) {
-                this.lastErr = IO_ERR_WRITE
+            if ((st & IoStatus.ERR_MASK) != 0) {
+                this.lastErr = IoError.WRITE
                 break
             }
             count++
@@ -847,10 +855,10 @@ impl File : IoStream {
         var failed: bool = false
         while (count < 0xffff && s[count] != 0) {
             chrout(s[count])
-            val st: ubyte = readst()
+            val st: IoStatus = readst()
             this.lastStatus = st
-            if ((st & IO_ST_ERR_MASK) != 0) {
-                this.lastErr = IO_ERR_WRITE
+            if ((st & IoStatus.ERR_MASK) != 0) {
+                this.lastErr = IoError.WRITE
                 failed = true
                 break
             }
@@ -858,10 +866,10 @@ impl File : IoStream {
         }
         if (!failed) {
             chrout(0x0d)
-            val st: ubyte = readst()
+            val st: IoStatus = readst()
             this.lastStatus = st
-            if ((st & IO_ST_ERR_MASK) != 0) {
-                this.lastErr = IO_ERR_WRITE
+            if ((st & IoStatus.ERR_MASK) != 0) {
+                this.lastErr = IoError.WRITE
             } else {
                 count++
                 this.eofReached = false
@@ -879,10 +887,10 @@ impl File : IoStream {
         var failed: bool = false
         while (count < maxLen && buf[count] != 0) {
             chrout(buf[count])
-            val st: ubyte = readst()
+            val st: IoStatus = readst()
             this.lastStatus = st
-            if ((st & IO_ST_ERR_MASK) != 0) {
-                this.lastErr = IO_ERR_WRITE
+            if ((st & IoStatus.ERR_MASK) != 0) {
+                this.lastErr = IoError.WRITE
                 failed = true
                 break
             }
@@ -890,10 +898,10 @@ impl File : IoStream {
         }
         if (!failed) {
             chrout(0x0d)
-            val st: ubyte = readst()
+            val st: IoStatus = readst()
             this.lastStatus = st
-            if ((st & IO_ST_ERR_MASK) != 0) {
-                this.lastErr = IO_ERR_WRITE
+            if ((st & IoStatus.ERR_MASK) != 0) {
+                this.lastErr = IoError.WRITE
             } else {
                 count++
                 this.eofReached = false
@@ -911,10 +919,10 @@ impl File : IoStream {
         var failed: bool = false
         while (count < 0xffff && s[count] != 0) {
             chrout(s[count])
-            val st: ubyte = readst()
+            val st: IoStatus = readst()
             this.lastStatus = st
-            if ((st & IO_ST_ERR_MASK) != 0) {
-                this.lastErr = IO_ERR_WRITE
+            if ((st & IoStatus.ERR_MASK) != 0) {
+                this.lastErr = IoError.WRITE
                 failed = true
                 break
             }
@@ -922,10 +930,10 @@ impl File : IoStream {
         }
         if (!failed) {
             chrout(0x0d)
-            val st1: ubyte = readst()
+            val st1: IoStatus = readst()
             this.lastStatus = st1
-            if ((st1 & IO_ST_ERR_MASK) != 0) {
-                this.lastErr = IO_ERR_WRITE
+            if ((st1 & IoStatus.ERR_MASK) != 0) {
+                this.lastErr = IoError.WRITE
                 failed = true
             } else {
                 count++
@@ -933,10 +941,10 @@ impl File : IoStream {
         }
         if (!failed) {
             chrout(0x0a)
-            val st2: ubyte = readst()
+            val st2: IoStatus = readst()
             this.lastStatus = st2
-            if ((st2 & IO_ST_ERR_MASK) != 0) {
-                this.lastErr = IO_ERR_WRITE
+            if ((st2 & IoStatus.ERR_MASK) != 0) {
+                this.lastErr = IoError.WRITE
             } else {
                 count++
                 this.eofReached = false
@@ -959,7 +967,7 @@ struct MemStream {
     var writePos: uword = 0
     var opened: bool = false
     var eofReached: bool = false
-    var lastErr: ubyte = 0
+    var lastErr: IoError = IoError.OK
 }
 
 impl MemStream {
@@ -971,7 +979,7 @@ impl MemStream {
         this.writePos = 0
         this.opened = true
         this.eofReached = false
-        this.lastErr = IO_OK
+        this.lastErr = IoError.OK
     }
 
     // Attach a pre-filled read-only view of `len` bytes at `addr`.
@@ -982,7 +990,7 @@ impl MemStream {
         this.writePos = len
         this.opened = true
         this.eofReached = len == 0
-        this.lastErr = IO_OK
+        this.lastErr = IoError.OK
     }
 
     // Clear read and write cursors back to 0 without detaching the buffer.
@@ -990,14 +998,14 @@ impl MemStream {
         this.readPos = 0
         this.writePos = 0
         this.eofReached = false
-        this.lastErr = IO_OK
+        this.lastErr = IoError.OK
     }
 
     // Rewind the read cursor to 0 so already-written bytes can be read back.
     fun rewind() {
         this.readPos = 0
         this.eofReached = this.writePos == 0
-        this.lastErr = IO_OK
+        this.lastErr = IoError.OK
     }
 
     // Number of bytes currently written in the buffer.
@@ -1028,19 +1036,19 @@ impl MemStream : IoStream {
         return this.eofReached
     }
 
-    fun status(): ubyte {
+    fun status(): IoStatus {
         if (this.eofReached) {
-            return IO_ST_EOI
+            return IoStatus.EOI
         }
-        return IO_ST_OK
+        return IoStatus.OK
     }
 
-    fun error(): ubyte {
+    fun error(): IoError {
         return this.lastErr
     }
 
     fun clearError() {
-        this.lastErr = IO_OK
+        this.lastErr = IoError.OK
     }
 
     fun resetEof() {
@@ -1049,7 +1057,7 @@ impl MemStream : IoStream {
 
     fun readByte(): word {
         if (!this.opened) {
-            this.lastErr = IO_ERR_NOT_OPEN
+            this.lastErr = IoError.NOT_OPEN
             return -1
         }
         if (this.eofReached || this.readPos >= this.writePos) {
@@ -1066,11 +1074,11 @@ impl MemStream : IoStream {
 
     fun writeByte(b: ubyte): bool {
         if (!this.opened) {
-            this.lastErr = IO_ERR_NOT_OPEN
+            this.lastErr = IoError.NOT_OPEN
             return false
         }
         if (this.writePos >= this.capacity) {
-            this.lastErr = IO_ERR_FULL
+            this.lastErr = IoError.FULL
             return false
         }
         poke(this.baseAddr + this.writePos, b)

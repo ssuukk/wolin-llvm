@@ -12,8 +12,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
- * Tests `stdlib/wolin/input.wtk` (`wolin.waitKey`) both at the IR level
- * and on the real 6502 under VICE.
+ * Tests `stdlib/wolin/input.wtk` (`wolin.waitKey` and `wolin.inputLine`)
+ * both at the IR level and on the real 6502 under VICE.
  */
 class InputTest {
 
@@ -38,15 +38,62 @@ class InputTest {
         val workDir = Files.createTempDirectory("wolinc-input-ir-work")
         try {
             val llFiles = compileToPrgFile(
-                listOf(stdlib.resolve("c64/kernal.wtk"), stdlib.resolve("wolin/input.wtk"), main),
+                listOf(
+                    stdlib.resolve("c64/kernal.wtk"),
+                    stdlib.resolve("wolin/screen.wtk"),
+                    stdlib.resolve("wolin/input.wtk"),
+                    main,
+                ),
                 dir.resolve("out.prg").toAbsolutePath(),
                 sdk,
                 workDir,
             )
             check(llFiles != null) { "input.wtk failed to compile" }
-            val inputIr = llFiles[1].toFile().readText()
+            val inputIr = llFiles[2].toFile().readText()
             assertTrue(inputIr.contains("define i8 @\"wolin.input.waitKey\$\""), inputIr)
             assertTrue(inputIr.contains("call i8 @\"c64.kernal.kernal.getin\$\"()"), inputIr)
+        } finally {
+            workDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test fun `inputLine compiles and calls kernal getin and plot`() {
+        val dir = Files.createTempDirectory("wolinc-input-line-ir")
+        val main = dir.resolve("main.wtk")
+        main.writeText(
+            "package app\n" +
+                "import wolin.inputLine\n" +
+                "fun main() {\n" +
+                "    var buf: ubyte[16]\n" +
+                "    val n = inputLine(buf, 16)\n" +
+                "    var out: ubyte^0x400\n" +
+                "    out = n.toUbyte()\n" +
+                "    while (true) {}\n" +
+                "}\n",
+        )
+        val stdlib = Path.of("stdlib")
+        val sdk = SdkLocator.locate(
+            env = System.getenv(),
+            globRoots = listOf(Path.of(System.getProperty("user.home"), ".local/share/rust-mos")),
+        )
+        val workDir = Files.createTempDirectory("wolinc-input-line-ir-work")
+        try {
+            val llFiles = compileToPrgFile(
+                listOf(
+                    stdlib.resolve("c64/kernal.wtk"),
+                    stdlib.resolve("wolin/screen.wtk"),
+                    stdlib.resolve("wolin/input.wtk"),
+                    main,
+                ),
+                dir.resolve("out.prg").toAbsolutePath(),
+                sdk,
+                workDir,
+            )
+            check(llFiles != null) { "inputLine failed to compile" }
+            val inputIr = llFiles[2].toFile().readText()
+            assertTrue(inputIr.contains("define i16 @\"wolin.input.inputLine\$V_u8\$u16\""), inputIr)
+            assertTrue(inputIr.contains("c64.kernal.kernal.getin\$"), inputIr)
+            assertTrue(inputIr.contains("c64.kernal.kernal.plot\$"), inputIr)
         } finally {
             workDir.toFile().deleteRecursively()
         }
@@ -86,6 +133,85 @@ class InputTest {
         assertEquals(0x42, after[2].toInt() and 0xFF)
     }
 
+    @Test fun `inputLine shows typed text and a block cursor below println`() {
+        val screen = runInputLineProgram(
+            body = """
+                println("")
+                var buf: ubyte[16]
+                inputLine(buf, 16)
+            """.trimIndent(),
+            keys = byteArrayOf(0x41),
+        )
+        // After println("") the KERNAL cursor is at row 13, column 0.
+        assertEquals(1, screen[13 * 40].toInt() and 0xFF, "typed A must appear on the field row")
+        assertEquals(0xA0, screen[13 * 40 + 1].toInt() and 0xFF, "block cursor must follow the A")
+    }
+
+    @Test fun `inputLine inserts at the cursor and handles left right and backspace`() {
+        val screen = runInputLineProgram(
+            body = """
+                println("")
+                var buf: ubyte[16]
+                inputLine(buf, 16)
+                var i: uword = 0
+                while (buf[i] != 0) {
+                    screen[560 + i] = screenCode(buf[i])
+                    i++
+                }
+            """.trimIndent(),
+            keys = byteArrayOf(
+                0x41,            // A
+                0x43,            // C
+                0x9d.toByte(),   // cursor left
+                0x42,            // B (insert before C)
+                0x1d,            // cursor right
+                0x14,            // delete C
+                0x58,            // X (insert at the end)
+                0x0d,            // Return
+            ),
+        )
+        assertEquals(1, screen[13 * 40].toInt() and 0xFF)
+        assertEquals(2, screen[13 * 40 + 1].toInt() and 0xFF)
+        assertEquals(24, screen[13 * 40 + 2].toInt() and 0xFF)
+        assertEquals(1, screen[14 * 40].toInt() and 0xFF, "returned A must print below the field")
+        assertEquals(2, screen[14 * 40 + 1].toInt() and 0xFF)
+        assertEquals(24, screen[14 * 40 + 2].toInt() and 0xFF)
+    }
+
+    @Test fun `inputLine scrolls its window for a buffer wider than the screen`() {
+        val keys = ByteArray(46)
+        for (i in 0 until 45) {
+            keys[i] = ('0' + (i % 10)).code.toByte()
+        }
+        keys[45] = 0x0d
+        val screen = runInputLineProgram(
+            body = """
+                println("")
+                var buf: ubyte[64]
+                inputLine(buf, 64)
+                var i: uword = 0
+                while (buf[i] != 0) {
+                    screen[560 + i] = screenCode(buf[i])
+                    i++
+                }
+            """.trimIndent(),
+            keys = keys,
+            afterFeedMillis = 4_000,
+        )
+        // Cursor at index 45 forces view = 6, so the field starts at '6'
+        // and the cursor cell (column 39) is blank after Return.
+        assertEquals(0x36, screen[13 * 40].toInt() and 0xFF)
+        assertEquals(0x34, screen[13 * 40 + 38].toInt() and 0xFF)
+        assertEquals(0x20, screen[13 * 40 + 39].toInt() and 0xFF)
+        for (i in 0 until 40) {
+            assertEquals(0x30 + (i % 10), screen[14 * 40 + i].toInt() and 0xFF)
+        }
+        for (i in 40 until 45) {
+            assertEquals(0x30 + (i % 10), screen[15 * 40 + (i - 40)].toInt() and 0xFF)
+        }
+        assertEquals(0x20, screen[15 * 40 + 5].toInt() and 0xFF)
+    }
+
     private fun runInputProgramWithKeys(body: String, keys: ByteArray): Pair<ByteArray, ByteArray> {
         val dir = Files.createTempDirectory("wolinc-input-it")
         val main = dir.resolve("main.wtk")
@@ -108,13 +234,72 @@ class InputTest {
         val workDir = Files.createTempDirectory("wolinc-input-it-ir")
         try {
             val linked = compileToPrgFile(
-                listOf(stdlib.resolve("c64/kernal.wtk"), stdlib.resolve("wolin/input.wtk"), main),
+                listOf(
+                    stdlib.resolve("c64/kernal.wtk"),
+                    stdlib.resolve("wolin/screen.wtk"),
+                    stdlib.resolve("wolin/input.wtk"),
+                    main,
+                ),
                 output,
                 sdk,
                 workDir,
             )
             check(linked != null) { "the program did not compile" }
             return ViceRunner().runWithKeyboardFeed(output, keys, 0x0400, 0x0403)
+        } finally {
+            workDir.toFile().deleteRecursively()
+        }
+    }
+
+    private fun runInputLineProgram(
+        body: String,
+        keys: ByteArray,
+        afterFeedMillis: Long = 1_000L,
+    ): ByteArray {
+        val dir = Files.createTempDirectory("wolinc-input-line-it")
+        val main = dir.resolve("main.wtk")
+        main.writeText(
+            "package app\n" +
+                "import wolin.println\n" +
+                "import wolin.inputLine\n" +
+                "import wolin.screen\n" +
+                "import wolin.screenCode\n" +
+                "fun main() {\n" +
+                "    $body\n" +
+                "    while (true) {}\n" +
+                "}\n",
+        )
+        val stdlib = Path.of("stdlib")
+        check(stdlib.resolve("c64/kernal.wtk").exists()) { "stdlib/c64/kernal.wtk is missing" }
+        check(stdlib.resolve("wolin/screen.wtk").exists()) { "stdlib/wolin/screen.wtk is missing" }
+        check(stdlib.resolve("wolin/input.wtk").exists()) { "stdlib/wolin/input.wtk is missing" }
+        val output = dir.resolve("out.prg").toAbsolutePath()
+        val sdk = SdkLocator.locate(
+            env = System.getenv(),
+            globRoots = listOf(Path.of(System.getProperty("user.home"), ".local/share/rust-mos")),
+        )
+        val workDir = Files.createTempDirectory("wolinc-input-line-it-ir")
+        try {
+            val linked = compileToPrgFile(
+                listOf(
+                    stdlib.resolve("c64/kernal.wtk"),
+                    stdlib.resolve("wolin/screen.wtk"),
+                    stdlib.resolve("wolin/input.wtk"),
+                    main,
+                ),
+                output,
+                sdk,
+                workDir,
+            )
+            check(linked != null) { "the program did not compile" }
+            val (_, after) = ViceRunner().runWithKeyboardFeed(
+                output,
+                keys,
+                0x0400,
+                0x07E7,
+                afterFeedMillis = afterFeedMillis,
+            )
+            return after
         } finally {
             workDir.toFile().deleteRecursively()
         }
