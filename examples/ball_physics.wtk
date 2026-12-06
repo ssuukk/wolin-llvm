@@ -192,10 +192,8 @@ fun setupScreen() {
     drawHud()
     printAt(3, 1, "[Q/A] MASS  [E/D] ELAST  [SPACE] DROP", Color.LIGHT_BLUE)
 
-    var col: ubyte = 0
-    while (col < 40) {
+    for (col in 0 until 40) {
         printAt(23, col, "─", Color.LIGHT_GREEN)
-        col++
     }
 }
 

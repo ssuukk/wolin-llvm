@@ -41,6 +41,7 @@ class ScopeTest {
                     walkExpr(s.cond); s.then.forEach { walkStmt(it) }; s.otherwise.forEach { walkStmt(it) }
                 }
                 is Ast.WhileStmt -> { walkExpr(s.cond); s.body.forEach { walkStmt(it) } }
+                is Ast.ForStmt -> { walkExpr(s.start); walkExpr(s.end); s.step?.let(::walkExpr); s.body.forEach { walkStmt(it) } }
                 is Ast.ReturnStmt -> s.value?.let(::walkExpr)
                 is Ast.ReturnAtStmt -> {}
                 is Ast.WhenStmt -> s.entries.forEach { entry ->

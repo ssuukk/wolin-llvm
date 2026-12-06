@@ -113,10 +113,8 @@ fun main() {
     box.shape = holders[1].held()
 
     // One call site, three possible implementations: the vtable picks one.
-    var i: ubyte = 0
-    while (i < 3) {
+    for (i in 0 until 3) {
         println("${i} ${shapes[i].name()} area=${shapes[i].area()} twice=${shapes[i].twice()}")
-        i++
     }
 
     println("local=${q.name()} alias=${alias.area()}")

@@ -1003,7 +1003,9 @@ class AstBuilder(private val baseDir: Path? = null) {
     }
 
     private fun buildLoop(ctx: KotlinParser.LoopExpressionContext): Expr {
-        if (ctx.forExpression() != null) unsupported("for loop")
+        ctx.forExpression()?.let { forExpr ->
+            throw StmtSignal(buildFor(forExpr))
+        }
         ctx.whileExpression()?.let { whileExpression ->
             val cond = buildExpression(whileExpression.expression())
             val body = buildControlBody(whileExpression.controlStructureBody())
@@ -1015,6 +1017,129 @@ class AstBuilder(private val baseDir: Path? = null) {
             throw StmtSignal(WhileStmt(cond, body, true))
         }
         unsupported("loop expression")
+    }
+
+    private data class ForRange(
+        val start: Expr,
+        val end: Expr,
+        val step: Expr?,
+        val kind: ForKind,
+    )
+
+    private fun buildFor(ctx: KotlinParser.ForExpressionContext): ForStmt {
+        if (ctx.annotations().isNotEmpty()) unsupported("for loop annotation")
+        if (ctx.multiVariableDeclaration() != null) unsupported("destructuring in for loop")
+        val varDecl = ctx.variableDeclaration() ?: unsupported("for loop variable")
+        val varName = varDecl.simpleIdentifier().text
+        val typeInfo = varDecl.type()?.let { buildType(it) }
+        val range = extractForRange(ctx.expression())
+        val body = buildControlBody(ctx.controlStructureBody())
+        return ForStmt(
+            varName = varName,
+            declaredType = typeInfo?.type,
+            start = range.start,
+            end = range.end,
+            step = range.step,
+            kind = range.kind,
+            body = body,
+            line = ctx.start.line,
+            varLocation = typeInfo?.location,
+        )
+    }
+
+    private fun extractForRange(ctx: KotlinParser.ExpressionContext): ForRange {
+        val infix = unwrapToInfixCall(ctx) ?: unsupported("for loop range")
+        val ops = infix.simpleIdentifier().map { it.text }
+        val ranges = infix.rangeExpression()
+        return when (ops) {
+            emptyList<String>() -> {
+                val r = ranges[0]
+                if (r.RANGE().size == 1) {
+                    ForRange(
+                        start = buildAdditive(r.additiveExpression(0)),
+                        end = buildAdditive(r.additiveExpression(1)),
+                        step = null,
+                        kind = ForKind.UP_INCLUSIVE,
+                    )
+                } else {
+                    val inner = unwrapParenFromRange(r) ?: unsupported("for loop range")
+                    extractForRange(inner)
+                }
+            }
+            listOf("until") -> ForRange(
+                start = buildRange(ranges[0]),
+                end = buildRange(ranges[1]),
+                step = null,
+                kind = ForKind.UP_EXCLUSIVE,
+            )
+            listOf("downTo") -> ForRange(
+                start = buildRange(ranges[0]),
+                end = buildRange(ranges[1]),
+                step = null,
+                kind = ForKind.DOWN_INCLUSIVE,
+            )
+            listOf("step") -> {
+                val baseRange = if (ranges[0].RANGE().size == 1) {
+                    ForRange(
+                        start = buildAdditive(ranges[0].additiveExpression(0)),
+                        end = buildAdditive(ranges[0].additiveExpression(1)),
+                        step = null,
+                        kind = ForKind.UP_INCLUSIVE,
+                    )
+                } else {
+                    val inner = unwrapParenFromRange(ranges[0]) ?: unsupported("for loop range")
+                    extractForRange(inner).also { if (it.step != null) unsupported("for loop range") }
+                }
+                baseRange.copy(step = buildRange(ranges[1]))
+            }
+            listOf("until", "step") -> ForRange(
+                start = buildRange(ranges[0]),
+                end = buildRange(ranges[1]),
+                step = buildRange(ranges[2]),
+                kind = ForKind.UP_EXCLUSIVE,
+            )
+            listOf("downTo", "step") -> ForRange(
+                start = buildRange(ranges[0]),
+                end = buildRange(ranges[1]),
+                step = buildRange(ranges[2]),
+                kind = ForKind.DOWN_INCLUSIVE,
+            )
+            else -> unsupported("for loop range")
+        }
+    }
+
+    private fun unwrapToInfixCall(ctx: KotlinParser.ExpressionContext): KotlinParser.InfixFunctionCallContext? {
+        if (ctx.assignmentOperator().isNotEmpty()) return null
+        val disj = ctx.disjunction()
+        if (disj.size != 1 || disj[0].DISJ().isNotEmpty()) return null
+        val conj = disj[0].conjunction()
+        if (conj.size != 1 || conj[0].CONJ().isNotEmpty()) return null
+        val eq = conj[0].equalityComparison()
+        if (eq.size != 1 || eq[0].equalityOperation().isNotEmpty()) return null
+        val cmp = eq[0].comparison()
+        if (cmp.size != 1 || cmp[0].comparisonOperator() != null) return null
+        val ni = cmp[0].namedInfix()
+        if (ni.size != 1 || ni[0].isOperator() != null || ni[0].inOperator().isNotEmpty()) return null
+        val elvis = ni[0].elvisExpression()
+        if (elvis.size != 1 || elvis[0].ELVIS().isNotEmpty()) return null
+        val infixCalls = elvis[0].infixFunctionCall()
+        if (infixCalls.size != 1) return null
+        return infixCalls[0]
+    }
+
+    private fun unwrapParenFromRange(ctx: KotlinParser.RangeExpressionContext): KotlinParser.ExpressionContext? {
+        if (ctx.RANGE().isNotEmpty() || ctx.additiveExpression().size != 1) return null
+        val add = ctx.additiveExpression(0)
+        if (add.additiveOperator().isNotEmpty() || add.multiplicativeExpression().size != 1) return null
+        val mul = add.multiplicativeExpression(0)
+        if (mul.multiplicativeOperation().isNotEmpty() || mul.typeRHS().size != 1) return null
+        val tr = mul.typeRHS(0)
+        if (tr.typeOperation().isNotEmpty() || tr.prefixUnaryExpression().size != 1) return null
+        val pre = tr.prefixUnaryExpression(0)
+        if (pre.prefixUnaryOperation().isNotEmpty()) return null
+        val post = pre.postfixUnaryExpression() ?: return null
+        if (post.callableReference() != null || post.postfixUnaryOperation().isNotEmpty()) return null
+        return post.atomicExpression()?.parenthesizedExpression()?.expression()
     }
 
     private fun buildFunctionLiteral(ctx: KotlinParser.FunctionLiteralContext): Expr {

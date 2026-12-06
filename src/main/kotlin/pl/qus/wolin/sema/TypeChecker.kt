@@ -1586,6 +1586,12 @@ class TypeChecker {
                     varRefs(stmt.cond, out, localShadowed)
                     walkBodyVarRefs(stmt.body, out, localShadowed)
                 }
+                is ForStmt -> {
+                    varRefs(stmt.start, out, localShadowed)
+                    varRefs(stmt.end, out, localShadowed)
+                    stmt.step?.let { varRefs(it, out, localShadowed) }
+                    walkBodyVarRefs(stmt.body, out, localShadowed + stmt.varName)
+                }
                 is ReturnStmt -> stmt.value?.let { varRefs(it, out, localShadowed) }
                 is WhenStmt -> {
                     stmt.subject?.let { varRefs(it, out, localShadowed) }
@@ -1702,6 +1708,7 @@ class TypeChecker {
             is IfStmt ->
                 containsLocalDeclInExpr(s.cond) || containsLocalDecl(s.then) || containsLocalDecl(s.otherwise)
             is WhileStmt -> containsLocalDeclInExpr(s.cond) || containsLocalDecl(s.body)
+            is ForStmt -> true
             is WhenStmt ->
                 (s.subject?.let(::containsLocalDeclInExpr) == true) ||
                     s.entries.any { entry -> entry.conditions.any(::containsLocalDeclInExpr) || containsLocalDecl(entry.body) }
@@ -2145,6 +2152,8 @@ class TypeChecker {
                 checkBranch(stmt.body, null)
             }
 
+            is ForStmt -> checkFor(stmt)
+
             is ReturnStmt -> {
                 val expected = currentReturnType
                 val value = stmt.value
@@ -2178,6 +2187,125 @@ class TypeChecker {
         }
     }
 
+    private fun checkFor(stmt: ForStmt) {
+        if (stmt.varLocation != null) {
+            throw SemaException("For loop variable cannot have a fixed address", stmt.line)
+        }
+        val loopType: WolinType
+        val declared = stmt.declaredType
+        if (declared != null) {
+            resolveType(declared, stmt.line)
+            if (!declared.isInteger || declared.nullable) {
+                throw SemaException("For loop variable must have an integer type, not $declared", stmt.line)
+            }
+            val startType = checkExpr(stmt.start, declared)
+            if (!sameType(startType, declared)) {
+                throw SemaException("Attempt reassign $declared $startType", stmt.line)
+            }
+            val endType = checkExpr(stmt.end, declared)
+            if (!sameType(endType, declared)) {
+                throw SemaException("Attempt reassign $declared $endType", stmt.line)
+            }
+            loopType = declared
+        } else {
+            val start = stmt.start
+            val end = stmt.end
+            val startType: WolinType
+            val endType: WolinType
+            when {
+                isContextualIntLiteral(start) && !isContextualIntLiteral(end) -> {
+                    endType = checkExpr(end, null)
+                    startType = if (endType.isInteger) checkExpr(start, endType) else checkExpr(start, null)
+                }
+                isContextualIntLiteral(end) && !isContextualIntLiteral(start) -> {
+                    startType = checkExpr(start, null)
+                    endType = if (startType.isInteger) checkExpr(end, startType) else checkExpr(end, null)
+                }
+                isContextualIntLiteral(start) && isContextualIntLiteral(end) -> {
+                    val st = checkExpr(start, null)
+                    val et = checkExpr(end, null)
+                    if (st.kind != et.kind && st.isInteger && et.isInteger) {
+                        val sv = literalValue(start)
+                        val ev = literalValue(end)
+                        val eFitsS = fits(ev, st)
+                        val sFitsE = fits(sv, et)
+                        when {
+                            eFitsS && !sFitsE -> {
+                                startType = st
+                                endType = checkExpr(end, st)
+                            }
+                            sFitsE && !eFitsS -> {
+                                endType = et
+                                startType = checkExpr(start, et)
+                            }
+                            eFitsS -> {
+                                startType = st
+                                endType = checkExpr(end, st)
+                            }
+                            else -> {
+                                startType = st
+                                endType = et
+                            }
+                        }
+                    } else {
+                        startType = st
+                        endType = et
+                    }
+                }
+                else -> {
+                    startType = checkExpr(start, null)
+                    endType = checkExpr(end, null)
+                }
+            }
+            if (!startType.isInteger) {
+                throw SemaException("For loop variable must have an integer type, not $startType", stmt.line)
+            }
+            if (!endType.isInteger) {
+                throw SemaException("For loop variable must have an integer type, not $endType", stmt.line)
+            }
+            if (!sameType(startType, endType)) {
+                throw SemaException("Attempt reassign $startType $endType", stmt.line)
+            }
+            loopType = startType
+        }
+
+        stmt.step?.let { stepExpr ->
+            val stepType = checkExpr(stepExpr, loopType)
+            if (!sameType(stepType, loopType)) {
+                throw SemaException("Attempt reassign $loopType $stepType", stmt.line)
+            }
+            if (isConstantExpr(stepExpr)) {
+                val folded = ConstFolder.fold(stepExpr, constMapForExpr(stepExpr), emptyMap()) as? ConstValue.IntValue
+                if (folded != null) {
+                    val stepVal = ConstOps.signedOrUnsigned(folded)
+                    if (stepVal <= 0L) {
+                        throw SemaException("For loop step must be positive", stmt.line)
+                    }
+                    stmt.stepConst = stepVal
+                }
+            }
+        }
+        if (isConstantExpr(stmt.end)) {
+            val folded = ConstFolder.fold(stmt.end, constMapForExpr(stmt.end), emptyMap()) as? ConstValue.IntValue
+            if (folded != null) {
+                stmt.endConst = ConstOps.mask(folded.bits, loopType)
+            }
+        }
+
+        stmt.type = loopType
+        val outer = scope
+        scope = scope.child()
+        try {
+            scope.declare(
+                stmt.varName,
+                Symbol.DataSymbol(loopType, location = null, init = null, isVal = true),
+            )
+            checkBranch(stmt.body, null)
+        } finally {
+            scope = outer
+        }
+    }
+
     /**
      * The labels defined by [stmts], in source order: the statement walk of
      * [checkStmt], with [FunctionLit] as a boundary — a literal's body is a
@@ -2205,6 +2333,12 @@ class TypeChecker {
             }
             is WhileStmt -> {
                 visitLabelExpr(s.cond, out)
+                s.body.forEach { visitLabelStmts(it, out) }
+            }
+            is ForStmt -> {
+                visitLabelExpr(s.start, out)
+                visitLabelExpr(s.end, out)
+                s.step?.let { visitLabelExpr(it, out) }
                 s.body.forEach { visitLabelStmts(it, out) }
             }
             is WhenStmt -> {

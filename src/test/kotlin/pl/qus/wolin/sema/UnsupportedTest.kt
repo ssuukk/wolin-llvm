@@ -79,8 +79,11 @@ class UnsupportedTest {
         assertFailsWith<SemaException> { check("fun f() { val x: ubyte = 1; x = 2 }") }
     }
 
-    @Test fun `for loops are rejected`() {
-        assertRejected("fun f() { for (i in 0..10) { } }")
+    @Test fun `for loops stay supported`() {
+        check("fun f() { for (i in 0..10) { } }")
+        assertRejected("fun f() { val r = 0..10 }")
+        assertRejected("fun f() { if (1 in 0..10) { } }")
+        assertRejected("fun f() { val x: ubyte = 5; for (i in x) { } }")
     }
 
     @Test fun `type operations are rejected`() {

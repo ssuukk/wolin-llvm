@@ -19,6 +19,7 @@ import pl.qus.wolin.ast.Expr
 import pl.qus.wolin.ast.ExprStmt
 import pl.qus.wolin.ast.FixedAddress
 import pl.qus.wolin.ast.FixedArray
+import pl.qus.wolin.ast.ForStmt
 import pl.qus.wolin.ast.FunDecl
 import pl.qus.wolin.ast.FunctionLit
 import pl.qus.wolin.ast.GlobalDecl
@@ -453,6 +454,12 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
                 collectVarRefs(stmt.cond, out)
                 stmt.body.forEach { collectStmtVarRefs(it, out) }
             }
+            is ForStmt -> {
+                collectVarRefs(stmt.start, out)
+                collectVarRefs(stmt.end, out)
+                stmt.step?.let { collectVarRefs(it, out) }
+                stmt.body.forEach { collectStmtVarRefs(it, out) }
+            }
             is ReturnStmt -> stmt.value?.let { collectVarRefs(it, out) }
             is WhenStmt -> {
                 stmt.subject?.let { collectVarRefs(it, out) }
@@ -645,6 +652,7 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
             is BlockStmt -> usesStack(s.body)
             is IfStmt -> usesStackExpr(s.cond) || usesStack(s.then) || usesStack(s.otherwise)
             is WhileStmt -> usesStackExpr(s.cond) || usesStack(s.body)
+            is ForStmt -> true
             is WhenStmt ->
                 (s.subject?.let(::usesStackExpr) == true) ||
                     s.entries.any { entry -> entry.conditions.any(::usesStackExpr) || usesStack(entry.body) }
@@ -691,6 +699,11 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
             is BlockStmt -> containsReturnStmt(s.body)
             is IfStmt -> containsReturnStmt(s.then) || containsReturnStmt(s.otherwise)
             is WhileStmt -> containsReturnStmt(s.body)
+            is ForStmt ->
+                containsReturnInExpr(s.start) ||
+                    containsReturnInExpr(s.end) ||
+                    (s.step?.let(::containsReturnInExpr) == true) ||
+                    containsReturnStmt(s.body)
             is WhenStmt -> s.entries.any { containsReturnStmt(it.body) }
             is LocalDecl ->
                 (s.location as? DynamicAddress)?.expr?.let { containsReturnInExpr(it) } == true ||
@@ -751,6 +764,7 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
             is BlockStmt -> containsBreak(s.body)
             is IfStmt -> containsBreak(s.then) || containsBreak(s.otherwise)
             is WhileStmt -> containsBreak(s.body)
+            is ForStmt -> containsBreak(s.body)
             is WhenStmt -> s.entries.any { containsBreak(it.body) }
             else -> false
         }

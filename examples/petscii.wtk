@@ -33,28 +33,22 @@ var colorRam: ubyte[uword]^0xd800
 fun frame(row: ubyte, col: ubyte, width: ubyte, height: ubyte, title: string, color: ubyte) {
     // The top edge: a corner, the dashes, and the other corner.
     printAt(row, col, "┌", color)
-    var i: ubyte = 1
-    while (i < width - 1) {
+    for (i in 1 until width - 1) {
         printAt(row, col + i, "─", color)
-        i++
     }
     printAt(row, col + width - 1, "┐", color)
 
     // The bottom edge.
     printAt(row + height - 1, col, "└", color)
-    i = 1
-    while (i < width - 1) {
+    for (i in 1 until width - 1) {
         printAt(row + height - 1, col + i, "─", color)
-        i++
     }
     printAt(row + height - 1, col + width - 1, "┘", color)
 
     // The sides.
-    i = 1
-    while (i < height - 1) {
+    for (i in 1 until height - 1) {
         printAt(row + i, col, "│", color)
         printAt(row + i, col + width - 1, "│", color)
-        i++
     }
 
     // The title sits on the top edge, one cell in from the left corner.

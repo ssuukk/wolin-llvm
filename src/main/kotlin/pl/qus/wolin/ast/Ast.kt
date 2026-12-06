@@ -329,6 +329,22 @@ sealed interface Ast {
     data class ExprStmt(val expr: Expr) : Stmt
     data class IfStmt(val cond: Expr, val then: List<Stmt>, val otherwise: List<Stmt>) : Stmt
     data class WhileStmt(val cond: Expr, val body: List<Stmt>, val isDoWhile: Boolean) : Stmt
+    enum class ForKind { UP_INCLUSIVE, UP_EXCLUSIVE, DOWN_INCLUSIVE }
+    data class ForStmt(
+        val varName: String,
+        val declaredType: WolinType?,
+        val start: Expr,
+        val end: Expr,
+        val step: Expr?,
+        val kind: ForKind,
+        val body: List<Stmt>,
+        val line: Int? = null,
+        val varLocation: Location? = null,
+    ) : Stmt {
+        var type: WolinType = Types.unit
+        var stepConst: Long? = null
+        var endConst: Long? = null
+    }
     data class BreakStmt(val label: String?) : Stmt
     data class ContinueStmt(val label: String?) : Stmt
     data class ReturnStmt(val value: Expr?) : Stmt
@@ -485,6 +501,8 @@ typealias LocalDecl = Ast.LocalDecl
 typealias ExprStmt = Ast.ExprStmt
 typealias IfStmt = Ast.IfStmt
 typealias WhileStmt = Ast.WhileStmt
+typealias ForKind = Ast.ForKind
+typealias ForStmt = Ast.ForStmt
 typealias BreakStmt = Ast.BreakStmt
 typealias ContinueStmt = Ast.ContinueStmt
 typealias ReturnStmt = Ast.ReturnStmt

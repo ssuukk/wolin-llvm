@@ -53,6 +53,17 @@ private fun copyStmt(s: Stmt): Stmt = when (s) {
     is ExprStmt -> ExprStmt(copyExpr(s.expr))
     is IfStmt -> IfStmt(copyExpr(s.cond), copyBody(s.then), copyBody(s.otherwise))
     is WhileStmt -> WhileStmt(copyExpr(s.cond), copyBody(s.body), s.isDoWhile)
+    is ForStmt -> ForStmt(
+        varName = s.varName,
+        declaredType = s.declaredType?.let { copyType(it) },
+        start = copyExpr(s.start),
+        end = copyExpr(s.end),
+        step = s.step?.let { copyExpr(it) },
+        kind = s.kind,
+        body = copyBody(s.body),
+        line = s.line,
+        varLocation = s.varLocation,
+    )
     is BreakStmt -> s
     is ContinueStmt -> s
     is ReturnStmt -> ReturnStmt(s.value?.let { copyExpr(it) })

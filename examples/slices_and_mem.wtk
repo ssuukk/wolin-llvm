@@ -23,10 +23,8 @@ var scratchRow: ubyte[40]
 
 // Accepts any ubyte array: fixed hardware RAM, static RAM, or an offset slice().
 fun fillSpan(buf: ubyte[], count: ubyte, value: ubyte) {
-    var i: ubyte = 0
-    while (i < count) {
+    for (i in 0 until count) {
         buf[i] = value
-        i++
     }
 }
 

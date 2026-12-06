@@ -23,6 +23,8 @@ import pl.qus.wolin.ast.ForeignGlobal
 import pl.qus.wolin.ast.FixedAddress
 import pl.qus.wolin.ast.CpuRegister
 import pl.qus.wolin.ast.FixedArray
+import pl.qus.wolin.ast.ForKind
+import pl.qus.wolin.ast.ForStmt
 import pl.qus.wolin.ast.FunDecl
 import pl.qus.wolin.ast.GlobalDecl
 import pl.qus.wolin.ast.IfExpr
@@ -44,6 +46,8 @@ import pl.qus.wolin.ast.WhenEntry
 import pl.qus.wolin.ast.WhenExpr
 import pl.qus.wolin.ast.WhenStmt
 import pl.qus.wolin.ast.WhileStmt
+import pl.qus.wolin.sema.ConstOps
+import pl.qus.wolin.sema.ConstValue
 import pl.qus.wolin.sema.TypeKind
 import pl.qus.wolin.sema.WolinType
 import pl.qus.wolin.sema.arrayLength
@@ -100,6 +104,11 @@ class StmtEmitter(
     /** The entry-block `alloca` of every local declaration of the function. */
     private val localSlots = IdentityHashMap<LocalDecl, IrValue>()
 
+    /** Entry-block `alloca` slots for `for` loop counters and non-constant bounds/steps. */
+    private val forVarSlots = IdentityHashMap<ForStmt, IrValue>()
+    private val forEndSlots = IdentityHashMap<ForStmt, IrValue>()
+    private val forStepSlots = IdentityHashMap<ForStmt, IrValue>()
+
     /**
      * The trait the function being emitted returns, when it returns one.
      *
@@ -154,6 +163,9 @@ class StmtEmitter(
         terminated = false
         loops.clear()
         localSlots.clear()
+        forVarSlots.clear()
+        forEndSlots.clear()
+        forStepSlots.clear()
         labelBlocks.clear()
         traitCells.clear()
         traitBranchCells.clear()
@@ -203,6 +215,19 @@ class StmtEmitter(
                      else -> b.alloca(TypeMapper.ir(local.type))
                  }
              }
+
+        val forStmts = mutableListOf<ForStmt>()
+        collectForStmts(fn.body, forStmts)
+        forStmts.forEach { f ->
+            val ty = TypeMapper.ir(f.type)
+            forVarSlots[f] = b.alloca(ty)
+            if (f.endConst == null) {
+                forEndSlots[f] = b.alloca(ty)
+            }
+            if (f.step != null && f.stepConst == null) {
+                forStepSlots[f] = b.alloca(ty)
+            }
+        }
 
         // A trait cell's address is the value of the expression it backs —
         // so it escapes the expression and has to live for the whole frame.
@@ -299,6 +324,7 @@ class StmtEmitter(
             }
             is IfStmt -> emitIf(s)
             is WhileStmt -> emitWhile(s)
+            is ForStmt -> emitFor(s)
             is WhenStmt -> emitWhen(s)
             is ReturnStmt -> {
                 if (isNaked) {
@@ -625,6 +651,115 @@ class StmtEmitter(
         }
     }
 
+    private fun emitFor(s: ForStmt) {
+        val ty = TypeMapper.ir(s.type)
+        val tyName = ty.llvmName()
+        val signed = s.type.kind == TypeKind.BYTE || s.type.kind == TypeKind.WORD || s.type.kind == TypeKind.DWORD
+
+        val varSlot = forVarSlots.getValue(s)
+        val startVal = expr.emit(s.start)
+        val endVal = expr.emit(s.end)
+        val stepVal = s.step?.let { expr.emit(it) }
+
+        b.instr(IrType.Void, "store $tyName ${startVal.name}, ptr ${varSlot.name}")
+        forEndSlots[s]?.let { endSlot ->
+            b.instr(IrType.Void, "store $tyName ${endVal.name}, ptr ${endSlot.name}")
+        }
+        forStepSlots[s]?.let { stepSlot ->
+            b.instr(IrType.Void, "store $tyName ${stepVal!!.name}, ptr ${stepSlot.name}")
+        }
+
+        val bodyL = reserveLabel("for.body")
+        val stepL = reserveLabel("for.step")
+        val endL = reserveLabel("for.end")
+
+        if (s.step != null && s.stepConst == null) {
+            val stepCheckL = reserveLabel("for.check")
+            val stepPos = if (signed) {
+                b.instr(IrType.I1, "icmp sgt $tyName ${stepVal!!.name}, 0")
+            } else {
+                b.instr(IrType.I1, "icmp ne $tyName ${stepVal!!.name}, 0")
+            }
+            conditionalBranch(stepPos, stepCheckL, endL)
+            openReserved(stepCheckL)
+        }
+
+        val emptyPred = when (s.kind) {
+            ForKind.UP_INCLUSIVE -> if (signed) "sgt" else "ugt"
+            ForKind.UP_EXCLUSIVE -> if (signed) "sge" else "uge"
+            ForKind.DOWN_INCLUSIVE -> if (signed) "slt" else "ult"
+        }
+        val isEmpty = b.instr(IrType.I1, "icmp $emptyPred $tyName ${startVal.name}, ${endVal.name}")
+        conditionalBranch(isEmpty, endL, bodyL)
+
+        openReserved(bodyL)
+        vars.push()
+        vars.declare(s.varName, VarStorage.Local(varSlot, isVolatile = false))
+        loops.addLast(stepL to endL)
+        try {
+            s.body.forEach { emit(it) }
+            ensureTerminatedOr(stepL)
+        } finally {
+            loops.removeLast()
+            vars.pop()
+        }
+
+        openReserved(stepL)
+        val cur = b.instr(ty, "load $tyName, ptr ${varSlot.name}")
+        val endOp = s.endConst?.let { ConstValue.IntValue(it, s.type).spelling }
+            ?: b.instr(ty, "load $tyName, ptr ${forEndSlots.getValue(s).name}").name
+
+        if (s.step == null || s.stepConst == 1L) {
+            when (s.kind) {
+                ForKind.UP_INCLUSIVE -> {
+                    val atEnd = b.instr(IrType.I1, "icmp eq $tyName ${cur.name}, $endOp")
+                    val nextL = reserveLabel("for.next")
+                    conditionalBranch(atEnd, endL, nextL)
+                    openReserved(nextL)
+                    val next = b.instr(ty, "add $tyName ${cur.name}, 1")
+                    b.instr(IrType.Void, "store $tyName ${next.name}, ptr ${varSlot.name}")
+                    unconditionalBranch(bodyL)
+                }
+                ForKind.DOWN_INCLUSIVE -> {
+                    val atEnd = b.instr(IrType.I1, "icmp eq $tyName ${cur.name}, $endOp")
+                    val nextL = reserveLabel("for.next")
+                    conditionalBranch(atEnd, endL, nextL)
+                    openReserved(nextL)
+                    val next = b.instr(ty, "sub $tyName ${cur.name}, 1")
+                    b.instr(IrType.Void, "store $tyName ${next.name}, ptr ${varSlot.name}")
+                    unconditionalBranch(bodyL)
+                }
+                ForKind.UP_EXCLUSIVE -> {
+                    val next = b.instr(ty, "add $tyName ${cur.name}, 1")
+                    b.instr(IrType.Void, "store $tyName ${next.name}, ptr ${varSlot.name}")
+                    val ltPred = if (signed) "slt" else "ult"
+                    val more = b.instr(IrType.I1, "icmp $ltPred $tyName ${next.name}, $endOp")
+                    conditionalBranch(more, bodyL, endL)
+                }
+            }
+        } else {
+            val stepOp = s.stepConst?.let { ConstValue.IntValue(ConstOps.mask(it, s.type), s.type).spelling }
+                ?: b.instr(ty, "load $tyName, ptr ${forStepSlots.getValue(s).name}").name
+            val rem = when (s.kind) {
+                ForKind.UP_INCLUSIVE, ForKind.UP_EXCLUSIVE ->
+                    b.instr(ty, "sub $tyName $endOp, ${cur.name}")
+                ForKind.DOWN_INCLUSIVE ->
+                    b.instr(ty, "sub $tyName ${cur.name}, $endOp")
+            }
+            val morePred = if (s.kind == ForKind.UP_EXCLUSIVE) "ugt" else "uge"
+            val more = b.instr(IrType.I1, "icmp $morePred $tyName ${rem.name}, $stepOp")
+            val nextL = reserveLabel("for.next")
+            conditionalBranch(more, nextL, endL)
+            openReserved(nextL)
+            val nextOp = if (s.kind == ForKind.DOWN_INCLUSIVE) "sub" else "add"
+            val next = b.instr(ty, "$nextOp $tyName ${cur.name}, $stepOp")
+            b.instr(IrType.Void, "store $tyName ${next.name}, ptr ${varSlot.name}")
+            unconditionalBranch(bodyL)
+        }
+
+        openReserved(endL)
+    }
+
     private fun emitWhen(s: WhenStmt) {
         val subject = s.subject?.let { expr.emit(it) }
         whenFlow(subject, s.entries) { entry, endL ->
@@ -835,6 +970,12 @@ class StmtEmitter(
                     collectLocalDeclsInExpr(s.cond, out)
                     collectLocalDecls(s.body, out)
                 }
+                is ForStmt -> {
+                    collectLocalDeclsInExpr(s.start, out)
+                    collectLocalDeclsInExpr(s.end, out)
+                    s.step?.let { collectLocalDeclsInExpr(it, out) }
+                    collectLocalDecls(s.body, out)
+                }
                 is WhenStmt -> {
                     s.subject?.let { collectLocalDeclsInExpr(it, out) }
                     s.entries.forEach { entry ->
@@ -904,6 +1045,98 @@ class StmtEmitter(
         }
     }
 
+    private fun collectForStmts(stmts: List<Stmt>, out: MutableList<ForStmt>) {
+        for (s in stmts) {
+            when (s) {
+                is ForStmt -> {
+                    out += s
+                    collectForStmtsInExpr(s.start, out)
+                    collectForStmtsInExpr(s.end, out)
+                    s.step?.let { collectForStmtsInExpr(it, out) }
+                    collectForStmts(s.body, out)
+                }
+                is LocalDecl -> {
+                    (s.location as? DynamicAddress)?.expr?.let { collectForStmtsInExpr(it, out) }
+                    s.init?.let { collectForStmtsInExpr(it, out) }
+                }
+                is BlockStmt -> collectForStmts(s.body, out)
+                is IfStmt -> {
+                    collectForStmtsInExpr(s.cond, out)
+                    collectForStmts(s.then, out)
+                    collectForStmts(s.otherwise, out)
+                }
+                is WhileStmt -> {
+                    collectForStmtsInExpr(s.cond, out)
+                    collectForStmts(s.body, out)
+                }
+                is WhenStmt -> {
+                    s.subject?.let { collectForStmtsInExpr(it, out) }
+                    s.entries.forEach { entry ->
+                        entry.conditions.forEach { collectForStmtsInExpr(it, out) }
+                        collectForStmts(entry.body, out)
+                    }
+                }
+                is ExprStmt -> collectForStmtsInExpr(s.expr, out)
+                is ReturnStmt -> s.value?.let { collectForStmtsInExpr(it, out) }
+                else -> Unit
+            }
+        }
+    }
+
+    private fun collectForStmtsInExpr(e: Expr, out: MutableList<ForStmt>) {
+        when (e) {
+            is IfExpr -> {
+                collectForStmtsInExpr(e.cond, out)
+                collectForStmts(e.then, out)
+                collectForStmts(e.otherwise, out)
+            }
+            is WhenExpr -> {
+                e.subject?.let { collectForStmtsInExpr(it, out) }
+                e.entries.forEach { entry ->
+                    entry.conditions.forEach { collectForStmtsInExpr(it, out) }
+                    collectForStmts(entry.body, out)
+                }
+            }
+            is UnaryOp -> collectForStmtsInExpr(e.operand, out)
+            is BinaryOp -> {
+                collectForStmtsInExpr(e.left, out)
+                collectForStmtsInExpr(e.right, out)
+            }
+            is Call -> e.args.forEach { collectForStmtsInExpr(it, out) }
+            is Assign -> {
+                (e.target as? ArrayAccess)?.let { t ->
+                    collectForStmtsInExpr(t.array, out)
+                    collectForStmtsInExpr(t.index, out)
+                }
+                collectForStmtsInExpr(e.value, out)
+            }
+            is ArrayAccess -> {
+                collectForStmtsInExpr(e.array, out)
+                collectForStmtsInExpr(e.index, out)
+            }
+            is Convert -> collectForStmtsInExpr(e.value, out)
+            is AsmExpr -> e.args.forEach { collectForStmtsInExpr(it, out) }
+            is AddrOf -> collectForStmtsInExpr(e.target, out)
+            is SliceExpr -> {
+                collectForStmtsInExpr(e.array, out)
+                collectForStmtsInExpr(e.offset, out)
+            }
+            is RotateExpr -> {
+                collectForStmtsInExpr(e.value, out)
+                e.count?.let { collectForStmtsInExpr(it, out) }
+            }
+            is JoinWordsExpr -> {
+                collectForStmtsInExpr(e.hi, out)
+                collectForStmtsInExpr(e.lo, out)
+            }
+            is ArrayLiteral -> e.elements.forEach { collectForStmtsInExpr(it, out) }
+            is StringTemplate -> e.parts.forEach {
+                if (it is Ast.StringTemplate.Value) collectForStmtsInExpr(it.expr, out)
+            }
+            else -> Unit
+        }
+    }
+
     // ---- trait-return call pre-scan ------------------------------------------
     /**
      * The entry-block cell for a trait-returning call site.
@@ -945,6 +1178,12 @@ class StmtEmitter(
                 }
                 is WhileStmt -> {
                     collectTraitCellsInExpr(s.cond, out)
+                    collectTraitCellsIn(s.body, out)
+                }
+                is ForStmt -> {
+                    collectTraitCellsInExpr(s.start, out)
+                    collectTraitCellsInExpr(s.end, out)
+                    s.step?.let { collectTraitCellsInExpr(it, out) }
                     collectTraitCellsIn(s.body, out)
                 }
                 is WhenStmt -> {
@@ -1057,6 +1296,12 @@ class StmtEmitter(
                 }
                 is WhileStmt -> {
                     collectLabelNamesInExpr(s.cond, out)
+                    collectLabelNamesIn(s.body, out)
+                }
+                is ForStmt -> {
+                    collectLabelNamesInExpr(s.start, out)
+                    collectLabelNamesInExpr(s.end, out)
+                    s.step?.let { collectLabelNamesInExpr(it, out) }
                     collectLabelNamesIn(s.body, out)
                 }
                 is WhenStmt -> {

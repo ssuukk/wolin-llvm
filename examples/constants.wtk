@@ -56,10 +56,8 @@ fun main() {
 
     // A constant works as a loop limit and in arithmetic.
     var total: ubyte = 0
-    var row: ubyte = 0
-    while (row < MAX_ROWS) {
+    for (row in 0 until MAX_ROWS) {
         total += row
-        row++
     }
     println("")
     println("THE SUM OF THE ROWS 0..${MAX_ROWS - 1} IS ${total}")

@@ -95,10 +95,8 @@ fun hiresInit(border: ubyte, background: ubyte, foreground: ubyte) {
     backgroundColor0 = background
 
     // Writes reach the RAM under the KERNAL; reads are not needed here.
-    var i: uword = 0
-    while (i < HIRES_BITMAP_BYTES) {
+    for (i in 0 until HIRES_BITMAP_BYTES) {
         bitmap[i] = 0
-        i++
     }
     // In standard bitmap mode the screen matrix holds the per-cell colours:
     // high nibble foreground, low nibble background. The matrix is under I/O,
@@ -106,10 +104,8 @@ fun hiresInit(border: ubyte, background: ubyte, foreground: ubyte) {
     // as sprite pointers; sprites stay off.
     spriteEnable = 0
     cpuPort = allRam
-    i = 0
-    while (i < HIRES_CELLS) {
+    for (i in 0 until HIRES_CELLS) {
         videoMatrix[i] = (foreground * 16) | background
-        i++
     }
     cpuPort = bankIn
 
@@ -163,10 +159,8 @@ fun setKernal(visible: bool) {
 // Zero the 8000 bitmap bytes. This is write-only, so it works with the
 // KERNAL in or out.
 fun clear() {
-    var i: uword = 0
-    while (i < HIRES_BITMAP_BYTES) {
+    for (i in 0 until HIRES_BITMAP_BYTES) {
         bitmap[i] = 0
-        i++
     }
 }
 
@@ -211,12 +205,10 @@ fun hline(x0: uword, x1: uword, y: ubyte) {
         return
     }
     bitmap[firstAt] = bitmap[firstAt] | leftMask[(a & 7).toUbyte()]
-    var cell: ubyte = first + 1
     var at: uword = firstAt + 8
-    while (cell < last) {
+    for (cell in (first + 1) until last) {
         bitmap[at] = 0xff
         at = at + 8
-        cell++
     }
     var lastAt: uword = row + (last.toUword() shl 3)
     bitmap[lastAt] = bitmap[lastAt] | rightMask[(b & 7).toUbyte()]
@@ -237,9 +229,8 @@ fun vline(y0: ubyte, y1: ubyte, x: uword) {
     var lastCell: ubyte = b ushr 3
     var startY: ubyte = a & 7
     var endY: ubyte = b & 7
-    var cell: ubyte = firstCell
     var cellBase: uword = firstCell.toUword() * 320
-    while (cell <= lastCell) {
+    for (cell in firstCell..lastCell) {
         var start: ubyte = 0
         if (cell == firstCell) {
             start = startY
@@ -249,14 +240,11 @@ fun vline(y0: ubyte, y1: ubyte, x: uword) {
             end = endY
         }
         var at: uword = cellBase + xoff + start.toUword()
-        var yy: ubyte = start
-        while (yy <= end) {
+        for (yy in start..end) {
             bitmap[at] = bitmap[at] | mask
             at++
-            yy++
         }
         cellBase = cellBase + 320
-        cell++
     }
 }
 

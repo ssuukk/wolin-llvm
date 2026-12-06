@@ -12,6 +12,8 @@ import pl.qus.wolin.ast.ContinueStmt
 import pl.qus.wolin.ast.Convert
 import pl.qus.wolin.ast.Expr
 import pl.qus.wolin.ast.ExprStmt
+import pl.qus.wolin.ast.ForKind
+import pl.qus.wolin.ast.ForStmt
 import pl.qus.wolin.ast.FunctionLit
 import pl.qus.wolin.ast.IfExpr
 import pl.qus.wolin.ast.IfStmt
@@ -169,6 +171,7 @@ object ConstEvaluator {
                 }
                 is WhenStmt -> evalWhen(stmt.subject, stmt.entries, scope)
                 is WhileStmt -> evalWhile(stmt, scope)
+                is ForStmt -> evalFor(stmt, scope)
                 is BreakStmt -> {
                     if (stmt.label != null) {
                         throw SemaException("Labelled jump in array generator is not supported")
@@ -216,6 +219,55 @@ object ConstEvaluator {
                     // continue to next iteration
                 } catch (_: BreakSignal) {
                     break
+                }
+            }
+        }
+
+        private fun evalFor(stmt: ForStmt, scope: EvalScope) {
+            val startVal = evalExpr(stmt.start, scope) as? ConstValue.IntValue
+                ?: throw SemaException("For loop start must be an integer", stmt.line)
+            val endVal = evalExpr(stmt.end, scope) as? ConstValue.IntValue
+                ?: throw SemaException("For loop end must be an integer", stmt.line)
+            val stepVal = stmt.step?.let {
+                evalExpr(it, scope) as? ConstValue.IntValue
+                    ?: throw SemaException("For loop step must be an integer", stmt.line)
+            }
+            val start = ConstOps.signedOrUnsigned(startVal)
+            val end = ConstOps.signedOrUnsigned(endVal)
+            val inc = stepVal?.let { ConstOps.signedOrUnsigned(it) } ?: 1L
+            if (inc <= 0L) {
+                throw SemaException("For loop step must be positive", stmt.line)
+            }
+            var cur = start
+            while (when (stmt.kind) {
+                    ForKind.UP_INCLUSIVE -> cur <= end
+                    ForKind.UP_EXCLUSIVE -> cur < end
+                    ForKind.DOWN_INCLUSIVE -> cur >= end
+                }
+            ) {
+                step()
+                val loopScope = EvalScope(scope)
+                loopScope.declare(stmt.varName, ConstValue.IntValue(ConstOps.mask(cur, stmt.type), stmt.type))
+                try {
+                    stmt.body.forEach { evalStmt(it, loopScope) }
+                } catch (_: ContinueSignal) {
+                    // advance loop counter
+                } catch (_: BreakSignal) {
+                    break
+                }
+                when (stmt.kind) {
+                    ForKind.UP_INCLUSIVE -> {
+                        if (end - cur < inc) break
+                        cur += inc
+                    }
+                    ForKind.UP_EXCLUSIVE -> {
+                        if (end - cur <= inc) break
+                        cur += inc
+                    }
+                    ForKind.DOWN_INCLUSIVE -> {
+                        if (cur - end < inc) break
+                        cur -= inc
+                    }
                 }
             }
         }

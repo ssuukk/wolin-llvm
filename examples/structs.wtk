@@ -101,10 +101,8 @@ fun main() {
     palette[2] = colors[2]
     palette[3] = mono
 
-    var i: ubyte = 0
-    while (i<4) {
+    for (i in 0 until 4) {
         // One call site, four possible implementations.
         println("${i} bor=${palette[i].borderValue()} bac=${palette[i].backgroundValue()}")
-        i++
     }
 }

@@ -237,6 +237,11 @@ when {                        // condition form: each condition is a bool
 }
 while (cond) { ... }
 do { ... } while (cond)
+for (i in 0..255) { ... }        // ascending inclusive (0 through 255)
+for (i in 0 until 40) { ... }    // ascending exclusive (0 through 39)
+for (i in 10 downTo 0) { ... }   // descending inclusive (10 down to 0)
+for (i in 0..255 step 2) { ... } // optional positive step on .., until, or downTo
+for (i: uword in 0..1000) { ... } // optional explicit integer type
 break
 continue
 return value
@@ -261,6 +266,23 @@ var code: ubyte = when (key) { 0x4C -> 1; 0x4F -> 2; else -> 0 }
   `break@name`, `continue@name`, `return@name` jump to the label `name`.
 - A label is a named point inside a function: references may be forward or
   backward, and labels are local to the function.
+- A `for` loop binds a read-only (`val`) integer loop variable scoped to the
+  loop body; bounds and `step` are evaluated once in the outer scope before
+  the loop starts, and `continue` advances the loop counter before the next
+  iteration check.
+- When the loop variable's type is omitted, it is inferred from the bounds
+  (`0..255` -> `ubyte`, `0..256` -> `uword`, `-5..5` -> `byte`,
+  `0 until hi` -> type of `hi`). Mixed non-literal bound types must be
+  converted explicitly. `step` has the loop variable's type and must be
+  positive (constant `step <= 0` is a compile error; a runtime `step <= 0`
+  skips the loop).
+- Inclusive end bounds (`a..b`, `a downTo b`) and `step` test remaining
+  distance before advancing, so `for (i in 0..255)` on `ubyte`,
+  `for (i in 0..65535)` on `uword`, `for (i in 10 downTo 0)`, and
+  `for (i in 250..255 step 10)` all terminate without wraparound.
+- Ranges (`..`, `until`, `downTo`, `step`) are `for`-loop syntax only;
+  standalone range values (`val r = 0..10`) and `in` checks (`x in 0..10`)
+  are rejected.
 
 ## Operators
 
@@ -1389,7 +1411,7 @@ Errors are `SemaException`s with a message that names the problem:
 
 | Message | Cause |
 |---|---|
-| `Unsupported construct: <name>` | a v1-rejected Kotlin construct; the name identifies it (`class C`, `elvis operator`, `for loop`, …). The full catalogue is pinned by `UnsupportedTest`. |
+| `Unsupported construct: <name>` | a v1-rejected Kotlin construct; the name identifies it (`class C`, `elvis operator`, `range expression`, …). The full catalogue is pinned by `UnsupportedTest`. |
 | `Attempt reassign X Y` | mixed operand types in arithmetic/comparison/bitwise/shift, or an assignment whose value has a different type |
 | `Shift count N is not less than the width W` | a constant shift count at or beyond the value's width |
 | `Shift count N is negative` | a negative shift count |
@@ -1495,6 +1517,8 @@ Errors are `SemaException`s with a message that names the problem:
 | `pad requires 1 positive integer byte count in 1..65535` | invalid byte count or arity in struct `pad(...)` |
 | `Unsupported construct: struct modifier '<kw>'` / `struct member '<name>'` / `struct annotation` | unsupported modifier, annotation, or non-`pad` member in a `struct` |
 | `Read-only CPU register binding X cannot have an initialiser` / `Invalid CPU register binding X` | `val x: T^CPU.*` with `= ...` or mismatched type/register |
+| `For loop variable must have an integer type, not X` / `For loop variable cannot have a fixed address` | non-integer, nullable, or `^addr` type on a `for` loop variable |
+| `For loop step must be positive` | constant `step <= 0` in a `for` loop |
 
 ## Semantics notes — where v1 differs from the old Wolin
 
