@@ -515,4 +515,19 @@ class GoldenIrTest {
         assertTrue(ir.contains("@\"t.G\" = global i16 4096"), ir)
         assertFalse(ir.contains("store i16 4096"), "the folded global must not need a runtime store:\n$ir")
     }
+
+    @Test fun `nested short-circuit logical ops name the inner merge block in phi`() {
+        val ir = CompilerPipeline().compileToIr(
+            """
+            fun f(a: bool, b: ubyte): bool {
+                return a && (b == 0x0d || b == 0x0a)
+            }
+            """.trimIndent(),
+            "t.wtk",
+        )
+        // The outer `&&` phi must reference the inner `||`'s merge block (`bb2`),
+        // not `%short.true` (which branches into the inner `||` rather than `short.end`).
+        assertTrue(ir.contains("phi i1 [ false, %short.false ], [ %v"), ir)
+        assertFalse(ir.contains("[ false, %short.false ], [ %v") && ir.contains(", %short.true ]"), ir)
+    }
 }

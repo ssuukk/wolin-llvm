@@ -135,9 +135,8 @@ trait Reader : Channel {
         return count
     }
 
-    // Read up to `maxLen - 1` bytes until EOF/error, always NUL-terminating when `maxLen > 0`.
-    // Returns bytes stored (excluding NUL). If `!isEof()`, call again for the next chunk.
-    fun readString(buf: ubyte[], maxLen: uword): uword {
+    // Shared bounded delimited read helper for `readString`, `readLine`, and `readUntil`.
+    fun readDelimited(buf: ubyte[], maxLen: uword, stopCrLf: bool, hasDelim: bool, delim: ubyte): uword {
         if (maxLen == 0) {
             return 0
         }
@@ -148,58 +147,35 @@ trait Reader : Channel {
             if (ch < 0) {
                 break
             }
-            buf[count] = ch.toUbyte()
+            val b: ubyte = ch.toUbyte()
+            if (stopCrLf && (b == 0x0d || b == 0x0a)) {
+                break
+            }
+            if (hasDelim && b == delim) {
+                break
+            }
+            buf[count] = b
             count++
         }
         buf[count] = 0
         return count
+    }
+
+    // Read up to `maxLen - 1` bytes until EOF/error, always NUL-terminating when `maxLen > 0`.
+    // Returns bytes stored (excluding NUL). If `!isEof()`, call again for the next chunk.
+    fun readString(buf: ubyte[], maxLen: uword): uword {
+        return this.readDelimited(buf, maxLen, false, false, 0)
     }
 
     // Read up to `maxLen - 1` bytes stopping at CR (`0x0D`), LF (`0x0A`), EOF, or error.
     // Consumes the CR/LF terminator without storing it and always NUL-terminates.
     fun readLine(buf: ubyte[], maxLen: uword): uword {
-        if (maxLen == 0) {
-            return 0
-        }
-        val limit: uword = maxLen - 1
-        var count: uword = 0
-        while (count < limit) {
-            val ch: word = this.readByte()
-            if (ch < 0) {
-                break
-            }
-            val b: ubyte = ch.toUbyte()
-            if (b == 0x0d || b == 0x0a) {
-                break
-            }
-            buf[count] = b
-            count++
-        }
-        buf[count] = 0
-        return count
+        return this.readDelimited(buf, maxLen, true, false, 0)
     }
 
     // Read up to `maxLen - 1` bytes stopping at `delim` (consuming `delim`), EOF, or error.
     fun readUntil(buf: ubyte[], maxLen: uword, delim: ubyte): uword {
-        if (maxLen == 0) {
-            return 0
-        }
-        val limit: uword = maxLen - 1
-        var count: uword = 0
-        while (count < limit) {
-            val ch: word = this.readByte()
-            if (ch < 0) {
-                break
-            }
-            val b: ubyte = ch.toUbyte()
-            if (b == delim) {
-                break
-            }
-            buf[count] = b
-            count++
-        }
-        buf[count] = 0
-        return count
+        return this.readDelimited(buf, maxLen, false, true, delim)
     }
 
     // Discard up to `count` bytes and return the actual number of bytes skipped.
@@ -265,44 +241,34 @@ trait Writer : Channel {
         return count
     }
 
+    // Append CR (and optional LF) when the preceding string write completed without error.
+    fun finishNewline(count: uword, complete: bool, sendLf: bool): uword {
+        if (!complete || !this.writeByte(0x0d)) {
+            return count
+        }
+        var total: uword = count + 1
+        if (sendLf && this.writeByte(0x0a)) {
+            total++
+        }
+        return total
+    }
+
     // Write `s` followed by a PETSCII/C64 newline (`0x0D`); returns total bytes written.
     fun writeLine(s: string): uword {
         val count: uword = this.writeString(s)
-        if (s[count] != 0) {
-            return count
-        }
-        if (this.writeByte(0x0d)) {
-            return count + 1
-        }
-        return count
+        return this.finishNewline(count, s[count] == 0, false)
     }
 
     // Write NUL-terminated `buf` followed by `0x0D`; returns total bytes written.
     fun writeLine(buf: ubyte[], maxLen: uword): uword {
         val count: uword = this.writeString(buf, maxLen)
-        if (count < maxLen && buf[count] != 0) {
-            return count
-        }
-        if (this.writeByte(0x0d)) {
-            return count + 1
-        }
-        return count
+        return this.finishNewline(count, count >= maxLen || buf[count] == 0, false)
     }
 
     // Write `s` followed by CRLF (`0x0D`, `0x0A`); returns total bytes written.
     fun writeCrLf(s: string): uword {
-        var count: uword = this.writeString(s)
-        if (s[count] != 0) {
-            return count
-        }
-        if (!this.writeByte(0x0d)) {
-            return count
-        }
-        count++
-        if (this.writeByte(0x0a)) {
-            count++
-        }
-        return count
+        val count: uword = this.writeString(s)
+        return this.finishNewline(count, s[count] == 0, true)
     }
 }
 
@@ -365,6 +331,131 @@ struct File {
 }
 
 impl File {
+    fun failOpen(err: IoError): bool {
+        this.lastErr = err
+        this.opened = false
+        this.eofReached = false
+        this.lfn = 0
+        return false
+    }
+
+    fun allocLfnForOpen(): ubyte {
+        if (this.opened) {
+            this.lastErr = IoError.ALREADY_OPEN
+            return 0
+        }
+        val freeLfn: ubyte = ioAllocLfn()
+        if (freeLfn == 0) {
+            this.lastErr = IoError.NO_FREE_LFN
+            return 0
+        }
+        return freeLfn
+    }
+
+    // Read one byte via KERNAL CHRIN and update `lastStatus`, `eofReached`, and `lastErr`.
+    // Returns `0..255` for a valid byte (even when EOI is latched), or `-1` on error.
+    fun readKernalByte(): word {
+        val b: ubyte = chrin()
+        val st: IoStatus = readst()
+        this.lastStatus = st
+        if ((st & IoStatus.ERR_MASK) != 0) {
+            this.eofReached = true
+            this.lastErr = IoError.READ
+            return -1
+        }
+        if ((st & IoStatus.EOI) != 0) {
+            this.eofReached = true
+        }
+        return b.toUword().toWord()
+    }
+
+    // Write one byte via KERNAL CHROUT and update `lastStatus` and `lastErr`.
+    fun writeKernalByte(b: ubyte): bool {
+        chrout(b)
+        val st: IoStatus = readst()
+        this.lastStatus = st
+        if ((st & IoStatus.ERR_MASK) != 0) {
+            this.lastErr = IoError.WRITE
+            return false
+        }
+        return true
+    }
+
+    fun emptyWriteResult(): uword {
+        if (!this.opened) {
+            this.lastErr = IoError.NOT_OPEN
+            return 0
+        }
+        this.eofReached = false
+        return 0
+    }
+
+    fun finishKernalLine(startCount: uword, ok: bool, appendLf: bool): uword {
+        var count: uword = startCount
+        if (ok && this.writeKernalByte(0x0d)) {
+            count++
+            if (appendLf) {
+                if (this.writeKernalByte(0x0a)) {
+                    count++
+                    this.eofReached = false
+                }
+            } else {
+                this.eofReached = false
+            }
+        }
+        clrchn()
+        return count
+    }
+
+    fun readFileDelimited(buf: ubyte[], maxLen: uword, stopCrLf: bool, hasDelim: bool, delim: ubyte): uword {
+        if (maxLen == 0) {
+            return 0
+        }
+        if (!this.beginInput()) {
+            buf[0] = 0
+            return 0
+        }
+        val limit: uword = maxLen - 1
+        var count: uword = 0
+        while (count < limit) {
+            val ch: word = this.readKernalByte()
+            if (ch < 0) {
+                break
+            }
+            val b: ubyte = ch.toUbyte()
+            if (stopCrLf && (b == 0x0d || b == 0x0a)) {
+                break
+            }
+            if (hasDelim && b == delim) {
+                break
+            }
+            buf[count] = b
+            count++
+            if (this.eofReached) {
+                break
+            }
+        }
+        clrchn()
+        buf[count] = 0
+        return count
+    }
+
+    fun writeKernalLineStr(s: string, appendLf: bool): uword {
+        if (!this.beginOutput()) {
+            return 0
+        }
+        var count: uword = 0
+        var ok: bool = true
+        while (count < 0xffff && s[count] != 0) {
+            if (!this.writeKernalByte(s[count])) {
+                ok = false
+                break
+            }
+            count++
+        }
+        return this.finishKernalLine(count, ok, appendLf)
+    }
+
     // Low-level open using explicit `lfn`, `dev`, `sa`, and raw pointer `nameAddr`
     // of `len` bytes. Uses KERNAL SETNAM + KOPEN for `len <= 255`. For IEC
     // devices (`dev >= 4`) with names > 255 bytes (such as long Meatloaf URLs),
@@ -394,11 +485,7 @@ impl File {
         val code: ubyte = kopen(kErr)
         if (kErr) {
             this.lastStatus = readst()
-            this.lastErr = if (code != 0) code else IoError.DEV_NOT_PRESENT
-            this.opened = false
-            this.eofReached = false
-            this.lfn = 0
-            return false
+            return this.failOpen(if (code != 0) code else IoError.DEV_NOT_PRESENT)
         }
         if (len > 255) {
             ioClearKernalStatus()
@@ -420,11 +507,7 @@ impl File {
             if ((st & IoStatus.ERR_MASK) != 0) {
                 close(lfn)
                 this.lastStatus = st
-                this.lastErr = if ((st & IoStatus.DEV_NOT_PRESENT) != 0) IoError.DEV_NOT_PRESENT else IoError.WRITE
-                this.opened = false
-                this.eofReached = false
-                this.lfn = 0
-                return false
+                return this.failOpen(if ((st & IoStatus.DEV_NOT_PRESENT) != 0) IoError.DEV_NOT_PRESENT else IoError.WRITE)
             }
         }
         this.lfn = lfn
@@ -445,13 +528,8 @@ impl File {
 
     // Open a file or URL, automatically choosing a free LFN from KERNAL tables.
     fun open(dev: IoDevice, sa: SecondaryAddr, name: string): bool {
-        if (this.opened) {
-            this.lastErr = IoError.ALREADY_OPEN
-            return false
-        }
-        val freeLfn: ubyte = ioAllocLfn()
+        val freeLfn: ubyte = this.allocLfnForOpen()
         if (freeLfn == 0) {
-            this.lastErr = IoError.NO_FREE_LFN
             return false
         }
         return this.open(freeLfn, dev, sa, name)
@@ -465,13 +543,8 @@ impl File {
 
     // Open using a mutable `ubyte[]` filename/URL buffer (auto-allocated LFN).
     fun open(dev: IoDevice, sa: SecondaryAddr, name: ubyte[], maxLen: uword): bool {
-        if (this.opened) {
-            this.lastErr = IoError.ALREADY_OPEN
-            return false
-        }
-        val freeLfn: ubyte = ioAllocLfn()
+        val freeLfn: ubyte = this.allocLfnForOpen()
         if (freeLfn == 0) {
-            this.lastErr = IoError.NO_FREE_LFN
             return false
         }
         return this.open(freeLfn, dev, sa, name, maxLen)
@@ -563,20 +636,9 @@ impl File : IoStream {
         if (!this.beginInput()) {
             return -1
         }
-        val b: ubyte = chrin()
-        val st: IoStatus = readst()
+        val ch: word = this.readKernalByte()
         clrchn()
-        this.lastStatus = st
-        if ((st & IoStatus.ERR_MASK) != 0) {
-            this.eofReached = true
-            this.lastErr = IoError.READ
-            return -1
-        }
-        // EOI (bit 6) accompanies the last valid byte; latch EOF for the next read.
-        if ((st & IoStatus.EOI) != 0) {
-            this.eofReached = true
-        }
-        return b.toUword().toWord()
+        return ch
     }
 
     fun readBytes(buf: ubyte[], maxLen: uword): uword {
@@ -585,18 +647,13 @@ impl File : IoStream {
         }
         var count: uword = 0
         while (count < maxLen) {
-            val b: ubyte = chrin()
-            val st: IoStatus = readst()
-            this.lastStatus = st
-            if ((st & IoStatus.ERR_MASK) != 0) {
-                this.eofReached = true
-                this.lastErr = IoError.READ
+            val ch: word = this.readKernalByte()
+            if (ch < 0) {
                 break
             }
-            buf[count] = b
+            buf[count] = ch.toUbyte()
             count++
-            if ((st & IoStatus.EOI) != 0) {
-                this.eofReached = true
+            if (this.eofReached) {
                 break
             }
         }
@@ -621,75 +678,11 @@ impl File : IoStream {
     }
 
     fun readLine(buf: ubyte[], maxLen: uword): uword {
-        if (maxLen == 0) {
-            return 0
-        }
-        if (!this.beginInput()) {
-            buf[0] = 0
-            return 0
-        }
-        val limit: uword = maxLen - 1
-        var count: uword = 0
-        while (count < limit) {
-            val b: ubyte = chrin()
-            val st: IoStatus = readst()
-            this.lastStatus = st
-            if ((st & IoStatus.ERR_MASK) != 0) {
-                this.eofReached = true
-                this.lastErr = IoError.READ
-                break
-            }
-            if ((st & IoStatus.EOI) != 0) {
-                this.eofReached = true
-            }
-            if (b == 0x0d || b == 0x0a) {
-                break
-            }
-            buf[count] = b
-            count++
-            if (this.eofReached) {
-                break
-            }
-        }
-        clrchn()
-        buf[count] = 0
-        return count
+        return this.readFileDelimited(buf, maxLen, true, false, 0)
     }
 
     fun readUntil(buf: ubyte[], maxLen: uword, delim: ubyte): uword {
-        if (maxLen == 0) {
-            return 0
-        }
-        if (!this.beginInput()) {
-            buf[0] = 0
-            return 0
-        }
-        val limit: uword = maxLen - 1
-        var count: uword = 0
-        while (count < limit) {
-            val b: ubyte = chrin()
-            val st: IoStatus = readst()
-            this.lastStatus = st
-            if ((st & IoStatus.ERR_MASK) != 0) {
-                this.eofReached = true
-                this.lastErr = IoError.READ
-                break
-            }
-            if ((st & IoStatus.EOI) != 0) {
-                this.eofReached = true
-            }
-            if (b == delim) {
-                break
-            }
-            buf[count] = b
-            count++
-            if (this.eofReached) {
-                break
-            }
-        }
-        clrchn()
-        buf[count] = 0
-        return count
+        return this.readFileDelimited(buf, maxLen, false, true, delim)
     }
 
     fun skip(count: uword): uword {
@@ -698,17 +691,11 @@ impl File : IoStream {
         }
         var skipped: uword = 0
         while (skipped < count) {
-            val dummy: ubyte = chrin()
-            val st: IoStatus = readst()
-            this.lastStatus = st
-            if ((st & IoStatus.ERR_MASK) != 0) {
-                this.eofReached = true
-                this.lastErr = IoError.READ
+            if (this.readKernalByte() < 0) {
                 break
             }
             skipped++
-            if ((st & IoStatus.EOI) != 0) {
-                this.eofReached = true
+            if (this.eofReached) {
                 break
             }
         }
@@ -722,17 +709,11 @@ impl File : IoStream {
         }
         var count: uword = 0
         while (true) {
-            val dummy: ubyte = chrin()
-            val st: IoStatus = readst()
-            this.lastStatus = st
-            if ((st & IoStatus.ERR_MASK) != 0) {
-                this.eofReached = true
-                this.lastErr = IoError.READ
+            if (this.readKernalByte() < 0) {
                 break
             }
             count++
-            if ((st & IoStatus.EOI) != 0) {
-                this.eofReached = true
+            if (this.eofReached) {
                 break
             }
         }
@@ -744,12 +725,9 @@ impl File : IoStream {
         if (!this.beginOutput()) {
             return false
         }
-        chrout(b)
-        val st: IoStatus = readst()
+        val ok: bool = this.writeKernalByte(b)
         clrchn()
-        this.lastStatus = st
-        if ((st & IoStatus.ERR_MASK) != 0) {
-            this.lastErr = IoError.WRITE
+        if (!ok) {
             return false
         }
         // Writing on a bidirectional channel starts a new response phase.
@@ -759,23 +737,14 @@ impl File : IoStream {
 
     fun writeBytes(buf: ubyte[], len: uword): uword {
         if (len == 0) {
-            if (!this.opened) {
-                this.lastErr = IoError.NOT_OPEN
-                return 0
-            }
-            this.eofReached = false
-            return 0
+            return this.emptyWriteResult()
         }
         if (!this.beginOutput()) {
             return 0
         }
         var count: uword = 0
         while (count < len) {
-            chrout(buf[count])
-            val st: IoStatus = readst()
-            this.lastStatus = st
-            if ((st & IoStatus.ERR_MASK) != 0) {
-                this.lastErr = IoError.WRITE
+            if (!this.writeKernalByte(buf[count])) {
                 break
             }
             count++
@@ -789,23 +758,14 @@ impl File : IoStream {
 
     fun writeString(s: string): uword {
         if (s[0] == 0) {
-            if (!this.opened) {
-                this.lastErr = IoError.NOT_OPEN
-                return 0
-            }
-            this.eofReached = false
-            return 0
+            return this.emptyWriteResult()
         }
         if (!this.beginOutput()) {
             return 0
         }
         var count: uword = 0
         while (count < 0xffff && s[count] != 0) {
-            chrout(s[count])
-            val st: IoStatus = readst()
-            this.lastStatus = st
-            if ((st & IoStatus.ERR_MASK) != 0) {
-                this.lastErr = IoError.WRITE
+            if (!this.writeKernalByte(s[count])) {
                 break
             }
             count++
@@ -819,23 +779,14 @@ impl File : IoStream {
 
     fun writeString(buf: ubyte[], maxLen: uword): uword {
         if (maxLen == 0 || buf[0] == 0) {
-            if (!this.opened) {
-                this.lastErr = IoError.NOT_OPEN
-                return 0
-            }
-            this.eofReached = false
-            return 0
+            return this.emptyWriteResult()
         }
         if (!this.beginOutput()) {
             return 0
         }
         var count: uword = 0
         while (count < maxLen && buf[count] != 0) {
-            chrout(buf[count])
-            val st: IoStatus = readst()
-            this.lastStatus = st
-            if ((st & IoStatus.ERR_MASK) != 0) {
-                this.lastErr = IoError.WRITE
+            if (!this.writeKernalByte(buf[count])) {
                 break
             }
             count++
@@ -848,35 +799,7 @@ impl File : IoStream {
     }
 
     fun writeLine(s: string): uword {
-        if (!this.beginOutput()) {
-            return 0
-        }
-        var count: uword = 0
-        var failed: bool = false
-        while (count < 0xffff && s[count] != 0) {
-            chrout(s[count])
-            val st: IoStatus = readst()
-            this.lastStatus = st
-            if ((st & IoStatus.ERR_MASK) != 0) {
-                this.lastErr = IoError.WRITE
-                failed = true
-                break
-            }
-            count++
-        }
-        if (!failed) {
-            chrout(0x0d)
-            val st: IoStatus = readst()
-            this.lastStatus = st
-            if ((st & IoStatus.ERR_MASK) != 0) {
-                this.lastErr = IoError.WRITE
-            } else {
-                count++
-                this.eofReached = false
-            }
-        }
-        clrchn()
-        return count
+        return this.writeKernalLineStr(s, false)
     }
 
     fun writeLine(buf: ubyte[], maxLen: uword): uword {
@@ -884,74 +807,19 @@ impl File : IoStream {
             return 0
         }
         var count: uword = 0
-        var failed: bool = false
+        var ok: bool = true
         while (count < maxLen && buf[count] != 0) {
-            chrout(buf[count])
-            val st: IoStatus = readst()
-            this.lastStatus = st
-            if ((st & IoStatus.ERR_MASK) != 0) {
-                this.lastErr = IoError.WRITE
-                failed = true
+            if (!this.writeKernalByte(buf[count])) {
+                ok = false
                 break
             }
             count++
         }
-        if (!failed) {
-            chrout(0x0d)
-            val st: IoStatus = readst()
-            this.lastStatus = st
-            if ((st & IoStatus.ERR_MASK) != 0) {
-                this.lastErr = IoError.WRITE
-            } else {
-                count++
-                this.eofReached = false
-            }
-        }
-        clrchn()
-        return count
+        return this.finishKernalLine(count, ok, false)
     }
 
     fun writeCrLf(s: string): uword {
-        if (!this.beginOutput()) {
-            return 0
-        }
-        var count: uword = 0
-        var failed: bool = false
-        while (count < 0xffff && s[count] != 0) {
-            chrout(s[count])
-            val st: IoStatus = readst()
-            this.lastStatus = st
-            if ((st & IoStatus.ERR_MASK) != 0) {
-                this.lastErr = IoError.WRITE
-                failed = true
-                break
-            }
-            count++
-        }
-        if (!failed) {
-            chrout(0x0d)
-            val st1: IoStatus = readst()
-            this.lastStatus = st1
-            if ((st1 & IoStatus.ERR_MASK) != 0) {
-                this.lastErr = IoError.WRITE
-                failed = true
-            } else {
-                count++
-            }
-        }
-        if (!failed) {
-            chrout(0x0a)
-            val st2: IoStatus = readst()
-            this.lastStatus = st2
-            if ((st2 & IoStatus.ERR_MASK) != 0) {
-                this.lastErr = IoError.WRITE
-            } else {
-                count++
-                this.eofReached = false
-            }
-        }
-        clrchn()
-        return count
+        return this.writeKernalLineStr(s, true)
     }
 }
 

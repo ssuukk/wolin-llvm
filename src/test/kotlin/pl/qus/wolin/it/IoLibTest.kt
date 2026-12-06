@@ -172,7 +172,7 @@ class IoLibTest {
                 out[21] = if (bEof < 0) 1 else 0
                 out[22] = if (r.isEof()) 1 else 0
 
-                // Capacity overflow sets IO_ERR_FULL and clearError clears it
+                // Capacity overflow sets IoError.FULL and clearError clears it
                 ms.reset()
                 var fullCount: uword = ms.writeString("0123456789abcdefX")
                 putWord(23, fullCount)
@@ -197,8 +197,8 @@ class IoLibTest {
         assertEquals(1, byteAt(mem, 20))   // valid 42 byte
         assertEquals(1, byteAt(mem, 21))   // EOF returns -1
         assertEquals(1, byteAt(mem, 22))
-        assertEquals(16, wordAt(mem, 23))  // filled 16 bytes before IO_ERR_FULL
-        assertEquals(17, byteAt(mem, 25))  // IO_ERR_FULL
+        assertEquals(16, wordAt(mem, 23))  // filled 16 bytes before IoError.FULL
+        assertEquals(17, byteAt(mem, 25))  // IoError.FULL
         assertEquals(0, byteAt(mem, 26))   // cleared
     }
 
@@ -213,24 +213,24 @@ class IoLibTest {
                 var buf: ubyte[16]
             """.trimIndent(),
             mainBody = """
-                // 1. Open on absent device 12 fails cleanly with IO_ERR_DEV_NOT_PRESENT
-                out[0] = if (f.open(12, SA_DATA, "test")) 1 else 0
+                // 1. Open on absent device 12 fails cleanly with IoError.DEV_NOT_PRESENT
+                out[0] = if (f.open(12, SecondaryAddr.DATA, "test")) 1 else 0
                 out[1] = if (f.isOpen()) 1 else 0
                 out[2] = f.error()
 
-                // 2. Oversized filename (>255 bytes) on non-IEC dev (<4) fails with IO_ERR_NAME_TOO_LONG,
-                //    while on IEC dev (>=4) it uses LISTEN/SECOND/CIOUT (so absent dev 12 yields IO_ERR_DEV_NOT_PRESENT)
+                // 2. Oversized filename (>255 bytes) on non-IEC dev (<4) fails with IoError.NAME_TOO_LONG,
+                //    while on IEC dev (>=4) it uses LISTEN/SECOND/CIOUT (so absent dev 12 yields IoError.DEV_NOT_PRESENT)
                 f.clearError()
-                out[3] = if (f.open(DEV_KEYBOARD, SA_DATA, "$tooLongName")) 1 else 0
+                out[3] = if (f.open(IoDevice.KEYBOARD, SecondaryAddr.DATA, "$tooLongName")) 1 else 0
                 out[4] = f.error()
                 f.clearError()
-                val okLongIec: bool = f.open(12, SA_DATA, "$tooLongName")
+                val okLongIec: bool = f.open(12, SecondaryAddr.DATA, "$tooLongName")
                 out[15] = if (okLongIec) 1 else 0
                 out[16] = f.error()
 
                 // 3. Explicit LFN 0 rejected
                 f.clearError()
-                out[5] = if (f.open(0, 12, SA_DATA, "a")) 1 else 0
+                out[5] = if (f.open(0, 12, SecondaryAddr.DATA, "a")) 1 else 0
                 out[6] = f.error()
 
                 // 4. Trait ops on closed File fail cleanly
@@ -244,7 +244,7 @@ class IoLibTest {
                 out[10] = if (io.close()) 1 else 0
 
                 // 5. Open missing file on VICE virtual drive 8 -> readByte detects EOF/error
-                out[11] = if (f.open(DEV_DISK, SA_DATA, "no_such_file_xyz")) 1 else 0
+                out[11] = if (f.open(IoDevice.DISK, SecondaryAddr.DATA, "no_such_file_xyz")) 1 else 0
                 val missingByte: word = io.readByte()
                 out[12] = if (missingByte < 0) 1 else 0
                 out[13] = if (io.isEof()) 1 else 0
@@ -258,13 +258,13 @@ class IoLibTest {
         )
         assertEquals(0, byteAt(mem, 0))
         assertEquals(0, byteAt(mem, 1))
-        assertEquals(5, byteAt(mem, 2))  // IO_ERR_DEV_NOT_PRESENT
+        assertEquals(5, byteAt(mem, 2))  // IoError.DEV_NOT_PRESENT
         assertEquals(0, byteAt(mem, 3))
-        assertEquals(11, byteAt(mem, 4)) // IO_ERR_NAME_TOO_LONG
+        assertEquals(11, byteAt(mem, 4)) // IoError.NAME_TOO_LONG
         assertEquals(0, byteAt(mem, 5))
-        assertEquals(16, byteAt(mem, 6)) // IO_ERR_BAD_ARG
+        assertEquals(16, byteAt(mem, 6)) // IoError.BAD_ARG
         assertEquals(1, byteAt(mem, 7))
-        assertEquals(3, byteAt(mem, 8))  // IO_ERR_NOT_OPEN
+        assertEquals(3, byteAt(mem, 8))  // IoError.NOT_OPEN
         assertEquals(0, byteAt(mem, 9))
         assertEquals(1, byteAt(mem, 10)) // close() is idempotent
         assertEquals(1, byteAt(mem, 11)) // VICE autostart attaches dir as dev 8
@@ -287,8 +287,8 @@ class IoLibTest {
             """.trimIndent(),
             mainBody = """
                 // Open two files on VICE's idle drive 8 (distinct LFNs auto-allocated)
-                val ok1: bool = f1.open(DEV_DISK, 2, nameBuf, 16)
-                val ok2: bool = f2.open(DEV_DISK, 3, "second")
+                val ok1: bool = f1.open(IoDevice.DISK, 2, nameBuf, 16)
+                val ok2: bool = f2.open(IoDevice.DISK, 3, "second")
                 out[0] = if (ok1 && ok2) 1 else 0
                 out[1] = f1.lfn
                 out[2] = f2.lfn
@@ -296,7 +296,7 @@ class IoLibTest {
 
                 // Closing f1 frees LFN 1 so opening f1 again reuses LFN 1
                 val c1: bool = f1.close()
-                val ok1Again: bool = f1.open(DEV_DISK, 4, "reused")
+                val ok1Again: bool = f1.open(IoDevice.DISK, 4, "reused")
                 out[4] = if (c1 && ok1Again) 1 else 0
                 out[5] = f1.lfn
 

@@ -1376,8 +1376,8 @@ wolinc stdlib/c64/kernal.wtk stdlib/c64/petscii.wtk stdlib/c64/vic.wtk stdlib/c6
     explicit LFN, `string` or `ubyte[]` name; uses `SETNAM` up to 255 bytes and
     direct IEC `LISTEN`/`SECOND`/`CIOUT` for longer names/URLs on `dev >= 4`),
     safe per-op `chkin`/`chkout` + `clrchn`, `$0090` status clearing,
-    EOI-on-last-byte tracking, and `IO_ST_*` / `IO_ERR_*` / `DEV_*` / `SA_*`
-    constants.
+    EOI-on-last-byte tracking, and `IoStatus`, `IoError`, `IoDevice`, and
+    `SecondaryAddr` named enums.
   - `MemStream` (`impl MemStream : IoStream`) over a RAM buffer via `peek`/`poke`,
     plus `copyStream(src: Reader, dst: Writer, buf, bufSize)`.
 - `wolin/meatloaf.wtk` (`package wolin`, requires `wolin/io.wtk` and

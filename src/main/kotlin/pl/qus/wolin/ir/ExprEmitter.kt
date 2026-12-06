@@ -807,10 +807,13 @@ class ExprEmitter(
         stmt.unconditionalBranch(endL)
         stmt.openReserved(evalSide)
         val r = emit(e.right)
+        // `e.right` may contain control flow (nested `&&`/`||`, `if`, `when`),
+        // so the phi must name the block that actually branches to `endL`.
+        val evalBlock = b.block()
         stmt.unconditionalBranch(endL)
         stmt.openReserved(endL)
         val shortValue = if (e.op == "&&") "false" else "true"
-        return b.phi(IrType.I1, listOf(IrValue(shortValue, IrType.I1) to shortSide, r to evalSide))
+        return b.phi(IrType.I1, listOf(IrValue(shortValue, IrType.I1) to shortSide, r to evalBlock))
     }
 
     // ---- assignment -------------------------------------------------------

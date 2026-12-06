@@ -74,7 +74,7 @@ class MeatloafLibTest {
             var tx: MemStream
             var rx: MemStream
             var opened: bool = false
-            var lastErr: ubyte = 0
+            var lastErr: IoError = IoError.OK
         }
 
         impl MockStream {
@@ -82,7 +82,7 @@ class MeatloafLibTest {
                 this.tx.attach(txAddr, txCap)
                 this.rx.attachRead(rxAddr, rxLen)
                 this.opened = true
-                this.lastErr = IO_OK
+                this.lastErr = IoError.OK
             }
         }
 
@@ -93,22 +93,22 @@ class MeatloafLibTest {
             }
             fun isOpen(): bool { return this.opened }
             fun isEof(): bool { return this.rx.isEof() }
-            fun status(): ubyte { return this.rx.status() }
-            fun error(): ubyte { return this.lastErr }
+            fun status(): IoStatus { return this.rx.status() }
+            fun error(): IoError { return this.lastErr }
             fun clearError() {
-                this.lastErr = IO_OK
+                this.lastErr = IoError.OK
                 this.tx.clearError()
                 this.rx.clearError()
             }
             fun resetEof() { this.rx.resetEof() }
             fun readByte(): word {
-                if (!this.opened) { this.lastErr = IO_ERR_NOT_OPEN; return -1 }
+                if (!this.opened) { this.lastErr = IoError.NOT_OPEN; return -1 }
                 val v: word = this.rx.readByte()
                 if (this.rx.hasError()) { this.lastErr = this.rx.error() }
                 return v
             }
             fun writeByte(b: ubyte): bool {
-                if (!this.opened) { this.lastErr = IO_ERR_NOT_OPEN; return false }
+                if (!this.opened) { this.lastErr = IoError.NOT_OPEN; return false }
                 val ok: bool = this.tx.writeByte(b)
                 if (!ok) { this.lastErr = this.tx.error() }
                 return ok
@@ -261,7 +261,7 @@ class MeatloafLibTest {
             """.trimIndent(),
         )
         assertEquals(-100, signedWordAt(mem, 0)) // ML_HTTP_IO_ERR
-        assertEquals(3, byteAt(mem, 2))         // IO_ERR_NOT_OPEN
+        assertEquals(3, byteAt(mem, 2))         // IoError.NOT_OPEN
         assertEquals(-99, signedWordAt(mem, 3))  // ML_JSON_ERR
         assertEquals(6, wordAt(mem, 5))          // "ual123"
         assertEquals(0x55, byteAt(mem, 7))       // 'u'
