@@ -109,7 +109,8 @@ class TypeCheckerTest {
     }
 
     @Test fun `a literal out of range is rejected`() {
-        assertThrows<SemaException> { typeOf("var x = 100000") }
+        // 100000 fits udword; the first type gap is above 2^32 - 1.
+        assertThrows<SemaException> { typeOf("var x = 4294967296") }
     }
 
     @Test fun `an unknown variable is rejected`() {
@@ -256,9 +257,29 @@ class TypeCheckerTest {
         assertEquals(Types.byte, typeOfLast("fun f() { var w: word = -1; var b = w.toByte() }"))
     }
 
-    @Test fun `conversion rejects non-integer operands`() {
+    @Test fun `conversion rejects non-numeric operands`() {
         assertThrows<SemaException> { typeChecker("fun f() { var f: bool = true; var x = f.toByte() }") }
         assertThrows<SemaException> { typeChecker("fun f() { var s: string = \"\"; var x = s.toByte() }") }
+        assertThrows<SemaException> { typeChecker("fun f() { var f: float = 1.0; var x = true.toFloat() }") }
+    }
+
+    @Test fun `integer converts to float`() {
+        fun typeOfLast(src: String): WolinType =
+            typeChecker(src).functions[0].body.filterIsInstance<Ast.LocalDecl>().last().type
+        assertEquals(Types.float, typeOfLast("fun f() { var b: byte = -1; var x = b.toFloat() }"))
+        assertEquals(Types.float, typeOfLast("fun f() { var u: udword = 1; var x = u.toFloat() }"))
+        assertEquals(Types.float, typeOfLast("fun f() { var x: float = 1.5; var y = x.toFloat() }"))
+    }
+
+    @Test fun `float converts to each integer type`() {
+        fun typeOfLast(src: String): WolinType =
+            typeChecker(src).functions[0].body.filterIsInstance<Ast.LocalDecl>().last().type
+        assertEquals(Types.ubyte, typeOfLast("fun f() { var x: float = 1.5; var y = x.toUbyte() }"))
+        assertEquals(Types.byte, typeOfLast("fun f() { var x: float = 1.5; var y = x.toByte() }"))
+        assertEquals(Types.uword, typeOfLast("fun f() { var x: float = 1.5; var y = x.toUword() }"))
+        assertEquals(Types.word, typeOfLast("fun f() { var x: float = 1.5; var y = x.toWord() }"))
+        assertEquals(Types.udword, typeOfLast("fun f() { var x: float = 1.5; var y = x.toUdword() }"))
+        assertEquals(Types.dword, typeOfLast("fun f() { var x: float = 1.5; var y = x.toDword() }"))
     }
 
     @Test fun `a conversion of a later global reports the ordering error`() {

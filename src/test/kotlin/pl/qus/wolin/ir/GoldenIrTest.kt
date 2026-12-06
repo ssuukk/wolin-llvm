@@ -166,6 +166,75 @@ class GoldenIrTest {
         assertTrue(ir.contains("i8 44"), "the folded narrowing must truncate:\n$ir")
     }
 
+    @Test fun `integer to float emits sitofp and uitofp`() {
+        val src = """
+            fun f(): float {
+                var b: byte = -1
+                var u: ubyte = 255
+                return b.toFloat() + u.toFloat()
+            }
+        """.trimIndent()
+        val ir = CompilerPipeline().compileToIr(src, "t.wtk")
+        assertTrue(ir.contains("sitofp i8"), "signed integer conversion missing:\n$ir")
+        assertTrue(ir.contains("uitofp i8"), "unsigned integer conversion missing:\n$ir")
+    }
+
+    @Test fun `float to integer clamps before converting`() {
+        val src = """
+            fun f(): ubyte {
+                var x: float = 300.5
+                return x.toUbyte()
+            }
+        """.trimIndent()
+        val ir = CompilerPipeline().compileToIr(src, "t.wtk")
+        assertTrue(ir.contains("fcmp uno float"), "NaN check missing:\n$ir")
+        assertTrue(ir.contains("fcmp oge float"), "high clamp missing:\n$ir")
+        assertTrue(ir.contains("fptoui float"), "unsigned conversion missing:\n$ir")
+        assertTrue(ir.contains("trunc i32"), "narrowing missing:\n$ir")
+    }
+
+    @Test fun `float to 32-bit integer selects the exact maximum`() {
+        val src = """
+            fun f(): dword {
+                var x: float = 3.0e9
+                return x.toDword()
+            }
+        """.trimIndent()
+        val ir = CompilerPipeline().compileToIr(src, "t.wtk")
+        assertTrue(ir.contains("fptosi float"), ir)
+        assertTrue(ir.contains("i32 2147483647"), "exact maximum select missing:\n$ir")
+    }
+
+    @Test fun `float conversions fold in global initialisers`() {
+        val src = """
+            var f: float = 200.toFloat()
+            var b: byte = 3.9.toByte()
+            var u: ubyte = 300.5.toUbyte()
+            var mid: ubyte = 130.5.toUbyte()
+            var wide: uword = 40000.0.toUword()
+            fun main() { while (true) {} }
+        """.trimIndent()
+        val ir = CompilerPipeline().compileToIr(src, "t.wtk")
+        assertTrue(ir.contains("float 200.0"), "integer-to-float fold missing:\n$ir")
+        assertTrue(ir.contains("i8 3"), "fractional truncation missing:\n$ir")
+        assertTrue(ir.contains("i8 255"), "saturation missing:\n$ir")
+        assertTrue(ir.contains("i8 130"), "unsigned in-range fold missing:\n$ir")
+        assertTrue(ir.contains("i16 40000"), "unsigned wide fold missing:\n$ir")
+    }
+
+    @Test fun `float to 32-bit integer folds to the exact bound`() {
+        val src = """
+            var d: dword = 2147483648.0.toDword()
+            var u: udword = 4294967296.0.toUdword()
+            var mid: udword = 3000000000.0.toUdword()
+            fun main() { while (true) {} }
+        """.trimIndent()
+        val ir = CompilerPipeline().compileToIr(src, "t.wtk")
+        assertTrue(ir.contains("i32 2147483647"), "signed maximum missing:\n$ir")
+        assertTrue(ir.contains("i32 4294967295"), "unsigned maximum missing:\n$ir")
+        assertTrue(ir.contains("i32 3000000000"), "unsigned in-range fold missing:\n$ir")
+    }
+
     @Test fun `a conversion around an if-expression keeps the branches' locals`() {
         val src = """
             fun f(c: bool): word {

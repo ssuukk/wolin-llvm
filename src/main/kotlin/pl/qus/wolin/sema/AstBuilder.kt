@@ -730,7 +730,7 @@ class AstBuilder(private val baseDir: Path? = null) {
     }
 
     /**
-     * `b.toWord()` and friends: a dot call of one of the four conversion names
+     * `b.toWord()` and friends: a dot call of one of the conversion names
      * with no arguments and no type arguments, possibly chained
      * (`b.toUbyte().toUword()`). Anything else — other names, arguments, type
      * arguments, a trailing lambda, a safe call (`?.`), a non-identifier
@@ -756,6 +756,7 @@ class AstBuilder(private val baseDir: Path? = null) {
                 "toUword" -> Convert(current, Types.uword, Types.unit)
                 "toDword" -> Convert(current, Types.dword, Types.unit)
                 "toUdword" -> Convert(current, Types.udword, Types.unit)
+                "toFloat" -> Convert(current, Types.float, Types.unit)
                 "inv" -> UnaryOp("~", current, Types.unit, prefix = true)
                 else -> return null
             }

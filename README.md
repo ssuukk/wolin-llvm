@@ -188,12 +188,16 @@ is the value's type; a variable count is masked to the width.
 
 ### Conversions
 
-The four explicit conversions: `toByte()`, `toUbyte()`, `toWord()`,
-`toUword()`. They are the only way a value changes integer type — there is
-no implicit promotion. A conversion to the same width reinterprets the bits
-(no code is emitted), a widening one sign- or zero-extends according to the
-source's signedness, and a narrowing one truncates. Conversions chain, so
-`b.toUbyte().toUword()` widens in two steps.
+The explicit conversions: `toByte()`, `toUbyte()`, `toWord()`, `toUword()`,
+`toDword()`, `toUdword()`. They are the only way a value changes integer
+type — there is no implicit promotion. A conversion to the same width
+reinterprets the bits (no code is emitted), a widening one sign- or
+zero-extends according to the source's signedness, and a narrowing one
+truncates. Conversions chain, so `b.toUbyte().toUword()` widens in two steps.
+
+`toFloat()` converts any integer or float to `float`. The integer conversions
+also accept a `float` source: the value truncates toward zero, `NaN` becomes
+`0`, and out-of-range values saturate to the target bound.
 
 ### Two things that differ from the old Wolin
 

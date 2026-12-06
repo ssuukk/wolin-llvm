@@ -4101,14 +4101,17 @@ class TypeChecker {
     }
 
     /**
-     * An explicit conversion: the operand must be an integer, the result is the
-     * named target type. This is the only way a value changes integer type —
-     * there is no promotion anywhere else.
+     * An explicit conversion: the operand must be an integer or a float, the
+     * result is the named target type. This is the only way a value changes
+     * numeric type — there is no promotion anywhere else. Float-to-integer
+     * truncates and saturates; integer-to-float rounds per IEEE-754.
      */
     private fun checkConvert(expr: Convert): WolinType {
         val valueType = checkExpr(expr.value, null)
-        if (!valueType.isInteger) {
-            throw SemaException("${expr.to} conversion requires an integer, not $valueType")
+        val numericSource = valueType.isInteger || valueType.kind == TypeKind.FLOAT
+        val numericTarget = expr.to.isInteger || expr.to.kind == TypeKind.FLOAT
+        if (!numericSource || !numericTarget) {
+            throw SemaException("${expr.to} conversion requires an integer or float, not $valueType")
         }
         expr.type = expr.to
         return expr.type

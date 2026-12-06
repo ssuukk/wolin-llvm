@@ -56,6 +56,12 @@ truncates. They chain, so `b.toUbyte().toUword()` widens in two steps. A
 `byte` still cannot be assigned to a `word` variable or passed to a function
 expecting a `ubyte` without a conversion.
 
+`toFloat()` converts any integer or float value to `float`, and the integer
+conversions above also accept a `float` source. Integer-to-float rounds to
+nearest, ties to even. Float-to-integer truncates toward zero; `NaN` becomes
+`0`, and values outside the target range saturate to its minimum or maximum.
+`float.toFloat()` emits no code.
+
 **Splitting and joining words (`.lo`, `.hi`, `uword(hi, lo)`, `udword(hi, lo)`):**
 `uword` and `word` values expose read-only `.lo` and `.hi` properties of type
 `ubyte`; `udword` and `dword` values expose read-only `.lo` and `.hi`
@@ -144,7 +150,7 @@ fun f() {
   same package, or imported across files in any order), anonymous or named
   `enum` entries, constant-index reads from `const val` arrays, unary/binary
   arithmetic, bitwise, shift, comparison, and boolean operators, `.lo`/`.hi`,
-  `uword(hi, lo)`/`udword(hi, lo)`, `rol`/`ror`, and integer conversions.
+  `uword(hi, lo)`/`udword(hi, lo)`, `rol`/`ror`, and numeric conversions.
   Dependencies must be strictly constant (`var`, runtime `val`, parameters,
   functions, and calls are rejected).
 - At **file scope**, `const val` also supports **arrays** of scalar element
@@ -1317,9 +1323,9 @@ wolinc stdlib/c64/kernal.wtk stdlib/c64/petscii.wtk stdlib/c64/vic.wtk stdlib/c6
 - `wolin/math_float.wtk` (`package wolin`) — the same xorshift32 core with
   its own state. `seedRandomFloat(seed: udword)` seeds it and
   `randomFloat(): float` returns a uniform value in `[0, 1)` with 23
-  mantissa bits. No integer-to-float conversion or division is used: the
-  top 23 state bits are written as the significand of a float in `[1, 2)`
-  and `1.0` is subtracted. Not cryptographic.
+  mantissa bits. The generator uses no integer-to-float conversion or
+  division: the top 23 state bits are written as the significand of a float
+  in `[1, 2)` and `1.0` is subtracted. Not cryptographic.
 
 - `c64/kernal.wtk` (`package c64.kernal`) — kernal entry points as
   fixed-address declarations: `chrout^0xffd2(c: ubyte^CPU.A)` outputs the
@@ -1537,7 +1543,7 @@ Errors are `SemaException`s with a message that names the problem:
 | `Shift count N is negative` | a negative shift count |
 | `Value out of range` | a literal that does not fit its declared type |
 | `Unknown struct X` / `Unknown variable X` / `Unknown function X` | resolution failure |
-| `X conversion requires an integer, not Y` | a conversion (`to*()` or `inv()`) on a non-integer |
+| `X conversion requires an integer or float, not Y` | a conversion (`to*()`) on a non-numeric value |
 | `Operator ~ is not defined for X` | `~` applied to a non-integer type |
 | `rol expects 1 or 2 arguments, got N` / `ror expects 1 or 2 arguments, got N` | wrong argument count for `rol` / `ror` |
 | `rol requires an integer operand, not X` / `ror requires an integer operand, not X` | non-integer value passed to `rol` / `ror` |
@@ -1669,4 +1675,6 @@ Errors are `SemaException`s with a message that names the problem:
   `1 shl 8`.
 - **Signed types and explicit conversions.** `byte`, `word`, and `dword` are
   signed, and `toByte()`, `toUbyte()`, `toWord()`, `toUword()`, `toDword()`,
-  `toUdword()` are the only way a value changes integer type.
+  `toUdword()` are the only way a value changes integer type. `toFloat()`
+  converts an integer to `float`; the same integer conversions accept a
+  `float` source with truncation and saturation.

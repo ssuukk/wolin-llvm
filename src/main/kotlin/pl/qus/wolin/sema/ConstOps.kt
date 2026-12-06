@@ -67,10 +67,51 @@ internal object ConstOps {
         else -> null
     }
 
-    fun evalConvert(value: ConstValue, to: WolinType): ConstValue.IntValue? {
-        val v = value as? ConstValue.IntValue ?: return null
-        val src = signedOrUnsigned(v)
-        return ConstValue.IntValue(mask(src, to), to)
+    fun evalConvert(value: ConstValue, to: WolinType): ConstValue? = when {
+        value is ConstValue.IntValue && to.kind == TypeKind.FLOAT ->
+            ConstValue.FloatValue(signedOrUnsigned(value).toFloat().toDouble())
+        value is ConstValue.IntValue && to.isInteger ->
+            ConstValue.IntValue(mask(signedOrUnsigned(value), to), to)
+        value is ConstValue.FloatValue && to.kind == TypeKind.FLOAT -> value
+        value is ConstValue.FloatValue && to.isInteger ->
+            ConstValue.IntValue(floatToBits(value.value.toFloat(), to), to)
+        else -> null
+    }
+
+    /**
+     * Float to integer, matching the emitter: truncate toward zero, map NaN to
+     * zero, and saturate out-of-range values to the target bound.
+     */
+    private fun floatToBits(value: Float, to: WolinType): Long {
+        if (value.isNaN()) return 0L
+        val width = width(to)
+        val signed = isSigned(to)
+        val firstOut = when {
+            signed -> when (width) {
+                8 -> 128f
+                16 -> 32768f
+                else -> 2147483648f
+            }
+            else -> when (width) {
+                8 -> 256f
+                16 -> 65536f
+                else -> 4294967296f
+            }
+        }
+        val converted = if (signed) {
+            when {
+                value >= firstOut -> (1L shl (width - 1)) - 1
+                value < -firstOut -> -(1L shl (width - 1))
+                else -> value.toLong()
+            }
+        } else {
+            when {
+                value >= firstOut -> (1L shl width) - 1
+                value <= 0f -> 0L
+                else -> value.toLong()
+            }
+        }
+        return mask(converted, to)
     }
 
     fun evalArrayRead(array: ConstValue.ArrayValue, index: ConstValue.IntValue): ConstValue? {

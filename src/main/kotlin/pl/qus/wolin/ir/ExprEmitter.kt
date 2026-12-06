@@ -313,14 +313,31 @@ class ExprEmitter(
     }
 
     /**
-     * The explicit conversion: same width is a reinterpretation (no code),
-     * widening is `sext` for a signed source and `zext` for an unsigned one,
-     * narrowing is `trunc` (the low bits, no range check).
+     * The explicit conversion.
+     *
+     * Integer to integer: same width is a reinterpretation (no code), widening
+     * is `sext` for a signed source and `zext` for an unsigned one, narrowing
+     * is `trunc` (the low bits, no range check).
+     *
+     * Integer to float: `sitofp`/`uitofp`, IEEE-754 round-to-nearest-even.
+     *
+     * Float to integer: truncate toward zero, map NaN to zero, and saturate
+     * out-of-range values to the target bound (Kotlin `Float.toInt()`-style
+     * saturation, applied directly to the target type). The value is clamped
+     * in float before `fptosi`/`fptoui`, because an out-of-range conversion
+     * is poison.
      */
     private fun emitConvert(e: Convert): IrValue {
         val v = emit(e.value)
         val vty = v.type
         val tty = TypeMapper.ir(e.to)
+        if (vty == IrType.Float) {
+            return if (tty == IrType.Float) v else emitFloatToInt(v, e.to, tty)
+        }
+        if (tty == IrType.Float) {
+            val op = if (isUnsigned(e.value.type)) "uitofp" else "sitofp"
+            return b.instr(tty, "$op ${vty.llvmName()} ${v.name} to float")
+        }
         val srcBits = irBitWidth(vty)
         val dstBits = irBitWidth(tty)
         return when {
@@ -330,6 +347,60 @@ class ExprEmitter(
             else -> b.instr(tty, "trunc ${vty.llvmName()} ${v.name} to ${tty.llvmName()}")
         }
     }
+
+    /**
+     * Float to integer. Clamp NaN and the range in float, convert to i32,
+     * restore the exact 32-bit maximum the float clamp cannot represent, then
+     * narrow.
+     */
+    private fun emitFloatToInt(v: IrValue, target: WolinType, tty: IrType): IrValue {
+        val bits = irBitWidth(tty)
+        val signed = !isUnsigned(target)
+        val firstOut = when {
+            signed -> when (bits) {
+                8 -> 128f
+                16 -> 32768f
+                else -> 2147483648f
+            }
+            else -> when (bits) {
+                8 -> 256f
+                16 -> 65536f
+                else -> 4294967296f
+            }
+        }
+        // The largest float the target can represent. For 8/16-bit targets it
+        // is the exact maximum; for 32-bit targets it is one step below
+        // `firstOut`, and the exact maximum is selected after conversion.
+        val maxFloat = when (bits) {
+            8 -> if (signed) 127f else 255f
+            16 -> if (signed) 32767f else 65535f
+            else -> if (signed) 2147483520f else 4294967040f
+        }
+        val minFloat = if (signed) -firstOut else 0f
+        val maxInt = when (bits) {
+            8 -> if (signed) 127 else 255
+            16 -> if (signed) 32767 else 65535
+            else -> if (signed) 2147483647 else -1
+        }
+        val minConst = floatConst(minFloat)
+        val outConst = floatConst(firstOut)
+        val maxConst = floatConst(maxFloat)
+        val zero = floatConst(0f)
+        val lo = b.instr(IrType.I1, "fcmp olt float ${v.name}, ${minConst.name}")
+        val hi = b.instr(IrType.I1, "fcmp oge float ${v.name}, ${outConst.name}")
+        val nan = b.instr(IrType.I1, "fcmp uno float ${v.name}, ${v.name}")
+        var clamped = b.instr(IrType.Float, "select i1 ${lo.name}, float ${minConst.name}, float ${v.name}")
+        clamped = b.instr(IrType.Float, "select i1 ${hi.name}, float ${maxConst.name}, float ${clamped.name}")
+        clamped = b.instr(IrType.Float, "select i1 ${nan.name}, float ${zero.name}, float ${clamped.name}")
+        val op = if (signed) "fptosi" else "fptoui"
+        var converted = b.instr(IrType.I32, "$op float ${clamped.name} to i32")
+        if (bits == 32) {
+            converted = b.instr(IrType.I32, "select i1 ${hi.name}, i32 $maxInt, i32 ${converted.name}")
+        }
+        return if (bits == 32) converted else b.instr(tty, "trunc i32 ${converted.name} to ${tty.llvmName()}")
+    }
+
+    private fun floatConst(value: Float): IrValue = floatValue(value.toString())
 
     private fun irBitWidth(ty: IrType): Int = when (ty) {
         IrType.I8 -> 8
@@ -607,7 +678,11 @@ class ExprEmitter(
     private fun emitUnary(e: UnaryOp): IrValue = when (e.op) {
         "-" -> {
             val v = emit(e.operand)
-            b.instr(v.type, "sub ${v.type.llvmName()} 0, ${v.name}")
+            if (v.type == IrType.Float) {
+                b.instr(v.type, "fneg float ${v.name}")
+            } else {
+                b.instr(v.type, "sub ${v.type.llvmName()} 0, ${v.name}")
+            }
         }
         "+" -> emit(e.operand)
         "!" -> {
