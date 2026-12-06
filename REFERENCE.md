@@ -1257,11 +1257,11 @@ fun main() {
 
 ## Standard library
 
-Ten files ship in `stdlib/`; pass the ones you use on the command
+Eleven files ship in `stdlib/`; pass the ones you use on the command
 line before your own files:
 
 ```
-wolinc stdlib/c64/kernal.wtk stdlib/c64/vic.wtk stdlib/c64/sid.wtk stdlib/c64/cia.wtk stdlib/c64/ultimate.wtk stdlib/wolin/mem.wtk stdlib/wolin/screen.wtk stdlib/wolin/input.wtk myprog.wtk -o myprog.prg
+wolinc stdlib/c64/kernal.wtk stdlib/c64/vic.wtk stdlib/c64/sid.wtk stdlib/c64/cia.wtk stdlib/c64/ultimate.wtk stdlib/wolin/mem.wtk stdlib/wolin/screen.wtk stdlib/wolin/input.wtk stdlib/wolin/string.wtk myprog.wtk -o myprog.prg
 ```
 
 - `wolin/mem.wtk` (`package wolin`) — runtime memory access helpers built as
@@ -1287,6 +1287,31 @@ wolinc stdlib/c64/kernal.wtk stdlib/c64/vic.wtk stdlib/c64/sid.wtk stdlib/c64/ci
 - `wolin/input.wtk` (`package wolin`) — keyboard input built on the kernal:
   `waitKey(): ubyte` polls `getin` (`GETIN`, `$FFE4`) until a non-zero
   PETSCII byte arrives from the keyboard buffer and returns it.
+- `wolin/string.wtk` (`package wolin`) — safe, length-bounded operations for
+  NUL-terminated PETSCII strings (`string` and mutable `ubyte[]` views,
+  overloaded where inputs are read-only):
+  - `STR_NOT_FOUND` (`0xffff`) — sentinel returned by search functions.
+  - Length & emptiness: `strLen(s, maxLen)`, `strIsEmpty(s)`.
+  - Safe copy, slice, and concatenation (always NUL-terminated when `dstSize > 0`):
+    `strCopy(dst, src, dstSize)`, `strCopyN(dst, src, count, dstSize)`,
+    `strCat(dst, src, dstSize)`, `strSub(dst, src, start, count, dstSize)`.
+  - Bounded comparison & equality (`-1`/`0`/`1` as `byte`, or `bool`):
+    `strCmp(a, b, maxLen)`, `strEq(a, b, maxLen)`,
+    `strCaseCmp(a, b, maxLen)`, `strCaseEq(a, b, maxLen)`.
+  - Bounded search & prefix/suffix: `strChr(s, ch, maxLen)`,
+    `strRChr(s, ch, maxLen)`, `strStr(haystack, needle, maxLen)`,
+    `strContains(haystack, needle, maxLen)`,
+    `strStartsWith(s, prefix, maxLen)`, `strEndsWith(s, suffix, maxLen)`.
+  - In-place `ubyte[]` edits: `strClear(dst, dstSize)`,
+    `strFill(dst, ch, count, dstSize)`, `strToUpper(buf, maxLen)`,
+    `strToLower(buf, maxLen)`, `strReverse(buf, maxLen)`,
+    `strTrimLeft(buf, maxLen)`, `strTrimRight(buf, maxLen)`,
+    `strTrim(buf, maxLen)`.
+  - PETSCII character helpers: `isDigit`, `isLower`, `isUpper`, `isAlpha`,
+    `isAlnum`, `isSpace`, `isHexDigit`, `toUpperChar`, `toLowerChar`.
+  - Bounded number formatting & parsing: `uwordToStr`, `wordToStr`,
+    `ubyteToHex`, `uwordToHex`, `strToUword(s, maxLen)`,
+    `strToWord(s, maxLen)`.
 - `c64/vic.wtk` (`package c64.vic`) — the VIC-II register map ($d000-$d02f) as
   fixed-address `ubyte` windows: `sprite0X`…`sprite7Y` (sprite
   coordinates), `rasterCounter`, `screenAddressHigh`/`screenAddressLow`,
