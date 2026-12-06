@@ -1293,11 +1293,11 @@ fun main() {
 
 ## Standard library
 
-Thirteen files ship in `stdlib/`; pass the ones you use on the command
+Fourteen files ship in `stdlib/`; pass the ones you use on the command
 line before your own files:
 
 ```
-wolinc stdlib/c64/kernal.wtk stdlib/c64/vic.wtk stdlib/c64/sid.wtk stdlib/c64/cia.wtk stdlib/c64/ultimate.wtk stdlib/wolin/mem.wtk stdlib/wolin/screen.wtk stdlib/wolin/input.wtk stdlib/wolin/string.wtk stdlib/wolin/io.wtk stdlib/wolin/meatloaf.wtk myprog.wtk -o myprog.prg
+wolinc stdlib/c64/kernal.wtk stdlib/c64/petscii.wtk stdlib/c64/vic.wtk stdlib/c64/sid.wtk stdlib/c64/cia.wtk stdlib/c64/ultimate.wtk stdlib/wolin/mem.wtk stdlib/wolin/screen.wtk stdlib/wolin/input.wtk stdlib/wolin/string.wtk stdlib/wolin/io.wtk stdlib/wolin/meatloaf.wtk myprog.wtk -o myprog.prg
 ```
 
 - `wolin/mem.wtk` (`package wolin`) — runtime memory access helpers built as
@@ -1311,6 +1311,12 @@ wolinc stdlib/c64/kernal.wtk stdlib/c64/vic.wtk stdlib/c64/sid.wtk stdlib/c64/ci
 - `c64/kernal.wtk` (`package c64.kernal`) — kernal entry points as
   fixed-address declarations: `chrout^0xffd2(c: ubyte^CPU.A)` outputs the
   byte in A.
+- `c64/petscii.wtk` (`package c64.petscii`) — the PETSCII control codes
+  returned by `GETIN` and accepted by `CHROUT`, as `ubyte` constants in
+  `enum Petscii`: `Petscii.RETURN`, `Petscii.DELETE`, the cursor keys,
+  `HOME`, `CLEAR`, `INSERT`, `REVERSE_ON`/`REVERSE_OFF`, the character-set
+  switches, the colour codes, the function keys, and `STOP`/`RUN`. Every
+  use inlines the value; the enum occupies no storage.
 - `wolin/screen.wtk` (`package wolin`) — Wolin built on the kernal:
   `print(x: string)` writes every byte up to the NUL terminator through
   `chrout`. Use `\r` (`0x0D`) in the string for a screen newline.

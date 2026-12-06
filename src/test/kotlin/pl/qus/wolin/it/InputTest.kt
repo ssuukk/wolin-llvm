@@ -40,6 +40,7 @@ class InputTest {
             val llFiles = compileToPrgFile(
                 listOf(
                     stdlib.resolve("c64/kernal.wtk"),
+                    stdlib.resolve("c64/petscii.wtk"),
                     stdlib.resolve("wolin/screen.wtk"),
                     stdlib.resolve("wolin/input.wtk"),
                     main,
@@ -49,7 +50,7 @@ class InputTest {
                 workDir,
             )
             check(llFiles != null) { "input.wtk failed to compile" }
-            val inputIr = llFiles[2].toFile().readText()
+            val inputIr = llFiles[3].toFile().readText()
             assertTrue(inputIr.contains("define i8 @\"wolin.input.waitKey\$\""), inputIr)
             assertTrue(inputIr.contains("call i8 @\"c64.kernal.kernal.getin\$\"()"), inputIr)
         } finally {
@@ -81,6 +82,7 @@ class InputTest {
             val llFiles = compileToPrgFile(
                 listOf(
                     stdlib.resolve("c64/kernal.wtk"),
+                    stdlib.resolve("c64/petscii.wtk"),
                     stdlib.resolve("wolin/screen.wtk"),
                     stdlib.resolve("wolin/input.wtk"),
                     main,
@@ -90,7 +92,7 @@ class InputTest {
                 workDir,
             )
             check(llFiles != null) { "inputLine failed to compile" }
-            val inputIr = llFiles[2].toFile().readText()
+            val inputIr = llFiles[3].toFile().readText()
             assertTrue(inputIr.contains("define i16 @\"wolin.input.inputLine\$V_u8\$u16\""), inputIr)
             assertTrue(inputIr.contains("c64.kernal.kernal.getin\$"), inputIr)
             assertTrue(inputIr.contains("c64.kernal.kernal.plot\$"), inputIr)
@@ -236,6 +238,7 @@ class InputTest {
             val linked = compileToPrgFile(
                 listOf(
                     stdlib.resolve("c64/kernal.wtk"),
+                    stdlib.resolve("c64/petscii.wtk"),
                     stdlib.resolve("wolin/screen.wtk"),
                     stdlib.resolve("wolin/input.wtk"),
                     main,
@@ -283,6 +286,7 @@ class InputTest {
             val linked = compileToPrgFile(
                 listOf(
                     stdlib.resolve("c64/kernal.wtk"),
+                    stdlib.resolve("c64/petscii.wtk"),
                     stdlib.resolve("wolin/screen.wtk"),
                     stdlib.resolve("wolin/input.wtk"),
                     main,

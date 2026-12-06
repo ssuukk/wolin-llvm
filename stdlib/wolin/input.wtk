@@ -1,6 +1,7 @@
 package wolin
 
 import c64.kernal.*
+import c64.petscii.Petscii
 
 // Wait for a key press and return its PETSCII byte.
 //
@@ -87,13 +88,13 @@ fun inputLine(buf: ubyte[], maxLen: uword): uword {
         if (key == 0) {
             continue
         }
-        if (key == 0x0d) {
+        if (key == Petscii.RETURN) {
             done = true
             cursorVisible = false
             redraw = true
             continue
         }
-        if (key == 0x14) {
+        if (key == Petscii.DELETE) {
             if (cursor > 0) {
                 var i: uword = cursor
                 while (i < len) {
@@ -107,14 +108,14 @@ fun inputLine(buf: ubyte[], maxLen: uword): uword {
             redraw = true
             continue
         }
-        if (key == 0x9d) {
+        if (key == Petscii.CURSOR_LEFT) {
             if (cursor > 0) {
                 cursor--
             }
             redraw = true
             continue
         }
-        if (key == 0x1d) {
+        if (key == Petscii.CURSOR_RIGHT) {
             if (cursor < len) {
                 cursor++
             }
@@ -143,7 +144,7 @@ fun inputLine(buf: ubyte[], maxLen: uword): uword {
         plot(false, row + 1, 0)
     } else {
         plot(false, row, 0)
-        chrout(0x0d)
+        chrout(Petscii.RETURN)
     }
     cursFlag = oldCursFlag
     return len
