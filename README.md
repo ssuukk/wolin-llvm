@@ -220,7 +220,8 @@ The stdlib ships `c64/kernal.wtk` (the KERNAL entry points),
 values), `c64/sid.wtk` (the SID registers, note-frequency tables and
 their enums), `c64/cia.wtk` (both CIA chips and their enums),
 `c64/ultimate.wtk` (the Ultimate 64 turbo control registers and their
-enums) and `wolin/screen.wtk` (screen output).
+enums), `wolin/screen.wtk` (screen output), and `wolin/math_int.wtk` /
+`wolin/math_float.wtk` (integer and float pseudo-random generators).
 
 - `hello.wtk` — print text, then cycle the border and background through
   all 16 palette colours.

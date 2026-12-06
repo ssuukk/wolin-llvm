@@ -23,7 +23,7 @@ REGULAR_PROGRAMS := $(filter-out examples/hires.prg,$(PROGRAMS))
 .DEFAULT_GOAL := all
 .PHONY: all clean
 
-all: $(PROGRAMS)
+all: $(PROGRAMS) examples/pinball.prg
 
 # Every example links the same stdlib files. The compiler sources are a
 # prerequisite, so a compiler change relinks the programs.
@@ -36,6 +36,13 @@ $(REGULAR_PROGRAMS): examples/%.prg: examples/%.wtk $(STDLIB) $(COMPILER_SRC)
 examples/hires.prg: examples/hires.wtk $(HIRES_STDLIB) $(COMPILER_SRC)
 	$(GRADLE) -q compileKotlin
 	java -cp "$$($(GRADLE) -q printClasspath)" $(MAIN) --hires $(HIRES_STDLIB) $< -o $@
+
+PINBALL_STDLIB := $(STDLIB) stdlib/c64/sid.wtk stdlib/c64/ultimate.wtk stdlib/wolin/math_int.wtk stdlib/wolin/math_float.wtk
+PINBALL_SRC := $(wildcard examples/pinball/*.wtk)
+
+examples/pinball.prg: $(PINBALL_SRC) $(PINBALL_STDLIB) stdlib/link/c64-pinball.ld $(COMPILER_SRC)
+	$(GRADLE) -q compileKotlin
+	java -cp "$$($(GRADLE) -q printClasspath)" $(MAIN) -T stdlib/link/c64-pinball.ld $(PINBALL_STDLIB) $(PINBALL_SRC) -o $@
 
 clean:
 	rm -f examples/*.prg examples/*.prg.map

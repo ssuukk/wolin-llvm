@@ -1293,11 +1293,11 @@ fun main() {
 
 ## Standard library
 
-Fourteen files ship in `stdlib/`; pass the ones you use on the command
+Sixteen files ship in `stdlib/`; pass the ones you use on the command
 line before your own files:
 
 ```
-wolinc stdlib/c64/kernal.wtk stdlib/c64/petscii.wtk stdlib/c64/vic.wtk stdlib/c64/sid.wtk stdlib/c64/cia.wtk stdlib/c64/ultimate.wtk stdlib/wolin/mem.wtk stdlib/wolin/screen.wtk stdlib/wolin/input.wtk stdlib/wolin/string.wtk stdlib/wolin/io.wtk stdlib/wolin/meatloaf.wtk myprog.wtk -o myprog.prg
+wolinc stdlib/c64/kernal.wtk stdlib/c64/petscii.wtk stdlib/c64/vic.wtk stdlib/c64/sid.wtk stdlib/c64/cia.wtk stdlib/c64/ultimate.wtk stdlib/wolin/mem.wtk stdlib/wolin/screen.wtk stdlib/wolin/input.wtk stdlib/wolin/string.wtk stdlib/wolin/io.wtk stdlib/wolin/meatloaf.wtk stdlib/wolin/math_int.wtk stdlib/wolin/math_float.wtk myprog.wtk -o myprog.prg
 ```
 
 - `wolin/mem.wtk` (`package wolin`) — runtime memory access helpers built as
@@ -1307,6 +1307,19 @@ wolinc stdlib/c64/kernal.wtk stdlib/c64/petscii.wtk stdlib/c64/vic.wtk stdlib/c6
   - `peekWord(addr: uword): uword` — volatile 16-bit little-endian read at `addr`
   - `pokeWord(addr: uword, value: uword)` — volatile 16-bit little-endian write to `addr`
   Because all four are `inline fun`, they compile to zero call overhead.
+
+- `wolin/math_int.wtk` (`package wolin`) — xorshift32 integer pseudo-random
+  generator: 32-bit state, period 2^32 − 1, shifts and xors only. The
+  sequence is deterministic; `seedRandomInt(seed: udword)` selects it and
+  maps a zero seed to a nonzero default (zero is a fixed point). Draw with
+  `randomUdword()`, `randomUword()` (high 16 bits), or `randomUbyte()`
+  (high 8 bits). Not cryptographic.
+- `wolin/math_float.wtk` (`package wolin`) — the same xorshift32 core with
+  its own state. `seedRandomFloat(seed: udword)` seeds it and
+  `randomFloat(): float` returns a uniform value in `[0, 1)` with 23
+  mantissa bits. No integer-to-float conversion or division is used: the
+  top 23 state bits are written as the significand of a float in `[1, 2)`
+  and `1.0` is subtracted. Not cryptographic.
 
 - `c64/kernal.wtk` (`package c64.kernal`) — kernal entry points as
   fixed-address declarations: `chrout^0xffd2(c: ubyte^CPU.A)` outputs the
