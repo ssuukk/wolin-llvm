@@ -1289,11 +1289,11 @@ fun main() {
 
 ## Standard library
 
-Eleven files ship in `stdlib/`; pass the ones you use on the command
+Thirteen files ship in `stdlib/`; pass the ones you use on the command
 line before your own files:
 
 ```
-wolinc stdlib/c64/kernal.wtk stdlib/c64/vic.wtk stdlib/c64/sid.wtk stdlib/c64/cia.wtk stdlib/c64/ultimate.wtk stdlib/wolin/mem.wtk stdlib/wolin/screen.wtk stdlib/wolin/input.wtk stdlib/wolin/string.wtk myprog.wtk -o myprog.prg
+wolinc stdlib/c64/kernal.wtk stdlib/c64/vic.wtk stdlib/c64/sid.wtk stdlib/c64/cia.wtk stdlib/c64/ultimate.wtk stdlib/wolin/mem.wtk stdlib/wolin/screen.wtk stdlib/wolin/input.wtk stdlib/wolin/string.wtk stdlib/wolin/io.wtk stdlib/wolin/meatloaf.wtk myprog.wtk -o myprog.prg
 ```
 
 - `wolin/mem.wtk` (`package wolin`) — runtime memory access helpers built as
@@ -1344,6 +1344,32 @@ wolinc stdlib/c64/kernal.wtk stdlib/c64/vic.wtk stdlib/c64/sid.wtk stdlib/c64/ci
   - Bounded number formatting & parsing: `uwordToStr`, `wordToStr`,
     `ubyteToHex`, `uwordToHex`, `strToUword(s, maxLen)`,
     `strToWord(s, maxLen)`.
+- `wolin/io.wtk` (`package wolin`, requires `c64/kernal.wtk`, `wolin/mem.wtk`, and
+  `wolin/string.wtk`) — trait-based structured I/O over KERNAL logical files
+  and RAM streams, using `uword` bounds so reads, writes, and IEC
+  filenames/URLs work beyond 255 bytes:
+  - Trait hierarchy: `Channel` (`close`, `isOpen`, `isEof`, `status`, `error`,
+    `hasError`, `clearError`, `resetEof`) → `Reader` (`readByte(): word`,
+    `readBytes`, `readString`, `readLine`, `readUntil`, `skip`, `drain`) &
+    `Writer` (`writeByte`, `writeBytes`, `writeString`, `writeLine`,
+    `writeCrLf`) → `IoStream : Reader, Writer` (`flush`).
+  - `File` (`impl File : IoStream`) with inherent `open` overloads (auto-LFN or
+    explicit LFN, `string` or `ubyte[]` name; uses `SETNAM` up to 255 bytes and
+    direct IEC `LISTEN`/`SECOND`/`CIOUT` for longer names/URLs on `dev >= 4`),
+    safe per-op `chkin`/`chkout` + `clrchn`, `$0090` status clearing,
+    EOI-on-last-byte tracking, and `IO_ST_*` / `IO_ERR_*` / `DEV_*` / `SA_*`
+    constants.
+  - `MemStream` (`impl MemStream : IoStream`) over a RAM buffer via `peek`/`poke`,
+    plus `copyStream(src: Reader, dst: Writer, buf, bufSize)`.
+- `wolin/meatloaf.wtk` (`package wolin`, requires `wolin/io.wtk` and
+  `wolin/string.wtk`) — Meatloaf ESP32 IEC clients built on `IoStream`:
+  - `HttpClient` (secondary address `2` full-mode HTTP/HTTPS + RFC 6901 JSON
+    Pointer): `open`, `attach`, `close`, `clear`, `method`, `header`,
+    `addHeader`, `body`, `appendBody` (supporting `uword`-length strings/buffers),
+    `send`, `readStatus`, `beginHeaders`/`readHeaderLine`,
+    `beginBody`/`readBody`/`readBodyString`, `json`, `stream`.
+  - `DosChannel` (secondary address `15` DOS command/status channel): `open`,
+    `attach`, `close`, `send`, `readStatus`, `command`, `query`.
 - `c64/vic.wtk` (`package c64.vic`) — the VIC-II register map ($d000-$d02f) as
   fixed-address `ubyte` windows: `sprite0X`…`sprite7Y` (sprite
   coordinates), `rasterCounter`, `screenAddressHigh`/`screenAddressLow`,

@@ -1,0 +1,604 @@
+package wolin
+
+// Meatloaf ESP32 IEC client library built on `IoStream` (`stdlib/wolin/io.wtk`)
+// and bounded string helpers (`stdlib/wolin/string.wtk`).
+//
+// Link order: `kernal.wtk mem.wtk string.wtk io.wtk meatloaf.wtk`
+//
+// Example (HTTP POST + RFC 6901 JSON Pointer query):
+//   var http: HttpClient
+//   var out: ubyte[128]
+//   if (http.open(DEV_DISK, "https://example.com/api")) {
+//       http.method("post")
+//       http.header("content-type", "application/json")
+//       http.body("{\"query\":\"hello\"}")
+//       if (http.send() == 200) {
+//           val n: uword = http.json("/reply/text", out, 128)
+//           ...
+//       }
+//       http.close()
+//   }
+//
+// Example (DOS command channel):
+//   var dos: DosChannel
+//   var msg: ubyte[64]
+//   if (dos.open(DEV_DISK)) {
+//       val code: ubyte = dos.command("cd//sd/games", msg, 64)
+//       dos.close()
+//   }
+
+const val ML_HTTP_IO_ERR: word = -100  // Local channel/IEC failure in send()/readStatus()
+const val ML_JSON_ERR: word = -99      // Meatloaf status code on JSON parse/pointer error
+const val ML_DOS_IO_ERR: ubyte = 255   // Local channel/parse failure in DosChannel
+
+// --- Full-mode Meatloaf HTTP client (secondary address SA_DATA = 2) ---
+
+// Drives Meatloaf's line-oriented HTTP client protocol (`m`, `h`, `h+`, `b`,
+// `b+`, `s`, `status`, `r-h`, `r-b`, `j`, `c`) over any `IoStream`.
+// Call `open(dev, url)` for direct IEC access via the embedded `File`, or
+// `attach(stream)` to run over a custom `IoStream` (e.g. `MemStream` in tests).
+struct HttpClient {
+    var file: File
+    var io: IoStream
+    var attached: bool = false
+    var statusCode: word = 0
+    var lastErr: ubyte = 0
+}
+
+impl HttpClient {
+    // Open `url` on IEC device `dev` using secondary address `SA_DATA` (2).
+    fun open(dev: ubyte, url: string): bool {
+        if (this.attached && this.io.isOpen()) {
+            this.lastErr = IO_ERR_ALREADY_OPEN
+            return false
+        }
+        if (!this.file.open(dev, SA_DATA, url)) {
+            this.lastErr = this.file.error()
+            this.attached = false
+            return false
+        }
+        this.io = this.file
+        this.attached = true
+        this.statusCode = 0
+        this.lastErr = IO_OK
+        return true
+    }
+
+    // Open a URL stored in a mutable `ubyte[]` buffer (up to `maxLen` bytes).
+    fun open(dev: ubyte, url: ubyte[], maxLen: uword): bool {
+        if (this.attached && this.io.isOpen()) {
+            this.lastErr = IO_ERR_ALREADY_OPEN
+            return false
+        }
+        if (!this.file.open(dev, SA_DATA, url, maxLen)) {
+            this.lastErr = this.file.error()
+            this.attached = false
+            return false
+        }
+        this.io = this.file
+        this.attached = true
+        this.statusCode = 0
+        this.lastErr = IO_OK
+        return true
+    }
+
+    // Attach an already-open `IoStream` instead of calling `open()`.
+    fun attach(stream: IoStream) {
+        this.io = stream
+        this.attached = true
+        this.statusCode = 0
+        this.lastErr = IO_OK
+    }
+
+    // Close the underlying stream and detach it.
+    fun close(): bool {
+        if (!this.attached) {
+            return true
+        }
+        val ok: bool = this.io.close()
+        if (!ok) {
+            this.lastErr = this.io.error()
+        }
+        this.attached = false
+        return ok
+    }
+
+    // Return true while attached to an open stream.
+    fun isOpen(): bool {
+        return this.attached && this.io.isOpen()
+    }
+
+    // Return the last `IO_OK` / `IO_ERR_*` code.
+    fun error(): ubyte {
+        return this.lastErr
+    }
+
+    // Return the most recently read HTTP/Meatloaf status code (`200`, `404`,
+    // `-1` connection refused, `-2` DNS error, `-99` JSON error, `-100` I/O error).
+    fun httpStatus(): word {
+        return this.statusCode
+    }
+
+    // Return the underlying `IoStream` for direct `Reader`/`Writer`/`copyStream` use.
+    // Requires `isOpen()` (or `attach()`).
+    fun stream(): IoStream {
+        return this.io
+    }
+
+    // Send `c` to reset queued method, headers, and body while keeping the
+    // channel and TCP/TLS connection open for another request.
+    fun clear(): bool {
+        if (!this.attached || !this.io.isOpen()) {
+            this.lastErr = IO_ERR_NOT_OPEN
+            return false
+        }
+        this.io.clearError()
+        this.io.writeLine("c")
+        if (this.io.hasError()) {
+            this.lastErr = this.io.error()
+            return false
+        }
+        this.statusCode = 0
+        this.lastErr = IO_OK
+        return true
+    }
+
+    // Set HTTP method (`"get"`, `"post"`, `"put"`, `"head"`).
+    fun method(m: string): bool {
+        if (!this.attached || !this.io.isOpen()) {
+            this.lastErr = IO_ERR_NOT_OPEN
+            return false
+        }
+        this.io.clearError()
+        this.io.writeString("m ")
+        this.io.writeLine(m)
+        if (this.io.hasError()) {
+            this.lastErr = this.io.error()
+            return false
+        }
+        this.lastErr = IO_OK
+        return true
+    }
+
+    // Set/replace a request header using a `"name: value"` line.
+    fun header(line: string): bool {
+        if (!this.attached || !this.io.isOpen()) {
+            this.lastErr = IO_ERR_NOT_OPEN
+            return false
+        }
+        this.io.clearError()
+        this.io.writeString("h ")
+        this.io.writeLine(line)
+        if (this.io.hasError()) {
+            this.lastErr = this.io.error()
+            return false
+        }
+        this.lastErr = IO_OK
+        return true
+    }
+
+    // Set/replace a request header from separate `name` and `value` strings.
+    fun header(name: string, value: string): bool {
+        if (!this.attached || !this.io.isOpen()) {
+            this.lastErr = IO_ERR_NOT_OPEN
+            return false
+        }
+        this.io.clearError()
+        this.io.writeString("h ")
+        this.io.writeString(name)
+        this.io.writeString(": ")
+        this.io.writeLine(value)
+        if (this.io.hasError()) {
+            this.lastErr = this.io.error()
+            return false
+        }
+        this.lastErr = IO_OK
+        return true
+    }
+
+    // Append a request header (`h+`), allowing duplicate header names.
+    fun addHeader(line: string): bool {
+        if (!this.attached || !this.io.isOpen()) {
+            this.lastErr = IO_ERR_NOT_OPEN
+            return false
+        }
+        this.io.clearError()
+        this.io.writeString("h+ ")
+        this.io.writeLine(line)
+        if (this.io.hasError()) {
+            this.lastErr = this.io.error()
+            return false
+        }
+        this.lastErr = IO_OK
+        return true
+    }
+
+    // Set/replace the request body (`b`), supporting strings longer than 255 bytes.
+    fun body(text: string): bool {
+        if (!this.attached || !this.io.isOpen()) {
+            this.lastErr = IO_ERR_NOT_OPEN
+            return false
+        }
+        this.io.clearError()
+        this.io.writeString("b ")
+        this.io.writeLine(text)
+        if (this.io.hasError()) {
+            this.lastErr = this.io.error()
+            return false
+        }
+        this.lastErr = IO_OK
+        return true
+    }
+
+    // Set/replace the request body from `len` raw bytes in `buf`.
+    fun body(buf: ubyte[], len: uword): bool {
+        if (!this.attached || !this.io.isOpen()) {
+            this.lastErr = IO_ERR_NOT_OPEN
+            return false
+        }
+        this.io.clearError()
+        this.io.writeString("b ")
+        if (len > 0) {
+            this.io.writeBytes(buf, len)
+        }
+        this.io.writeByte(0x0d)
+        if (this.io.hasError()) {
+            this.lastErr = this.io.error()
+            return false
+        }
+        this.lastErr = IO_OK
+        return true
+    }
+
+    // Append text to the queued request body (`b+`) for chunked payload building.
+    fun appendBody(text: string): bool {
+        if (!this.attached || !this.io.isOpen()) {
+            this.lastErr = IO_ERR_NOT_OPEN
+            return false
+        }
+        this.io.clearError()
+        this.io.writeString("b+ ")
+        this.io.writeLine(text)
+        if (this.io.hasError()) {
+            this.lastErr = this.io.error()
+            return false
+        }
+        this.lastErr = IO_OK
+        return true
+    }
+
+    // Append `len` raw bytes from `buf` to the queued request body (`b+`).
+    fun appendBody(buf: ubyte[], len: uword): bool {
+        if (!this.attached || !this.io.isOpen()) {
+            this.lastErr = IO_ERR_NOT_OPEN
+            return false
+        }
+        this.io.clearError()
+        this.io.writeString("b+ ")
+        if (len > 0) {
+            this.io.writeBytes(buf, len)
+        }
+        this.io.writeByte(0x0d)
+        if (this.io.hasError()) {
+            this.lastErr = this.io.error()
+            return false
+        }
+        this.lastErr = IO_OK
+        return true
+    }
+
+    // Query Meatloaf's `status` view, parse the signed integer code, store it in
+    // `statusCode`, and return it (or `ML_HTTP_IO_ERR` on local stream failure).
+    fun readStatus(): word {
+        if (!this.attached || !this.io.isOpen()) {
+            this.lastErr = IO_ERR_NOT_OPEN
+            this.statusCode = ML_HTTP_IO_ERR
+            return ML_HTTP_IO_ERR
+        }
+        this.io.clearError()
+        this.io.writeLine("status")
+        if (this.io.hasError()) {
+            this.lastErr = this.io.error()
+            this.statusCode = ML_HTTP_IO_ERR
+            return ML_HTTP_IO_ERR
+        }
+        this.io.resetEof()
+        var buf: ubyte[16]
+        val n: uword = this.io.readLine(buf, 16)
+        if (this.io.hasError() || n == 0) {
+            this.lastErr = if (this.io.hasError()) this.io.error() else IO_ERR_READ
+            this.statusCode = ML_HTTP_IO_ERR
+            return ML_HTTP_IO_ERR
+        }
+        this.statusCode = strToWord(buf, 16)
+        this.lastErr = IO_OK
+        return this.statusCode
+    }
+
+    // Send the queued HTTP request (`s`) and immediately read/return `readStatus()`.
+    fun send(): word {
+        if (!this.attached || !this.io.isOpen()) {
+            this.lastErr = IO_ERR_NOT_OPEN
+            this.statusCode = ML_HTTP_IO_ERR
+            return ML_HTTP_IO_ERR
+        }
+        this.io.clearError()
+        this.io.writeLine("s")
+        if (this.io.hasError()) {
+            this.lastErr = this.io.error()
+            this.statusCode = ML_HTTP_IO_ERR
+            return ML_HTTP_IO_ERR
+        }
+        return this.readStatus()
+    }
+
+    // Position the read cursor on response headers (`r-h`).
+    fun beginHeaders(): bool {
+        if (!this.attached || !this.io.isOpen()) {
+            this.lastErr = IO_ERR_NOT_OPEN
+            return false
+        }
+        this.io.clearError()
+        this.io.writeLine("r-h")
+        if (this.io.hasError()) {
+            this.lastErr = this.io.error()
+            return false
+        }
+        this.io.resetEof()
+        this.lastErr = IO_OK
+        return true
+    }
+
+    // Read the next CR-terminated response header line after `beginHeaders()`.
+    fun readHeaderLine(buf: ubyte[], maxLen: uword): uword {
+        if (!this.attached || !this.io.isOpen()) {
+            if (maxLen > 0) {
+                buf[0] = 0
+            }
+            this.lastErr = IO_ERR_NOT_OPEN
+            return 0
+        }
+        val n: uword = this.io.readLine(buf, maxLen)
+        this.lastErr = this.io.error()
+        return n
+    }
+
+    // Position the read cursor on the raw response body (`r-b`).
+    fun beginBody(): bool {
+        if (!this.attached || !this.io.isOpen()) {
+            this.lastErr = IO_ERR_NOT_OPEN
+            return false
+        }
+        this.io.clearError()
+        this.io.writeLine("r-b")
+        if (this.io.hasError()) {
+            this.lastErr = this.io.error()
+            return false
+        }
+        this.io.resetEof()
+        this.lastErr = IO_OK
+        return true
+    }
+
+    // Read up to `maxLen` raw response body bytes after `beginBody()`.
+    fun readBody(buf: ubyte[], maxLen: uword): uword {
+        if (!this.attached || !this.io.isOpen()) {
+            this.lastErr = IO_ERR_NOT_OPEN
+            return 0
+        }
+        val n: uword = this.io.readBytes(buf, maxLen)
+        this.lastErr = this.io.error()
+        return n
+    }
+
+    // Read up to `maxLen - 1` response body bytes into `buf` and NUL-terminate.
+    // Call repeatedly (or via `stream()`) while `!stream().isEof()` for larger bodies.
+    fun readBodyString(buf: ubyte[], maxLen: uword): uword {
+        if (!this.attached || !this.io.isOpen()) {
+            if (maxLen > 0) {
+                buf[0] = 0
+            }
+            this.lastErr = IO_ERR_NOT_OPEN
+            return 0
+        }
+        val n: uword = this.io.readString(buf, maxLen)
+        this.lastErr = this.io.error()
+        return n
+    }
+
+    // Query an RFC 6901 JSON Pointer (`j <pointer>`) on the buffered response
+    // and read the PETSCII-transcoded value into `buf` (up to `maxLen - 1` bytes,
+    // NUL-terminated). Call `readStatus()` to check for `-99` parse/path errors,
+    // or read remaining chunks from `stream()` if `!stream().isEof()`.
+    fun json(pointer: string, buf: ubyte[], maxLen: uword): uword {
+        if (maxLen == 0) {
+            return 0
+        }
+        if (!this.attached || !this.io.isOpen()) {
+            buf[0] = 0
+            this.lastErr = IO_ERR_NOT_OPEN
+            return 0
+        }
+        this.io.clearError()
+        this.io.writeString("j ")
+        this.io.writeLine(pointer)
+        if (this.io.hasError()) {
+            buf[0] = 0
+            this.lastErr = this.io.error()
+            return 0
+        }
+        this.io.resetEof()
+        val n: uword = this.io.readString(buf, maxLen)
+        this.lastErr = this.io.error()
+        return n
+    }
+
+    // Query a JSON Pointer stored in a mutable `ubyte[]` buffer.
+    fun json(pointer: ubyte[], pointerMaxLen: uword, buf: ubyte[], maxLen: uword): uword {
+        if (maxLen == 0) {
+            return 0
+        }
+        if (!this.attached || !this.io.isOpen()) {
+            buf[0] = 0
+            this.lastErr = IO_ERR_NOT_OPEN
+            return 0
+        }
+        this.io.clearError()
+        this.io.writeString("j ")
+        this.io.writeLine(pointer, pointerMaxLen)
+        if (this.io.hasError()) {
+            buf[0] = 0
+            this.lastErr = this.io.error()
+            return 0
+        }
+        this.io.resetEof()
+        val n: uword = this.io.readString(buf, maxLen)
+        this.lastErr = this.io.error()
+        return n
+    }
+}
+
+// --- Meatloaf / CBM DOS command channel (secondary address SA_CMD = 15) ---
+
+// Drives CBM DOS / SD2IEC / Meatloaf drive commands (`cd`, `pwd`, `md:`, `rd:`,
+// `s:`, `r:`, `auth:`, `t-ra`, `t-ri`, `vd+`, etc.) over any `IoStream`.
+struct DosChannel {
+    var file: File
+    var io: IoStream
+    var attached: bool = false
+    var lastCode: ubyte = 0
+    var lastErr: ubyte = 0
+}
+
+impl DosChannel {
+    // Open the command channel (`SA_CMD = 15`, empty filename) on IEC device `dev`.
+    fun open(dev: ubyte): bool {
+        if (this.attached && this.io.isOpen()) {
+            this.lastErr = IO_ERR_ALREADY_OPEN
+            return false
+        }
+        if (!this.file.open(dev, SA_CMD, "")) {
+            this.lastErr = this.file.error()
+            this.attached = false
+            return false
+        }
+        this.io = this.file
+        this.attached = true
+        this.lastCode = 0
+        this.lastErr = IO_OK
+        return true
+    }
+
+    // Attach an already-open `IoStream` instead of calling `open()`.
+    fun attach(stream: IoStream) {
+        this.io = stream
+        this.attached = true
+        this.lastCode = 0
+        this.lastErr = IO_OK
+    }
+
+    // Close the command channel.
+    fun close(): bool {
+        if (!this.attached) {
+            return true
+        }
+        val ok: bool = this.io.close()
+        if (!ok) {
+            this.lastErr = this.io.error()
+        }
+        this.attached = false
+        return ok
+    }
+
+    // Return true while attached to an open channel.
+    fun isOpen(): bool {
+        return this.attached && this.io.isOpen()
+    }
+
+    // Return the last `IO_OK` / `IO_ERR_*` code.
+    fun error(): ubyte {
+        return this.lastErr
+    }
+
+    // Return the last parsed CBM DOS status code (e.g. `0` for `00, ok`).
+    fun code(): ubyte {
+        return this.lastCode
+    }
+
+    // Return the underlying `IoStream`.
+    fun stream(): IoStream {
+        return this.io
+    }
+
+    // Send a DOS command line without reading back a status response.
+    fun send(cmd: string): bool {
+        if (!this.attached || !this.io.isOpen()) {
+            this.lastErr = IO_ERR_NOT_OPEN
+            return false
+        }
+        this.io.clearError()
+        this.io.writeLine(cmd)
+        if (this.io.hasError()) {
+            this.lastErr = this.io.error()
+            return false
+        }
+        this.lastErr = IO_OK
+        return true
+    }
+
+    // Read a `CODE,MESSAGE,TRACK,SECTOR` status line into `buf`, parse and
+    // return the leading numeric DOS status code (or `ML_DOS_IO_ERR` on error).
+    fun readStatus(buf: ubyte[], maxLen: uword): ubyte {
+        if (maxLen == 0) {
+            this.lastErr = IO_ERR_BAD_ARG
+            this.lastCode = ML_DOS_IO_ERR
+            return ML_DOS_IO_ERR
+        }
+        if (!this.attached || !this.io.isOpen()) {
+            buf[0] = 0
+            this.lastErr = IO_ERR_NOT_OPEN
+            this.lastCode = ML_DOS_IO_ERR
+            return ML_DOS_IO_ERR
+        }
+        this.io.clearError()
+        this.io.resetEof()
+        val n: uword = this.io.readLine(buf, maxLen)
+        if (this.io.hasError() || n == 0 || !isDigit(buf[0])) {
+            this.lastErr = if (this.io.hasError()) this.io.error() else IO_ERR_READ
+            this.lastCode = ML_DOS_IO_ERR
+            return ML_DOS_IO_ERR
+        }
+        val parsed: uword = strToUword(buf, maxLen)
+        this.lastCode = if (parsed > 254) 254 else parsed.toUbyte()
+        this.lastErr = IO_OK
+        return this.lastCode
+    }
+
+    // Send `cmd` and immediately read/parse the `CODE,MESSAGE,TRACK,SECTOR` response.
+    fun command(cmd: string, buf: ubyte[], maxLen: uword): ubyte {
+        if (!this.send(cmd)) {
+            if (maxLen > 0) {
+                buf[0] = 0
+            }
+            this.lastCode = ML_DOS_IO_ERR
+            return ML_DOS_IO_ERR
+        }
+        return this.readStatus(buf, maxLen)
+    }
+
+    // Send `cmd` and read a raw text line into `buf` (preserves `:` in outputs
+    // such as `t-ra`, `t-ri`, and `pwd`, unlike BASIC `INPUT#`).
+    fun query(cmd: string, buf: ubyte[], maxLen: uword): uword {
+        if (maxLen == 0) {
+            return 0
+        }
+        if (!this.send(cmd)) {
+            buf[0] = 0
+            return 0
+        }
+        this.io.resetEof()
+        val n: uword = this.io.readLine(buf, maxLen)
+        this.lastErr = this.io.error()
+        return n
+    }
+}

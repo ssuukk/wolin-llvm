@@ -1,0 +1,1107 @@
+package wolin
+
+import c64.kernal.*
+
+// Structured, trait-based I/O library built over C64 KERNAL logical files
+// and RAM-backed streams. All stream/buffer lengths use `uword` so reads,
+// writes, and IEC filenames/URLs work beyond the 255-byte BASIC/SETNAM limit.
+//
+// Link order: `kernal.wtk mem.wtk string.wtk io.wtk`
+//
+// Example (file / trait usage):
+//   var f: File
+//   if (f.open(DEV_DISK, SA_DATA, "data.txt,s,r")) {
+//       var r: Reader = f
+//       var line: ubyte[300]
+//       while (!r.isEof() && !r.hasError()) {
+//           val n: uword = r.readLine(line, 300)
+//           ...
+//       }
+//       r.close()
+//   }
+//
+// Example (RAM stream + copyStream):
+//   var buf: ubyte[512]
+//   var ms: MemStream
+//   ms.attach(addrOf(buf), 512)
+//   ms.writeLine("hello")
+//   ms.rewind()
+//   copyStream(ms, f, scratch, 64)
+
+// --- KERNAL READST ($FFB7) status bit masks ---
+
+const val IO_ST_OK: ubyte = 0x00
+const val IO_ST_WRITE_TIMEOUT: ubyte = 0x01
+const val IO_ST_READ_TIMEOUT: ubyte = 0x02
+const val IO_ST_SHORT_BLOCK: ubyte = 0x04
+const val IO_ST_LONG_BLOCK: ubyte = 0x08
+const val IO_ST_READ_ERROR: ubyte = 0x10
+const val IO_ST_CHECKSUM_ERR: ubyte = 0x20
+const val IO_ST_EOI: ubyte = 0x40              // Last valid byte in stream/chunk
+const val IO_ST_DEV_NOT_PRESENT: ubyte = 0x80
+const val IO_ST_ERR_MASK: ubyte = 0xbf         // All non-EOI bits (error mask)
+
+// --- Library error codes (1..9 match KERNAL OPEN/CHKIN/CHKOUT codes) ---
+
+const val IO_OK: ubyte = 0
+const val IO_ERR_TOO_MANY_FILES: ubyte = 1     // KERNAL: >10 open logical files
+const val IO_ERR_LFN_IN_USE: ubyte = 2         // KERNAL: logical file already open
+const val IO_ERR_NOT_OPEN: ubyte = 3           // File not open
+const val IO_ERR_FILE_NOT_FOUND: ubyte = 4     // KERNAL: file not found
+const val IO_ERR_DEV_NOT_PRESENT: ubyte = 5    // IEC device did not respond
+const val IO_ERR_NOT_INPUT: ubyte = 6          // KERNAL: channel not opened for input
+const val IO_ERR_NOT_OUTPUT: ubyte = 7         // KERNAL: channel not opened for output
+const val IO_ERR_MISSING_NAME: ubyte = 8       // KERNAL: missing filename
+const val IO_ERR_ILLEGAL_DEV: ubyte = 9        // KERNAL: illegal device number
+const val IO_ERR_ALREADY_OPEN: ubyte = 10      // `open` called on an already-open File
+const val IO_ERR_NAME_TOO_LONG: ubyte = 11     // Non-IEC device (<4) filename > 255 bytes
+const val IO_ERR_NO_FREE_LFN: ubyte = 12       // No free logical file slot (1..127)
+const val IO_ERR_READ: ubyte = 13              // Read error (inspect `status()` bits)
+const val IO_ERR_WRITE: ubyte = 14             // Write error (inspect `status()` bits)
+const val IO_ERR_CLOSE: ubyte = 15             // KERNAL CLOSE returned Carry set
+const val IO_ERR_BAD_ARG: ubyte = 16           // Invalid argument (e.g. `lfn == 0`)
+const val IO_ERR_FULL: ubyte = 17              // MemStream buffer capacity exhausted
+
+// --- Standard C64 device numbers and secondary addresses ---
+
+const val DEV_KEYBOARD: ubyte = 0
+const val DEV_TAPE: ubyte = 1
+const val DEV_RS232: ubyte = 2
+const val DEV_SCREEN: ubyte = 3
+const val DEV_PRINTER: ubyte = 4
+const val DEV_DISK: ubyte = 8
+
+const val SA_READ: ubyte = 0                   // Standard LOAD channel
+const val SA_WRITE: ubyte = 1                  // Standard SAVE channel
+const val SA_DATA: ubyte = 2                   // Sequential data / Meatloaf HTTP mode
+const val SA_CMD: ubyte = 15                   // DOS command & error/status channel
+
+// --- Trait hierarchy: Channel <- (Reader, Writer) <- IoStream ---
+
+// Base trait for any openable/closable stream holding status, EOF, and error state.
+trait Channel {
+    // Close the channel. Safe/idempotent if already closed; returns true on success.
+    fun close(): bool
+
+    // Return true while the channel is open.
+    fun isOpen(): bool
+
+    // Return true once end-of-stream (EOI) or a fatal read error has been reached.
+    fun isEof(): bool
+
+    // Return the raw device/KERNAL READST byte from the last operation.
+    fun status(): ubyte
+
+    // Return `IO_OK` (0) or an `IO_ERR_*` code from the last operation.
+    fun error(): ubyte
+
+    // Return true if `error() != IO_OK`.
+    fun hasError(): bool {
+        return this.error() != IO_OK
+    }
+
+    // Clear sticky error and status flags before retrying or starting a new command.
+    fun clearError()
+
+    // Clear the EOF latch without closing the channel (used between multi-phase
+    // responses on bidirectional channels such as Meatloaf SA=2 or DOS SA=15).
+    fun resetEof()
+}
+
+// Byte, buffer, line, and long-string (`uword`) input stream.
+trait Reader : Channel {
+    // Read one byte (`0..255`), or `-1` on EOF, closed stream, or error.
+    fun readByte(): word
+
+    // Read up to `maxLen` raw bytes into `buf` (does not NUL-terminate or stop on NUL/CR).
+    fun readBytes(buf: ubyte[], maxLen: uword): uword {
+        var count: uword = 0
+        while (count < maxLen) {
+            val ch: word = this.readByte()
+            if (ch < 0) {
+                break
+            }
+            buf[count] = ch.toUbyte()
+            count++
+        }
+        return count
+    }
+
+    // Read up to `maxLen - 1` bytes until EOF/error, always NUL-terminating when `maxLen > 0`.
+    // Returns bytes stored (excluding NUL). If `!isEof()`, call again for the next chunk.
+    fun readString(buf: ubyte[], maxLen: uword): uword {
+        if (maxLen == 0) {
+            return 0
+        }
+        val limit: uword = maxLen - 1
+        var count: uword = 0
+        while (count < limit) {
+            val ch: word = this.readByte()
+            if (ch < 0) {
+                break
+            }
+            buf[count] = ch.toUbyte()
+            count++
+        }
+        buf[count] = 0
+        return count
+    }
+
+    // Read up to `maxLen - 1` bytes stopping at CR (`0x0D`), LF (`0x0A`), EOF, or error.
+    // Consumes the CR/LF terminator without storing it and always NUL-terminates.
+    fun readLine(buf: ubyte[], maxLen: uword): uword {
+        if (maxLen == 0) {
+            return 0
+        }
+        val limit: uword = maxLen - 1
+        var count: uword = 0
+        while (count < limit) {
+            val ch: word = this.readByte()
+            if (ch < 0) {
+                break
+            }
+            val b: ubyte = ch.toUbyte()
+            if (b == 0x0d || b == 0x0a) {
+                break
+            }
+            buf[count] = b
+            count++
+        }
+        buf[count] = 0
+        return count
+    }
+
+    // Read up to `maxLen - 1` bytes stopping at `delim` (consuming `delim`), EOF, or error.
+    fun readUntil(buf: ubyte[], maxLen: uword, delim: ubyte): uword {
+        if (maxLen == 0) {
+            return 0
+        }
+        val limit: uword = maxLen - 1
+        var count: uword = 0
+        while (count < limit) {
+            val ch: word = this.readByte()
+            if (ch < 0) {
+                break
+            }
+            val b: ubyte = ch.toUbyte()
+            if (b == delim) {
+                break
+            }
+            buf[count] = b
+            count++
+        }
+        buf[count] = 0
+        return count
+    }
+
+    // Discard up to `count` bytes and return the actual number of bytes skipped.
+    fun skip(count: uword): uword {
+        var skipped: uword = 0
+        while (skipped < count) {
+            if (this.readByte() < 0) {
+                break
+            }
+            skipped++
+        }
+        return skipped
+    }
+
+    // Discard all remaining bytes until EOF or error; returns bytes drained.
+    fun drain(): uword {
+        var count: uword = 0
+        while (this.readByte() >= 0) {
+            count++
+        }
+        return count
+    }
+}
+
+// Byte, buffer, line, and long-string (`uword`) output stream.
+trait Writer : Channel {
+    // Write one byte; returns true on success or false on error.
+    fun writeByte(b: ubyte): bool
+
+    // Write `len` raw bytes from `buf` (does not stop on NUL); returns bytes written.
+    fun writeBytes(buf: ubyte[], len: uword): uword {
+        var count: uword = 0
+        while (count < len) {
+            if (!this.writeByte(buf[count])) {
+                break
+            }
+            count++
+        }
+        return count
+    }
+
+    // Write NUL-terminated `string` of any length (`uword`-indexed); returns bytes written.
+    fun writeString(s: string): uword {
+        var count: uword = 0
+        while (count < 0xffff && s[count] != 0) {
+            if (!this.writeByte(s[count])) {
+                break
+            }
+            count++
+        }
+        return count
+    }
+
+    // Write NUL-terminated `ubyte[]` buffer up to `maxLen` bytes; returns bytes written.
+    fun writeString(buf: ubyte[], maxLen: uword): uword {
+        var count: uword = 0
+        while (count < maxLen && buf[count] != 0) {
+            if (!this.writeByte(buf[count])) {
+                break
+            }
+            count++
+        }
+        return count
+    }
+
+    // Write `s` followed by a PETSCII/C64 newline (`0x0D`); returns total bytes written.
+    fun writeLine(s: string): uword {
+        val count: uword = this.writeString(s)
+        if (s[count] != 0) {
+            return count
+        }
+        if (this.writeByte(0x0d)) {
+            return count + 1
+        }
+        return count
+    }
+
+    // Write NUL-terminated `buf` followed by `0x0D`; returns total bytes written.
+    fun writeLine(buf: ubyte[], maxLen: uword): uword {
+        val count: uword = this.writeString(buf, maxLen)
+        if (count < maxLen && buf[count] != 0) {
+            return count
+        }
+        if (this.writeByte(0x0d)) {
+            return count + 1
+        }
+        return count
+    }
+
+    // Write `s` followed by CRLF (`0x0D`, `0x0A`); returns total bytes written.
+    fun writeCrLf(s: string): uword {
+        var count: uword = this.writeString(s)
+        if (s[count] != 0) {
+            return count
+        }
+        if (!this.writeByte(0x0d)) {
+            return count
+        }
+        count++
+        if (this.writeByte(0x0a)) {
+            count++
+        }
+        return count
+    }
+}
+
+// Bidirectional stream combining Reader, Writer, and Channel.
+trait IoStream : Reader, Writer {
+    fun flush() {
+    }
+}
+
+// --- Internal KERNAL helpers ---
+
+// Clear the sticky KERNAL STATUS byte ($0090) before starting a channel call so
+// EOI or error bits from another logical file cannot bleed into this operation.
+inline fun ioClearKernalStatus() {
+    var kernalSt: ubyte^0x0090 = 0
+}
+
+// Pick the first unused logical file number (1..127) from KERNAL LDTND ($0098)
+// and LAT ($0259..$0262). Returns 0 if all 10 KERNAL slots are occupied.
+fun ioAllocLfn(): ubyte {
+    var ldtnd: ubyte^0x0098
+    var lat: ubyte[10]^0x0259
+    val openCount: ubyte = ldtnd
+    if (openCount >= 10) {
+        return 0
+    }
+    var cand: ubyte = 1
+    while (cand <= 127) {
+        var inUse: bool = false
+        var i: ubyte = 0
+        while (i < openCount) {
+            if (lat[i] == cand) {
+                inUse = true
+                break
+            }
+            i++
+        }
+        if (!inUse) {
+            return cand
+        }
+        cand++
+    }
+    return 0
+}
+
+// --- File: C64 KERNAL logical file stream ---
+
+// Wraps a C64 KERNAL logical file (`lfn`, `dev`, `sa`) with open/EOF/error/status
+// tracking. Every I/O call temporarily selects this file with `chkin`/`chkout`
+// and restores default channels with `clrchn()` on return so screen output via
+// `wolin.print()` never accidentally goes to the serial bus.
+struct File {
+    var lfn: ubyte = 0          // Assigned KERNAL logical file number (1..127)
+    var dev: ubyte = 0          // Device number (e.g. 8 for disk/Meatloaf)
+    var sa: ubyte = 0           // Secondary address (0=load, 1=save, 2=data/HTTP, 15=cmd)
+    var opened: bool = false    // True while KERNAL LFN is open
+    var eofReached: bool = false // Latched when EOI (bit 6) or read error occurs
+    var lastStatus: ubyte = 0   // Last KERNAL READST ($FFB7) byte
+    var lastErr: ubyte = 0      // Last IO_OK / IO_ERR_* code
+}
+
+impl File {
+    // Low-level open using explicit `lfn`, `dev`, `sa`, and raw pointer `nameAddr`
+    // of `len` bytes. Uses KERNAL SETNAM + KOPEN for `len <= 255`. For IEC
+    // devices (`dev >= 4`) with names > 255 bytes (such as long Meatloaf URLs),
+    // allocates the LFN with SETNAM(0, 0) + KOPEN and streams the full filename
+    // directly over IEC using LISTEN / SECOND($F0|sa) / CIOUT / UNLSN.
+    fun openAddr(lfn: ubyte, dev: ubyte, sa: ubyte, nameAddr: uword, len: uword): bool {
+        if (this.opened) {
+            this.lastErr = IO_ERR_ALREADY_OPEN
+            return false
+        }
+        if (lfn == 0) {
+            this.lastErr = IO_ERR_BAD_ARG
+            return false
+        }
+        if (len > 255 && dev < 4) {
+            this.lastErr = IO_ERR_NAME_TOO_LONG
+            return false
+        }
+        ioClearKernalStatus()
+        setlfs(lfn, dev, sa)
+        if (len == 0 || len > 255) {
+            setnam(0, 0)
+        } else {
+            setnam(len.toUbyte(), nameAddr)
+        }
+        var kErr: bool = false
+        val code: ubyte = kopen(kErr)
+        if (kErr) {
+            this.lastStatus = readst()
+            this.lastErr = if (code != 0) code else IO_ERR_DEV_NOT_PRESENT
+            this.opened = false
+            this.eofReached = false
+            this.lfn = 0
+            return false
+        }
+        if (len > 255) {
+            ioClearKernalStatus()
+            listen(dev)
+            second(0xf0 | (sa & 0x0f))
+            var st: ubyte = readst()
+            if ((st & IO_ST_DEV_NOT_PRESENT) == 0) {
+                var i: uword = 0
+                while (i < len) {
+                    ciout(peek(nameAddr + i))
+                    st = readst()
+                    if ((st & IO_ST_ERR_MASK) != 0) {
+                        break
+                    }
+                    i++
+                }
+            }
+            unlsn()
+            if ((st & IO_ST_ERR_MASK) != 0) {
+                close(lfn)
+                this.lastStatus = st
+                this.lastErr = if ((st & IO_ST_DEV_NOT_PRESENT) != 0) IO_ERR_DEV_NOT_PRESENT else IO_ERR_WRITE
+                this.opened = false
+                this.eofReached = false
+                this.lfn = 0
+                return false
+            }
+        }
+        this.lfn = lfn
+        this.dev = dev
+        this.sa = sa
+        this.opened = true
+        this.eofReached = false
+        this.lastStatus = IO_ST_OK
+        this.lastErr = IO_OK
+        return true
+    }
+
+    // Open a file or URL with an explicit logical file number `lfn` (1..127).
+    fun open(lfn: ubyte, dev: ubyte, sa: ubyte, name: string): bool {
+        val len: uword = strLen(name, 0xffff)
+        return this.openAddr(lfn, dev, sa, addrOf(name), len)
+    }
+
+    // Open a file or URL, automatically choosing a free LFN from KERNAL tables.
+    fun open(dev: ubyte, sa: ubyte, name: string): bool {
+        if (this.opened) {
+            this.lastErr = IO_ERR_ALREADY_OPEN
+            return false
+        }
+        val freeLfn: ubyte = ioAllocLfn()
+        if (freeLfn == 0) {
+            this.lastErr = IO_ERR_NO_FREE_LFN
+            return false
+        }
+        return this.open(freeLfn, dev, sa, name)
+    }
+
+    // Open using a mutable `ubyte[]` filename/URL buffer (explicit `lfn`).
+    fun open(lfn: ubyte, dev: ubyte, sa: ubyte, name: ubyte[], maxLen: uword): bool {
+        val len: uword = strLen(name, maxLen)
+        return this.openAddr(lfn, dev, sa, addrOf(name), len)
+    }
+
+    // Open using a mutable `ubyte[]` filename/URL buffer (auto-allocated LFN).
+    fun open(dev: ubyte, sa: ubyte, name: ubyte[], maxLen: uword): bool {
+        if (this.opened) {
+            this.lastErr = IO_ERR_ALREADY_OPEN
+            return false
+        }
+        val freeLfn: ubyte = ioAllocLfn()
+        if (freeLfn == 0) {
+            this.lastErr = IO_ERR_NO_FREE_LFN
+            return false
+        }
+        return this.open(freeLfn, dev, sa, name, maxLen)
+    }
+
+    // Prepare this file as the active KERNAL input channel; caller must call `clrchn()`.
+    fun beginInput(): bool {
+        if (!this.opened) {
+            this.lastErr = IO_ERR_NOT_OPEN
+            return false
+        }
+        if (this.eofReached) {
+            return false
+        }
+        ioClearKernalStatus()
+        var chErr: bool = false
+        val kErr: ubyte = chkin(this.lfn, chErr)
+        if (chErr) {
+            clrchn()
+            this.lastStatus = readst()
+            this.lastErr = if (kErr != 0) kErr else IO_ERR_READ
+            return false
+        }
+        return true
+    }
+
+    // Prepare this file as the active KERNAL output channel; caller must call `clrchn()`.
+    fun beginOutput(): bool {
+        if (!this.opened) {
+            this.lastErr = IO_ERR_NOT_OPEN
+            return false
+        }
+        ioClearKernalStatus()
+        var chErr: bool = false
+        val kErr: ubyte = chkout(this.lfn, chErr)
+        if (chErr) {
+            clrchn()
+            this.lastStatus = readst()
+            this.lastErr = if (kErr != 0) kErr else IO_ERR_WRITE
+            return false
+        }
+        return true
+    }
+}
+
+impl File : IoStream {
+    fun close(): bool {
+        if (!this.opened) {
+            return true
+        }
+        clrchn()
+        val cErr: bool = close(this.lfn)
+        this.opened = false
+        this.lfn = 0
+        if (cErr) {
+            this.lastStatus = readst()
+            this.lastErr = IO_ERR_CLOSE
+            return false
+        }
+        return true
+    }
+
+    fun isOpen(): bool {
+        return this.opened
+    }
+
+    fun isEof(): bool {
+        return this.eofReached
+    }
+
+    fun status(): ubyte {
+        return this.lastStatus
+    }
+
+    fun error(): ubyte {
+        return this.lastErr
+    }
+
+    fun clearError() {
+        this.lastErr = IO_OK
+        this.lastStatus = IO_ST_OK
+    }
+
+    fun resetEof() {
+        this.eofReached = false
+    }
+
+    fun readByte(): word {
+        if (!this.beginInput()) {
+            return -1
+        }
+        val b: ubyte = chrin()
+        val st: ubyte = readst()
+        clrchn()
+        this.lastStatus = st
+        if ((st & IO_ST_ERR_MASK) != 0) {
+            this.eofReached = true
+            this.lastErr = IO_ERR_READ
+            return -1
+        }
+        // EOI (bit 6) accompanies the last valid byte; latch EOF for the next read.
+        if ((st & IO_ST_EOI) != 0) {
+            this.eofReached = true
+        }
+        return b.toUword().toWord()
+    }
+
+    fun readBytes(buf: ubyte[], maxLen: uword): uword {
+        if (maxLen == 0 || !this.beginInput()) {
+            return 0
+        }
+        var count: uword = 0
+        while (count < maxLen) {
+            val b: ubyte = chrin()
+            val st: ubyte = readst()
+            this.lastStatus = st
+            if ((st & IO_ST_ERR_MASK) != 0) {
+                this.eofReached = true
+                this.lastErr = IO_ERR_READ
+                break
+            }
+            buf[count] = b
+            count++
+            if ((st & IO_ST_EOI) != 0) {
+                this.eofReached = true
+                break
+            }
+        }
+        clrchn()
+        return count
+    }
+
+    fun readString(buf: ubyte[], maxLen: uword): uword {
+        if (maxLen == 0) {
+            return 0
+        }
+        if (maxLen == 1 || !this.opened || this.eofReached) {
+            if (!this.opened) {
+                this.lastErr = IO_ERR_NOT_OPEN
+            }
+            buf[0] = 0
+            return 0
+        }
+        val count: uword = this.readBytes(buf, maxLen - 1)
+        buf[count] = 0
+        return count
+    }
+
+    fun readLine(buf: ubyte[], maxLen: uword): uword {
+        if (maxLen == 0) {
+            return 0
+        }
+        if (!this.beginInput()) {
+            buf[0] = 0
+            return 0
+        }
+        val limit: uword = maxLen - 1
+        var count: uword = 0
+        while (count < limit) {
+            val b: ubyte = chrin()
+            val st: ubyte = readst()
+            this.lastStatus = st
+            if ((st & IO_ST_ERR_MASK) != 0) {
+                this.eofReached = true
+                this.lastErr = IO_ERR_READ
+                break
+            }
+            if ((st & IO_ST_EOI) != 0) {
+                this.eofReached = true
+            }
+            if (b == 0x0d || b == 0x0a) {
+                break
+            }
+            buf[count] = b
+            count++
+            if (this.eofReached) {
+                break
+            }
+        }
+        clrchn()
+        buf[count] = 0
+        return count
+    }
+
+    fun readUntil(buf: ubyte[], maxLen: uword, delim: ubyte): uword {
+        if (maxLen == 0) {
+            return 0
+        }
+        if (!this.beginInput()) {
+            buf[0] = 0
+            return 0
+        }
+        val limit: uword = maxLen - 1
+        var count: uword = 0
+        while (count < limit) {
+            val b: ubyte = chrin()
+            val st: ubyte = readst()
+            this.lastStatus = st
+            if ((st & IO_ST_ERR_MASK) != 0) {
+                this.eofReached = true
+                this.lastErr = IO_ERR_READ
+                break
+            }
+            if ((st & IO_ST_EOI) != 0) {
+                this.eofReached = true
+            }
+            if (b == delim) {
+                break
+            }
+            buf[count] = b
+            count++
+            if (this.eofReached) {
+                break
+            }
+        }
+        clrchn()
+        buf[count] = 0
+        return count
+    }
+
+    fun skip(count: uword): uword {
+        if (count == 0 || !this.beginInput()) {
+            return 0
+        }
+        var skipped: uword = 0
+        while (skipped < count) {
+            val dummy: ubyte = chrin()
+            val st: ubyte = readst()
+            this.lastStatus = st
+            if ((st & IO_ST_ERR_MASK) != 0) {
+                this.eofReached = true
+                this.lastErr = IO_ERR_READ
+                break
+            }
+            skipped++
+            if ((st & IO_ST_EOI) != 0) {
+                this.eofReached = true
+                break
+            }
+        }
+        clrchn()
+        return skipped
+    }
+
+    fun drain(): uword {
+        if (!this.beginInput()) {
+            return 0
+        }
+        var count: uword = 0
+        while (true) {
+            val dummy: ubyte = chrin()
+            val st: ubyte = readst()
+            this.lastStatus = st
+            if ((st & IO_ST_ERR_MASK) != 0) {
+                this.eofReached = true
+                this.lastErr = IO_ERR_READ
+                break
+            }
+            count++
+            if ((st & IO_ST_EOI) != 0) {
+                this.eofReached = true
+                break
+            }
+        }
+        clrchn()
+        return count
+    }
+
+    fun writeByte(b: ubyte): bool {
+        if (!this.beginOutput()) {
+            return false
+        }
+        chrout(b)
+        val st: ubyte = readst()
+        clrchn()
+        this.lastStatus = st
+        if ((st & IO_ST_ERR_MASK) != 0) {
+            this.lastErr = IO_ERR_WRITE
+            return false
+        }
+        // Writing on a bidirectional channel starts a new response phase.
+        this.eofReached = false
+        return true
+    }
+
+    fun writeBytes(buf: ubyte[], len: uword): uword {
+        if (len == 0) {
+            if (!this.opened) {
+                this.lastErr = IO_ERR_NOT_OPEN
+                return 0
+            }
+            this.eofReached = false
+            return 0
+        }
+        if (!this.beginOutput()) {
+            return 0
+        }
+        var count: uword = 0
+        while (count < len) {
+            chrout(buf[count])
+            val st: ubyte = readst()
+            this.lastStatus = st
+            if ((st & IO_ST_ERR_MASK) != 0) {
+                this.lastErr = IO_ERR_WRITE
+                break
+            }
+            count++
+        }
+        clrchn()
+        if (count > 0) {
+            this.eofReached = false
+        }
+        return count
+    }
+
+    fun writeString(s: string): uword {
+        if (s[0] == 0) {
+            if (!this.opened) {
+                this.lastErr = IO_ERR_NOT_OPEN
+                return 0
+            }
+            this.eofReached = false
+            return 0
+        }
+        if (!this.beginOutput()) {
+            return 0
+        }
+        var count: uword = 0
+        while (count < 0xffff && s[count] != 0) {
+            chrout(s[count])
+            val st: ubyte = readst()
+            this.lastStatus = st
+            if ((st & IO_ST_ERR_MASK) != 0) {
+                this.lastErr = IO_ERR_WRITE
+                break
+            }
+            count++
+        }
+        clrchn()
+        if (count > 0) {
+            this.eofReached = false
+        }
+        return count
+    }
+
+    fun writeString(buf: ubyte[], maxLen: uword): uword {
+        if (maxLen == 0 || buf[0] == 0) {
+            if (!this.opened) {
+                this.lastErr = IO_ERR_NOT_OPEN
+                return 0
+            }
+            this.eofReached = false
+            return 0
+        }
+        if (!this.beginOutput()) {
+            return 0
+        }
+        var count: uword = 0
+        while (count < maxLen && buf[count] != 0) {
+            chrout(buf[count])
+            val st: ubyte = readst()
+            this.lastStatus = st
+            if ((st & IO_ST_ERR_MASK) != 0) {
+                this.lastErr = IO_ERR_WRITE
+                break
+            }
+            count++
+        }
+        clrchn()
+        if (count > 0) {
+            this.eofReached = false
+        }
+        return count
+    }
+
+    fun writeLine(s: string): uword {
+        if (!this.beginOutput()) {
+            return 0
+        }
+        var count: uword = 0
+        var failed: bool = false
+        while (count < 0xffff && s[count] != 0) {
+            chrout(s[count])
+            val st: ubyte = readst()
+            this.lastStatus = st
+            if ((st & IO_ST_ERR_MASK) != 0) {
+                this.lastErr = IO_ERR_WRITE
+                failed = true
+                break
+            }
+            count++
+        }
+        if (!failed) {
+            chrout(0x0d)
+            val st: ubyte = readst()
+            this.lastStatus = st
+            if ((st & IO_ST_ERR_MASK) != 0) {
+                this.lastErr = IO_ERR_WRITE
+            } else {
+                count++
+                this.eofReached = false
+            }
+        }
+        clrchn()
+        return count
+    }
+
+    fun writeLine(buf: ubyte[], maxLen: uword): uword {
+        if (!this.beginOutput()) {
+            return 0
+        }
+        var count: uword = 0
+        var failed: bool = false
+        while (count < maxLen && buf[count] != 0) {
+            chrout(buf[count])
+            val st: ubyte = readst()
+            this.lastStatus = st
+            if ((st & IO_ST_ERR_MASK) != 0) {
+                this.lastErr = IO_ERR_WRITE
+                failed = true
+                break
+            }
+            count++
+        }
+        if (!failed) {
+            chrout(0x0d)
+            val st: ubyte = readst()
+            this.lastStatus = st
+            if ((st & IO_ST_ERR_MASK) != 0) {
+                this.lastErr = IO_ERR_WRITE
+            } else {
+                count++
+                this.eofReached = false
+            }
+        }
+        clrchn()
+        return count
+    }
+
+    fun writeCrLf(s: string): uword {
+        if (!this.beginOutput()) {
+            return 0
+        }
+        var count: uword = 0
+        var failed: bool = false
+        while (count < 0xffff && s[count] != 0) {
+            chrout(s[count])
+            val st: ubyte = readst()
+            this.lastStatus = st
+            if ((st & IO_ST_ERR_MASK) != 0) {
+                this.lastErr = IO_ERR_WRITE
+                failed = true
+                break
+            }
+            count++
+        }
+        if (!failed) {
+            chrout(0x0d)
+            val st1: ubyte = readst()
+            this.lastStatus = st1
+            if ((st1 & IO_ST_ERR_MASK) != 0) {
+                this.lastErr = IO_ERR_WRITE
+                failed = true
+            } else {
+                count++
+            }
+        }
+        if (!failed) {
+            chrout(0x0a)
+            val st2: ubyte = readst()
+            this.lastStatus = st2
+            if ((st2 & IO_ST_ERR_MASK) != 0) {
+                this.lastErr = IO_ERR_WRITE
+            } else {
+                count++
+                this.eofReached = false
+            }
+        }
+        clrchn()
+        return count
+    }
+}
+
+// --- MemStream: RAM-backed IoStream ---
+
+// Exposes an existing RAM buffer (`addrOf(buf)` + capacity) as an `IoStream`.
+// Useful for staging large HTTP/JSON payloads before sending, or buffering
+// responses in memory and passing them to any `Reader`/`Writer` helper.
+struct MemStream {
+    var baseAddr: uword = 0
+    var capacity: uword = 0
+    var readPos: uword = 0
+    var writePos: uword = 0
+    var opened: bool = false
+    var eofReached: bool = false
+    var lastErr: ubyte = 0
+}
+
+impl MemStream {
+    // Attach an empty writable/readable buffer of `cap` bytes at `addr`.
+    fun attach(addr: uword, cap: uword) {
+        this.baseAddr = addr
+        this.capacity = cap
+        this.readPos = 0
+        this.writePos = 0
+        this.opened = true
+        this.eofReached = false
+        this.lastErr = IO_OK
+    }
+
+    // Attach a pre-filled read-only view of `len` bytes at `addr`.
+    fun attachRead(addr: uword, len: uword) {
+        this.baseAddr = addr
+        this.capacity = len
+        this.readPos = 0
+        this.writePos = len
+        this.opened = true
+        this.eofReached = len == 0
+        this.lastErr = IO_OK
+    }
+
+    // Clear read and write cursors back to 0 without detaching the buffer.
+    fun reset() {
+        this.readPos = 0
+        this.writePos = 0
+        this.eofReached = false
+        this.lastErr = IO_OK
+    }
+
+    // Rewind the read cursor to 0 so already-written bytes can be read back.
+    fun rewind() {
+        this.readPos = 0
+        this.eofReached = this.writePos == 0
+        this.lastErr = IO_OK
+    }
+
+    // Number of bytes currently written in the buffer.
+    fun length(): uword {
+        return this.writePos
+    }
+
+    // Number of unread bytes remaining between `readPos` and `writePos`.
+    fun remaining(): uword {
+        if (this.readPos >= this.writePos) {
+            return 0
+        }
+        return this.writePos - this.readPos
+    }
+}
+
+impl MemStream : IoStream {
+    fun close(): bool {
+        this.opened = false
+        return true
+    }
+
+    fun isOpen(): bool {
+        return this.opened
+    }
+
+    fun isEof(): bool {
+        return this.eofReached
+    }
+
+    fun status(): ubyte {
+        if (this.eofReached) {
+            return IO_ST_EOI
+        }
+        return IO_ST_OK
+    }
+
+    fun error(): ubyte {
+        return this.lastErr
+    }
+
+    fun clearError() {
+        this.lastErr = IO_OK
+    }
+
+    fun resetEof() {
+        this.eofReached = this.readPos >= this.writePos
+    }
+
+    fun readByte(): word {
+        if (!this.opened) {
+            this.lastErr = IO_ERR_NOT_OPEN
+            return -1
+        }
+        if (this.eofReached || this.readPos >= this.writePos) {
+            this.eofReached = true
+            return -1
+        }
+        val b: ubyte = peek(this.baseAddr + this.readPos)
+        this.readPos++
+        if (this.readPos >= this.writePos) {
+            this.eofReached = true
+        }
+        return b.toUword().toWord()
+    }
+
+    fun writeByte(b: ubyte): bool {
+        if (!this.opened) {
+            this.lastErr = IO_ERR_NOT_OPEN
+            return false
+        }
+        if (this.writePos >= this.capacity) {
+            this.lastErr = IO_ERR_FULL
+            return false
+        }
+        poke(this.baseAddr + this.writePos, b)
+        this.writePos++
+        this.eofReached = false
+        return true
+    }
+}
+
+// --- Stream utilities ---
+
+// Copy all available bytes from `src` to `dst` using caller-owned scratch
+// buffer `buf` (of `bufSize` bytes). Returns total bytes copied.
+fun copyStream(src: Reader, dst: Writer, buf: ubyte[], bufSize: uword): uword {
+    if (bufSize == 0) {
+        return 0
+    }
+    var total: uword = 0
+    while (true) {
+        val n: uword = src.readBytes(buf, bufSize)
+        if (n == 0) {
+            break
+        }
+        val w: uword = dst.writeBytes(buf, n)
+        total += w
+        if (w < n) {
+            break
+        }
+        if (src.isEof() || src.hasError()) {
+            break
+        }
+    }
+    return total
+}
