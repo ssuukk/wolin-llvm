@@ -105,7 +105,54 @@ impl HttpClient {
             return false
         }
         this.io.writeString(prefix)
-        this.io.writeLine(arg)
+        if (!this.io.hasError()) {
+            this.io.writeLine(arg)
+        }
+        return this.finishIo()
+    }
+
+    fun sendBufLineCmd(prefix: string, buf: ubyte[], maxLen: uword): bool {
+        if (!this.ensureOpen()) {
+            return false
+        }
+        this.io.writeString(prefix)
+        if (!this.io.hasError()) {
+            this.io.writeLine(buf, maxLen)
+        }
+        return this.finishIo()
+    }
+
+    fun sendPairCmd(prefix: string, name: string, value: string): bool {
+        if (!this.ensureOpen()) {
+            return false
+        }
+        this.io.writeString(prefix)
+        if (!this.io.hasError()) {
+            this.io.writeString(name)
+        }
+        if (!this.io.hasError()) {
+            this.io.writeString(": ")
+        }
+        if (!this.io.hasError()) {
+            this.io.writeLine(value)
+        }
+        return this.finishIo()
+    }
+
+    fun sendPairBufCmd(prefix: string, name: string, value: ubyte[], maxLen: uword): bool {
+        if (!this.ensureOpen()) {
+            return false
+        }
+        this.io.writeString(prefix)
+        if (!this.io.hasError()) {
+            this.io.writeString(name)
+        }
+        if (!this.io.hasError()) {
+            this.io.writeString(": ")
+        }
+        if (!this.io.hasError()) {
+            this.io.writeLine(value, maxLen)
+        }
         return this.finishIo()
     }
 
@@ -114,15 +161,33 @@ impl HttpClient {
             return false
         }
         this.io.writeString(prefix)
-        if (len > 0) {
+        if (!this.io.hasError() && len > 0) {
             this.io.writeBytes(buf, len)
         }
-        this.io.writeByte(0x0d)
+        if (!this.io.hasError()) {
+            this.io.writeByte(0x0d)
+        }
         return this.finishIo()
     }
 
     fun beginResponse(cmd: string): bool {
         if (!this.sendCmd(cmd)) {
+            return false
+        }
+        this.io.resetEof()
+        return true
+    }
+
+    fun beginArgResponse(prefix: string, arg: string): bool {
+        if (!this.sendArgCmd(prefix, arg)) {
+            return false
+        }
+        this.io.resetEof()
+        return true
+    }
+
+    fun beginBufResponse(prefix: string, buf: ubyte[], maxLen: uword): bool {
+        if (!this.sendBufLineCmd(prefix, buf, maxLen)) {
             return false
         }
         this.io.resetEof()
@@ -135,13 +200,14 @@ impl HttpClient {
         return ML_HTTP_IO_ERR
     }
 
-    fun finishJsonRead(buf: ubyte[], maxLen: uword): uword {
-        if (this.io.hasError()) {
-            buf[0] = 0
-            this.lastErr = this.io.error()
+    fun readStringChunk(buf: ubyte[], maxLen: uword): uword {
+        if (maxLen == 0) {
             return 0
         }
-        this.io.resetEof()
+        if (!this.checkOpen()) {
+            buf[0] = 0
+            return 0
+        }
         val n: uword = this.io.readString(buf, maxLen)
         this.lastErr = this.io.error()
         return n
@@ -189,9 +255,19 @@ impl HttpClient {
         return this.attached && this.io.isOpen()
     }
 
+    // Return true when detached or when the underlying stream reached EOI/EOF.
+    fun isEof(): bool {
+        return !this.attached || this.io.isEof()
+    }
+
     // Return the last `IoError` code.
     fun error(): IoError {
         return this.lastErr
+    }
+
+    // Return true if the last operation recorded an `IoError`.
+    fun hasError(): bool {
+        return this.lastErr != IoError.OK
     }
 
     // Return the most recently read HTTP/Meatloaf status code (`200`, `404`,
@@ -226,21 +302,39 @@ impl HttpClient {
         return this.sendArgCmd("h ", line)
     }
 
+    // Set/replace a request header using a NUL-terminated `"name: value"` buffer.
+    fun header(line: ubyte[], maxLen: uword): bool {
+        return this.sendBufLineCmd("h ", line, maxLen)
+    }
+
     // Set/replace a request header from separate `name` and `value` strings.
     fun header(name: string, value: string): bool {
-        if (!this.ensureOpen()) {
-            return false
-        }
-        this.io.writeString("h ")
-        this.io.writeString(name)
-        this.io.writeString(": ")
-        this.io.writeLine(value)
-        return this.finishIo()
+        return this.sendPairCmd("h ", name, value)
+    }
+
+    // Set/replace a request header from `name` and a NUL-terminated `value` buffer.
+    fun header(name: string, value: ubyte[], maxLen: uword): bool {
+        return this.sendPairBufCmd("h ", name, value, maxLen)
     }
 
     // Append a request header (`h+`), allowing duplicate header names.
     fun addHeader(line: string): bool {
         return this.sendArgCmd("h+ ", line)
+    }
+
+    // Append a request header (`h+`) from a NUL-terminated buffer.
+    fun addHeader(line: ubyte[], maxLen: uword): bool {
+        return this.sendBufLineCmd("h+ ", line, maxLen)
+    }
+
+    // Append a request header (`h+`) from separate `name` and `value` strings.
+    fun addHeader(name: string, value: string): bool {
+        return this.sendPairCmd("h+ ", name, value)
+    }
+
+    // Append a request header (`h+`) from `name` and a NUL-terminated `value` buffer.
+    fun addHeader(name: string, value: ubyte[], maxLen: uword): bool {
+        return this.sendPairBufCmd("h+ ", name, value, maxLen)
     }
 
     // Set/replace the request body (`b`), supporting strings longer than 255 bytes.
@@ -253,6 +347,11 @@ impl HttpClient {
         return this.sendBufCmd("b ", buf, len)
     }
 
+    // Set/replace the request body from a NUL-terminated `buf` (up to `maxLen`).
+    fun bodyString(buf: ubyte[], maxLen: uword): bool {
+        return this.body(buf, strLen(buf, maxLen))
+    }
+
     // Append text to the queued request body (`b+`) for chunked payload building.
     fun appendBody(text: string): bool {
         return this.sendArgCmd("b+ ", text)
@@ -261,6 +360,11 @@ impl HttpClient {
     // Append `len` raw bytes from `buf` to the queued request body (`b+`).
     fun appendBody(buf: ubyte[], len: uword): bool {
         return this.sendBufCmd("b+ ", buf, len)
+    }
+
+    // Append a NUL-terminated `buf` (up to `maxLen`) to the queued request body (`b+`).
+    fun appendBodyString(buf: ubyte[], maxLen: uword): bool {
+        return this.appendBody(buf, strLen(buf, maxLen))
     }
 
     // Query Meatloaf's `status` view, parse the signed integer code, store it in
@@ -287,6 +391,17 @@ impl HttpClient {
             return ML_HTTP_IO_ERR
         }
         return this.readStatus()
+    }
+
+    // Read the next raw byte (`0..255`) from the active response view (`r-h`,
+    // `r-b`, or `j`), or `-1` on EOI/EOF or error.
+    fun readByte(): word {
+        if (!this.checkOpen()) {
+            return -1
+        }
+        val ch: word = this.io.readByte()
+        this.lastErr = this.io.error()
+        return ch
     }
 
     // Position the read cursor on response headers (`r-h`).
@@ -323,34 +438,41 @@ impl HttpClient {
     }
 
     // Read up to `maxLen - 1` response body bytes into `buf` and NUL-terminate.
-    // Call repeatedly (or via `stream()`) while `!stream().isEof()` for larger bodies.
+    // Call repeatedly (or via `stream()`) while `!isEof()` for larger bodies.
     fun readBodyString(buf: ubyte[], maxLen: uword): uword {
-        if (!this.checkOpen()) {
-            if (maxLen > 0) {
-                buf[0] = 0
-            }
-            return 0
-        }
-        val n: uword = this.io.readString(buf, maxLen)
-        this.lastErr = this.io.error()
-        return n
+        return this.readStringChunk(buf, maxLen)
+    }
+
+    // Run an RFC 6901 JSON Pointer query (`j <pointer>`) and position the read
+    // cursor on the PETSCII-transcoded result for chunked reading via `readJsonString`.
+    fun beginJson(pointer: string): bool {
+        return this.beginArgResponse("j ", pointer)
+    }
+
+    // Run an RFC 6901 JSON Pointer query (`j <pointer>`) from a mutable `ubyte[]` buffer.
+    fun beginJson(pointer: ubyte[], pointerMaxLen: uword): bool {
+        return this.beginBufResponse("j ", pointer, pointerMaxLen)
+    }
+
+    // Read up to `maxLen - 1` PETSCII bytes from an active `beginJson()` query and
+    // NUL-terminate. Call repeatedly while `!isEof() && !hasError()` for long values.
+    fun readJsonString(buf: ubyte[], maxLen: uword): uword {
+        return this.readStringChunk(buf, maxLen)
     }
 
     // Query an RFC 6901 JSON Pointer (`j <pointer>`) on the buffered response
     // and read the PETSCII-transcoded value into `buf` (up to `maxLen - 1` bytes,
     // NUL-terminated). Call `readStatus()` to check for `-99` parse/path errors,
-    // or read remaining chunks from `stream()` if `!stream().isEof()`.
+    // or read remaining chunks via `readJsonString()` while `!isEof()`.
     fun json(pointer: string, buf: ubyte[], maxLen: uword): uword {
         if (maxLen == 0) {
             return 0
         }
-        if (!this.ensureOpen()) {
+        if (!this.beginJson(pointer)) {
             buf[0] = 0
             return 0
         }
-        this.io.writeString("j ")
-        this.io.writeLine(pointer)
-        return this.finishJsonRead(buf, maxLen)
+        return this.readStringChunk(buf, maxLen)
     }
 
     // Query a JSON Pointer stored in a mutable `ubyte[]` buffer.
@@ -358,14 +480,72 @@ impl HttpClient {
         if (maxLen == 0) {
             return 0
         }
-        if (!this.ensureOpen()) {
+        if (!this.beginJson(pointer, pointerMaxLen)) {
             buf[0] = 0
             return 0
         }
-        this.io.writeString("j ")
-        this.io.writeLine(pointer, pointerMaxLen)
-        return this.finishJsonRead(buf, maxLen)
+        return this.readStringChunk(buf, maxLen)
     }
+}
+
+// --- JSON string-escaping helpers for Meatloaf request bodies ---
+
+// Write one PETSCII byte to `dst` escaped for a JSON string literal.
+// Returns the number of bytes written (`0..2`).
+fun jsonWriteEscapedByte(dst: Writer, b: ubyte): uword {
+    var esc: ubyte = 0
+    when (b) {
+        '"' -> esc = '"'
+        '\\' -> esc = '\\'
+        0x08 -> esc = 'b'
+        0x09 -> esc = 't'
+        0x0a -> esc = 'n'
+        0x0d -> esc = 'r'
+        else -> {
+            if (b < 0x20) {
+                return 0
+            }
+            val outByte: ubyte = if (b == 0xa0) ' ' else b
+            return if (dst.writeByte(outByte)) 1 else 0
+        }
+    }
+    if (!dst.writeByte('\\')) {
+        return 0
+    }
+    if (!dst.writeByte(esc)) {
+        return 1
+    }
+    return 2
+}
+
+// Write NUL-terminated `text` to `dst` with JSON string escaping (without
+// surrounding quotes). Returns total bytes written.
+fun jsonWriteEscaped(dst: Writer, text: string): uword {
+    var written: uword = 0
+    var i: uword = 0
+    while (i < 0xffff && text[i] != 0) {
+        written += jsonWriteEscapedByte(dst, text[i])
+        if (dst.hasError()) {
+            break
+        }
+        i++
+    }
+    return written
+}
+
+// Write NUL-terminated `buf` (up to `maxLen` bytes) to `dst` with JSON
+// string escaping (without surrounding quotes). Returns total bytes written.
+fun jsonWriteEscaped(dst: Writer, buf: ubyte[], maxLen: uword): uword {
+    var written: uword = 0
+    var i: uword = 0
+    while (i < maxLen && buf[i] != 0) {
+        written += jsonWriteEscapedByte(dst, buf[i])
+        if (dst.hasError()) {
+            break
+        }
+        i++
+    }
+    return written
 }
 
 // --- Meatloaf / CBM DOS command channel (secondary address SecondaryAddr.CMD = 15) ---

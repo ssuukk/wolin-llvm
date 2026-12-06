@@ -272,4 +272,118 @@ class MeatloafLibTest {
         assertEquals(19, wordAt(mem, 12))        // "07/18/2026 14:30:00"
         assertEquals(0x3A, byteAt(mem, 14))      // ':'
     }
+
+    @Test fun `HttpClient supports buffer headers, chunked beginJson, and jsonWriteEscaped`() {
+        val mem = runMeatloafProgram(
+            declarations = """
+                $mockStreamDecl
+                var out: ubyte[ubyte]^0xC000
+                var txMirror: ubyte[uword, 256]^0xC100
+                var escMirror: ubyte[ubyte, 64]^0xC200
+                var txBuf: ubyte[uword, 256]
+                var rxBuf: ubyte[uword, 256]
+                var hdrBuf: ubyte[32]
+                var escBuf: ubyte[64]
+                var chunkBuf: ubyte[8]
+                var jsonOut: ubyte[32]
+                var escStream: MemStream
+                var mock: MockStream
+                var http: HttpClient
+
+                fun putWord(at: ubyte, v: uword) {
+                    out[at] = v.lo
+                    out[at + 1] = v.hi
+                }
+            """.trimIndent(),
+            mainBody = """
+                // Test jsonWriteEscaped with quotes, backslash, newline, tab, and control byte
+                escStream.attach(addrOf(escBuf), 64)
+                var raw: ubyte[16]
+                raw[0] = 'a'
+                raw[1] = '"'
+                raw[2] = '\\'
+                raw[3] = 0x0a
+                raw[4] = 0x09
+                raw[5] = 0x01 // dropped control char
+                raw[6] = 'b'
+                raw[7] = 0
+                val escLen: uword = jsonWriteEscaped(escStream, raw, 16)
+                for (i: uword in 0 until escLen) {
+                    escMirror[i.toUbyte()] = escBuf[i.toUbyte()]
+                }
+
+                // Test buffer header, addHeader, chunked readJsonString, and byte-by-byte readByte
+                var rxWriter: MemStream
+                rxWriter.attach(addrOf(rxBuf), 256)
+                rxWriter.writeString("hello-world!")
+                mock.init(addrOf(txBuf), 256, addrOf(rxBuf), rxWriter.length())
+                http.attach(mock)
+
+                strCopy(hdrBuf, "Bearer tok", 32)
+                val okH: bool = http.header("authorization", hdrBuf, 32)
+                val okAdd: bool = http.addHeader("x-extra", "1")
+                val okBeg: bool = http.beginJson("/choices/0/message/content")
+
+                var total: uword = 0
+                while (!http.isEof() && !http.hasError()) {
+                    val n: uword = http.readJsonString(chunkBuf, 8) // 7 chars max per chunk
+                    for (j: uword in 0 until n) {
+                        jsonOut[total.toUbyte()] = chunkBuf[j.toUbyte()]
+                        total++
+                    }
+                }
+                jsonOut[total.toUbyte()] = 0
+
+                rxWriter.reset()
+                rxWriter.writeString("ok!")
+                mock.rx.attachRead(addrOf(rxBuf), rxWriter.length())
+                val okBeg2: bool = http.beginJson("/choices/0/message/content")
+                var byteTotal: uword = 0
+                while (true) {
+                    val ch: word = http.readByte()
+                    if (ch < 0) {
+                        break
+                    }
+                    byteTotal++
+                }
+
+                val txLen: uword = mock.tx.length()
+                for (i: uword in 0 until txLen) {
+                    txMirror[i] = txBuf[i]
+                }
+
+                out[0] = if (okH && okAdd && okBeg && okBeg2 && !http.hasError() && http.isEof()) 1 else 0
+                putWord(1, escLen)
+                putWord(3, total)
+                putWord(5, txLen)
+                out[7] = jsonOut[0]
+                out[8] = jsonOut[11]
+                out[9] = jsonOut[12]
+                putWord(10, byteTotal)
+            """.trimIndent(),
+        )
+        assertEquals(1, byteAt(mem, 0))
+        // a\"\\\n\tb -> 1 + 2 + 2 + 2 + 2 + 0 + 1 = 10 bytes
+        assertEquals(10, wordAt(mem, 1))
+        assertEquals(0x41, byteAt(mem, 0x200)) // 'a'
+        assertEquals(0x5C, byteAt(mem, 0x201)) // '\'
+        assertEquals(0x22, byteAt(mem, 0x202)) // '"'
+        assertEquals(0x5C, byteAt(mem, 0x203)) // '\'
+        assertEquals(0x5C, byteAt(mem, 0x204)) // '\'
+        assertEquals(0x5C, byteAt(mem, 0x205)) // '\'
+        assertEquals(0x4E, byteAt(mem, 0x206)) // 'n'
+        assertEquals(0x5C, byteAt(mem, 0x207)) // '\'
+        assertEquals(0x54, byteAt(mem, 0x208)) // 't'
+        assertEquals(0x42, byteAt(mem, 0x209)) // 'b'
+
+        // "hello-world!" (12 bytes across 7+5 chunk reads) + "ok!" (3 bytes via readByte)
+        assertEquals(12, wordAt(mem, 3))
+        assertEquals(0x48, byteAt(mem, 7)) // 'h'
+        assertEquals(0x21, byteAt(mem, 8)) // '!'
+        assertEquals(0, byteAt(mem, 9))    // NUL
+        assertEquals(3, wordAt(mem, 10))
+
+        val expectedTx = "h authorization: Bearer tok\rh+ x-extra: 1\rj /choices/0/message/content\rj /choices/0/message/content\r"
+        assertEquals(expectedTx.length, wordAt(mem, 5))
+    }
 }

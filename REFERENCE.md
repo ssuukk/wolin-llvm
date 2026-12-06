@@ -1383,12 +1383,17 @@ wolinc stdlib/c64/kernal.wtk stdlib/c64/petscii.wtk stdlib/c64/vic.wtk stdlib/c6
 - `wolin/meatloaf.wtk` (`package wolin`, requires `wolin/io.wtk` and
   `wolin/string.wtk`) — Meatloaf ESP32 IEC clients built on `IoStream`:
   - `HttpClient` (secondary address `2` full-mode HTTP/HTTPS + RFC 6901 JSON
-    Pointer): `open`, `attach`, `close`, `clear`, `method`, `header`,
-    `addHeader`, `body`, `appendBody` (supporting `uword`-length strings/buffers),
-    `send`, `readStatus`, `beginHeaders`/`readHeaderLine`,
-    `beginBody`/`readBody`/`readBodyString`, `json`, `stream`.
+    Pointer): `open`, `attach`, `close`, `isOpen`, `isEof`, `error`,
+    `hasError`, `clear`, `method`, `header` (`string` and `ubyte[]` overloads),
+    `addHeader`, `body`/`bodyString`, `appendBody`/`appendBodyString`
+    (supporting `uword`-length strings/buffers), `send`, `readStatus`,
+    `readByte`, `beginHeaders`/`readHeaderLine`,
+    `beginBody`/`readBody`/`readBodyString`, `beginJson`/`readJsonString`/`json`,
+    `stream`.
   - `DosChannel` (secondary address `15` DOS command/status channel): `open`,
     `attach`, `close`, `send`, `readStatus`, `command`, `query`.
+  - JSON request helpers: `jsonWriteEscapedByte`, `jsonWriteEscaped` (write
+    JSON-escaped `string` or `ubyte[]` text to any `Writer`).
 - `c64/vic.wtk` (`package c64.vic`) — the VIC-II register map ($d000-$d02f) as
   fixed-address `ubyte` windows: `sprite0X`…`sprite7Y` (sprite
   coordinates), `rasterCounter`, `screenAddressHigh`/`screenAddressLow`,
