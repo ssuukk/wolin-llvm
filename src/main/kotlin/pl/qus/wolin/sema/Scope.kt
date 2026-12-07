@@ -36,6 +36,14 @@ sealed class Symbol {
         val isVolatile: Boolean = false,
         /** Whether this symbol represents a function/lambda parameter. */
         val isParam: Boolean = false,
+        /** Whether indexing elements of this array/slice view is read-only (e.g. `reuRead`). */
+        val isReadOnlyElements: Boolean = false,
+        /** Lexically enclosing function/lambda depth (0 = global, 1 = function/method, >=2 = lambda). */
+        val lambdaDepth: Int = 0,
+        /** Enclosing borrowed view depth when declared (e.g. `val/var T^` inline lambda). */
+        val borrowDepth: Int = 0,
+        /** True when captured by an escaping closure and allocated in a heap upvalue box. */
+        var isHeapBoxed: Boolean = false,
     ) : Symbol()
 
     /**

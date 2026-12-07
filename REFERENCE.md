@@ -27,7 +27,7 @@ in `while (true) {}` because the C64 program loop never returns.
 | `string` | `ptr i8` | NUL-terminated byte sequence | |
 | `elem[index]` | `ptr` | | array; the index type is part of the type: `ubyte[ubyte]`, `uword[uword]` |
 | `elem[index, N]` | `ptr` | | array with explicit length `N`; `elem[N]` uses a `ubyte` index |
-| `(a, b)->r` | `ptr` | | function pointer type, e.g. `(ubyte,ubyte)->ubyte` |
+| `(a, b)->r` | `ptr` (4-byte cell) | | closure cell `(fn_ptr, env_ptr)`, e.g. `(ubyte,ubyte)->ubyte` |
 
 A declaration without a type takes the type of its initialiser. A declaration
 with neither a type nor an initialiser is an error (global arrays excepted —
@@ -252,6 +252,7 @@ for (i in 0..255 step 2) { ... } // optional positive step on .., until, or down
 for (i: uword in 0..1000) { ... } // optional explicit integer type
 break
 continue
+defer { cleanup() } // runs on exit from the enclosing block, LIFO
 return value
 return@0xea31                 // tail jump to a fixed address: "continue in the ROM"
 name@                         // a label: a named jump point
@@ -284,6 +285,13 @@ var code: ubyte = when (key) { 0x4C -> 1; 0x4F -> 2; else -> 0 }
   converted explicitly. `step` has the loop variable's type and must be
   positive (constant `step <= 0` is a compile error; a runtime `step <= 0`
   skips the loop).
+- `defer { ... }` registers cleanup for the enclosing lexical block and runs
+  it in **LIFO** order on normal fallthrough, `return` (after the return
+  expression is evaluated), and `break`/`continue`/labelled jumps out of
+  scopes opened inside it. It takes no value or type arguments and is only a
+  statement; `return`, `return@`, `break`, `continue`, and nested `defer`
+  inside a `defer` body are rejected. Inside an inlined lambda, `defer` runs
+  before a caller `break`/`continue` or non-local `return` leaves the scope.
 - Inclusive end bounds (`a..b`, `a downTo b`) and `step` test remaining
   distance before advancing, so `for (i in 0..255)` on `ubyte`,
   `for (i in 0..65535)` on `uword`, `for (i in 10 downTo 0)`, and
@@ -847,6 +855,10 @@ fun main() {
   `volatile` loads/stores on every subsequent read or write of `x`. Local
   fixed-size arrays `var buf: T[N]^(expr)` and unsized views
   `val v: T[]^(expr)` are also supported.
+- **String views.** A fixed-address string (`var s: string^0x500`) is a
+  2-byte pointer variable at that address: a read loads the pointer, exactly
+  like a global or local string. A string view at a runtime `^(expr)`
+  address is rejected (`View ... does not support string type`).
 - **No separate `peek`/`poke` compiler primitive.** Dynamic `^expr` locals
   are the underlying language mechanism; `stdlib/wolin/mem.wtk` wraps them
   into `inline fun peek`, `poke`, `peekWord`, and `pokeWord`.
@@ -854,6 +866,19 @@ fun main() {
   fixed-address variable (`^0xD020`), dynamic `^expr` variable, array
   element (`arr[i]`), or struct field (`s.f`) and returns its `uword`
   address. Cannot take a `CPU.*` flag, `const` scalar, or function literal.
+- **`sizeOf<T>()` and `sizeOf(expr)`.** Returns the compile-time byte size
+  of `T` (or `expr`'s type) as a constant `uword` (`1..65535`). Constant-folds
+  in `const val`, `enum` entries, and global initialisers. Rejects `unit`,
+  unsized slice views (`T[]`), type locations, and sizes `> 65535`.
+- **Scoped REU borrow (`reuRead<T>(handle) { v -> ... }` / `reuWrite<T>(handle) { v -> ... }`).**
+  Requires `stdlib/wolin/reu_heap.wtk` (`stdlib/c64/reu.wtk` + `stdlib/wolin/reu_heap.wtk`).
+  Evaluates `handle` (`udword`) once, pins it via `reuPinRead`/`reuPinWrite`,
+  and if the returned cache address is non-zero binds `v` as a local `T^(addr)`
+  view (`val` with read-only elements for `reuRead`, mutable `var` for `reuWrite`),
+  executes the block inline in the enclosing function's scope, and automatically
+  calls `reuUnpin` in LIFO order on normal exit, `return`, `return@`, `break`,
+  and `continue`. Evaluates to `bool` (`true` if pinned and executed, `false`
+  for `REU_NULL` or cache exhaustion).
 - **Restrictions.** Runtime `^(expr)` is local-only (globals require a
   constant `uword` address), must type-check as `uword`, and cannot declare
   a `const`, `CPU.*`, or `string` variable.
@@ -1132,6 +1157,27 @@ noinline fun heavy(x: ubyte): ubyte { return x * 3 }
   abstract trait methods cannot be `inline` or `noinline`, and an `interrupt`
   handler cannot be `inline`.
 
+**Generic functions (`fun <T>`) and borrowed view parameters (`T^`):**
+
+- `fun <T>` and `inline fun <T>` declare type parameters. Type arguments are
+  **explicit at every call** (`f<ubyte>(x)`); there is no inference. Each
+  instantiation is monomorphised, including across files. Type parameters are
+  unbounded — bounded parameters (`fun <T : Shape>`) and generic traits are
+  rejected.
+- Borrowed view parameters use the function-type syntax
+  `(val view: T^) -> R` / `(var view: T^) -> R`, allowed only inside the
+  function type of an `inline fun` parameter. `T^` is not a first-class type:
+  no variable, field, or return value may have it. A call passes an lvalue
+  (local, field, array element, or `^expr` view), which the body sees as
+  storage of the instantiated type — no copy is made. Elements seen through
+  `val T^` are read-only; `var T^` requires a writable argument, so a `val`
+  root or a read-only view is rejected
+  (`Cannot pass val ... to mutable var view parameter`).
+- A capturing closure that captures a `T^` view cannot escape its borrow
+  scope, and `this` cannot be captured by a non-inlined escaping closure.
+- `sizeOf<T>()` and `sizeOf(expr)` yield a compile-time `uword` byte size
+  (see Fixed addresses).
+
 **Overloading and mangling:**
 
 - Free functions, inherent struct methods, and trait methods may be overloaded
@@ -1151,24 +1197,59 @@ noinline fun heavy(x: ubyte): ubyte { return x * 3 }
   (`@"t.main"`) and `external fun` (`@"t.wol_add"`), which stay unmangled for
   the runtime entry point and `--rust-map`.
 
-Function values are 16-bit code addresses. Two distinct forms:
+Two distinct function-value forms exist:
 
 ```kotlin
-// A uword holding an address: indirect call through it.
+// A uword holding a raw 16-bit code address: direct call through it.
 var addr: uword = add
 // (the call through a uword is unchecked: arguments are well-formedness-checked only)
 
-// A function-pointer variable with a known signature.
+// A typed closure variable (4-byte cell: fn_ptr + env_ptr) with a known signature.
 var f: (ubyte, ubyte) -> ubyte = add
 var r: ubyte = f(2, 3)
 ```
 
-**Function literals** are non-capturing: `{ a, b -> a + b }` is just a
-function. The parameter types are inferred from the variable's declared type
-at the assignment site; a literal assigned where no expected type is
-available is an error ("cannot infer the parameter types of this function
-literal; give it an explicit type"). Capturing closures are not implemented
-(`TODO.md`).
+**Function literals (`{ a, b -> ... }`)** support **stack-scoped (`noescape`)
+closures**:
+
+- Parameter types are inferred from the expected `(A, ...)->R` type at the
+  literal's site; a literal with no expected type is an error (`"cannot infer
+  the parameter types of this function literal; give it an explicit type"`).
+- Immutable scalar `val`s and parameters are captured **by value**; mutable
+  `var`s, structs, arrays, and dynamic `^(expr)` views are captured **by
+  reference** (`ptr`) into a stack-allocated environment struct (so mutations
+  are shared with the enclosing scope). Nested lambdas propagate outer captures.
+- `this` is not available inside a non-inlined function literal. Inside an
+  inlined lambda in an `impl` method it refers to the method receiver. `CPU.*`
+  flag registers cannot be captured.
+- **Non-escaping (`noescape`) & small inline escaping closures:**
+  - Captures that are all immutable `val`/parameter scalars (non-`^expr`)
+    totaling `<= 2` bytes are packed inline directly into the 2-byte `env_ptr`
+    slot of the 4-byte closure cell, so they can freely escape via `return`,
+    globals, or arrays with zero heap allocation (e.g.
+    `fun makeAdder(k: ubyte): (ubyte) -> ubyte = { x -> x + k }`).
+  - Mutable (`var`), struct/array/`^expr` by-reference, and larger (`> 2`-byte)
+    capturing closures cannot use the inline slot. When `stdlib/wolin/heap.wtk`
+    is linked they are **heap-boxed**: mutable `var` upvalues become refcounted
+    boxes and the environment is allocated in the C64 RAM heap, so they may
+    escape via `return`, globals, struct fields, or arrays.
+  - `freeClosure(f)` releases a heap-boxed environment and its boxes. It is a
+    safe no-op on inline closures and named functions, and a repeated call is
+    safe. `reuRead`/`reuWrite` views, local stack structs/arrays, and `this`
+    still cannot escape (compile error).
+- **Higher-order `inline fun` splicing & trailing lambdas:**
+  - Trailing lambda arguments (`repeat(n) { idx -> ... }`, or `repeat { ... }`
+    when the only argument is a lambda) are supported on function calls
+    (without type arguments or lambda annotations/labels).
+  - Calling a higher-order `inline fun` (an `inline fun` with one or more
+    function-typed parameters) splices both the `inline fun` body and its `{ ... }`
+    lambda arguments directly at the call site across modules as well as within
+    a file — eliminating closure cells, indirect calls, and capture
+    environments. Passing a runtime closure variable still invokes it through its
+    closure cell inside the spliced body.
+  - `return` inside an inlined lambda performs a **non-local return** from the
+    enclosing non-inlined function (running any active `reuRead`/`reuWrite`
+    cleanups). Recursive higher-order `inline fun` cycles are compile errors.
 
 ```kotlin
 var suma: (ubyte, ubyte) -> ubyte
@@ -1299,11 +1380,11 @@ fun main() {
 
 ## Standard library
 
-Seventeen files ship in `stdlib/`; pass the ones you use on the command
+Nineteen files ship in `stdlib/`; pass the ones you use on the command
 line before your own files:
 
 ```
-wolinc stdlib/c64/kernal.wtk stdlib/c64/petscii.wtk stdlib/c64/vic.wtk stdlib/c64/sid.wtk stdlib/c64/cia.wtk stdlib/c64/ultimate.wtk stdlib/c64/reu.wtk stdlib/wolin/mem.wtk stdlib/wolin/screen.wtk stdlib/wolin/input.wtk stdlib/wolin/string.wtk stdlib/wolin/io.wtk stdlib/wolin/meatloaf.wtk stdlib/wolin/math_int.wtk stdlib/wolin/math_float.wtk myprog.wtk -o myprog.prg
+wolinc stdlib/c64/kernal.wtk stdlib/c64/petscii.wtk stdlib/c64/vic.wtk stdlib/c64/sid.wtk stdlib/c64/cia.wtk stdlib/c64/ultimate.wtk stdlib/c64/reu.wtk stdlib/wolin/mem.wtk stdlib/wolin/reu_heap.wtk stdlib/wolin/heap.wtk stdlib/wolin/screen.wtk stdlib/wolin/input.wtk stdlib/wolin/string.wtk stdlib/wolin/io.wtk stdlib/wolin/meatloaf.wtk stdlib/wolin/math_int.wtk stdlib/wolin/math_float.wtk myprog.wtk -o myprog.prg
 ```
 
 - `wolin/mem.wtk` (`package wolin`) — runtime memory access helpers built as
@@ -1474,6 +1555,32 @@ wolinc stdlib/c64/kernal.wtk stdlib/c64/petscii.wtk stdlib/c64/vic.wtk stdlib/c6
   the first call, and leave `length` bytes free for `copy`. `ReuAddressControl`
   names the fixed-address modes; the helpers restore the counting mode when
   they finish.
+- `wolin/reu_heap.wtk` (`package wolin`, requires `c64/reu.wtk`) — 24-bit REU
+  heap allocator and C64 RAM cache manager supporting 128 KiB–16 MiB REUs.
+  `reuHeapInit(): bool` probes REU presence and installed bank count, and
+  initialises a two-level BAM in REU Bank 0 (reserving block 0 at `0x000000`
+  for `reuScratch` and blocks `1..bamPages` for the BAM). `reuAlloc(bytes: uword): udword`
+  allocates contiguous 256-byte REU blocks and packs `(bytes, startBlock)` into
+  an `udword` handle (`REU_NULL = 0` on failure). `reuFree(handle: udword): bool`
+  coalesces freed blocks in the BAM (refusing if currently pinned). An 8-slot
+  (`2048`-byte) C64 LRU/pin cache backs `reuPinRead`, `reuPinWrite`, `reuUnpin`,
+  `reuFlush`, `reuFlushAll`, and the library `inline fun` scoped-borrow helpers
+  `reuRead<T>`/`reuWrite<T>` (plus `reuAllocFor<T>`, `reuAllocInit<T>`,
+  `reuForEach<T>`, `reuForEachWrite<T>`, `reuWithTemp<T>`),
+  `reuHeapAvailable()`, `reuTotalBanks()`,
+  `reuTotalBlocks()`, and `reuFreeBlocks()`. Not IRQ-reentrant.
+- `wolin/heap.wtk` (`package wolin`) — C64 RAM free-list allocator and the
+  Phase 2B closure runtime. `heapInit()` manages free RAM between the end of
+  static BSS and 4 KiB below the software stack; `heapInitRange(start, end)`
+  selects an explicit arena. `heapAlloc(bytes)`/`heapFree(ptr)` split and
+  coalesce 2-byte-aligned blocks (minimum 4 bytes), with
+  `heapIsAllocated(ptr)`, `heapAvailable()`, `heapBytesFree()`,
+  `heapBytesUsed()`, and `heapLargestFreeBlock()`. Generic helpers
+  `heapAllocFor<T>()`, `heapNew<T> { v -> ... }`, `heapRead<T>(addr) { v -> ... }`,
+  and `heapWrite<T>(addr) { v -> ... }` are `inline fun`s with no call
+  overhead. The same file provides the compiler's heap-closure ABI
+  (`__closureAllocEnv`, `__closureFreeEnv`, `__closureBoxAlloc`,
+  `__closureBoxRetain`, `__closureBoxRelease`) used by `freeClosure`.
 - `c64/hires.wtk` (`package c64.hires`) and `c64/hires_tables.wtk` — the
   bitmap library and its lookup tables. They require `--hires`: code lives
   in `$0801-$BFFF`, the stack in `$C000-$CFFF`, I/O stays at

@@ -54,6 +54,10 @@ class GlobalInitEmitter(
                 if (g.init != null) storeTrait(g, program, mangledName)
                 continue
             }
+            if (g.type.kind == TypeKind.FUNCTION) {
+                if (g.init != null) storeFunctionGlobal(g, program, mangledName)
+                continue
+            }
             // A struct is storage: its field initialisers run at declaration.
             // The same applies to every element of an array of structs,
             // whether the storage is a module global or a fixed address.
@@ -203,6 +207,37 @@ class GlobalInitEmitter(
             }
             else -> b.instr(IrType.Void, "store $vol${TypeMapper.ir(g.type).llvmName()} ${v!!.spelling}, $target")
         }
+    }
+
+    /** Stores `(fn_ptr, env_ptr)` into a global `(A) -> R` closure cell. */
+    private fun storeFunctionGlobal(g: GlobalDecl, program: Program, mangledName: String) {
+        val init = g.init ?: return
+        val target = storageBase(g, mangledName)
+        val envSlot = b.instr(IrType.Ptr, "getelementptr i8, ptr ${target.name}, i16 2")
+        if (init is VarRef) {
+            when (val sym = program.resolved[init]) {
+                is Symbol.FunSymbol -> {
+                    val symPrefix = sym.prefix.ifEmpty { mangledName }
+                    val targetSym = Mangler.functionSymbol(symPrefix, sym.decl)
+                    val wrapper = expr.requestFnWrapper(targetSym, sym.decl)
+                    b.instr(IrType.Void, "store ptr @\"$wrapper\", ptr ${target.name}")
+                    b.instr(IrType.Void, "store ptr null, ptr ${envSlot.name}")
+                    return
+                }
+                is Symbol.DataSymbol -> {
+                    val srcPrefix = sym.prefix.ifEmpty { mangledName }
+                    val srcCell = IrValue("@\"$srcPrefix.${init.name}\"", IrType.Ptr)
+                    val fnPtr = b.instr(IrType.Ptr, "load ptr, ptr ${srcCell.name}")
+                    val srcEnvSlot = b.instr(IrType.Ptr, "getelementptr i8, ptr ${srcCell.name}, i16 2")
+                    val envPtr = b.instr(IrType.Ptr, "load ptr, ptr ${srcEnvSlot.name}")
+                    b.instr(IrType.Void, "store ptr ${fnPtr.name}, ptr ${target.name}")
+                    b.instr(IrType.Void, "store ptr ${envPtr.name}, ptr ${envSlot.name}")
+                    return
+                }
+                else -> Unit
+            }
+        }
+        error("Unsupported global function initialiser: $init")
     }
 
     /**

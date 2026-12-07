@@ -7,7 +7,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 
 /** A declaration's type together with the location it is pinned to, if any. */
-private data class TypeInfo(val type: WolinType, val location: Location?)
+private data class TypeInfo(val type: WolinType, val location: Location?, val isView: Boolean = false)
 
 /**
  * The Kotlin grammar puts jumps and loops in expression position. The builder
@@ -24,6 +24,8 @@ private class StmtSignal(val stmt: Stmt) : RuntimeException(null, null, false, f
 class AstBuilder(private val baseDir: Path? = null) {
     /** Collects the `return@<address>` sites of the function being built. */
     private var returnAtSink: MutableList<ReturnAt>? = null
+    /** Active generic type parameter names in the function declaration being built. */
+    private val activeTypeParams = mutableSetOf<String>()
 
     fun build(file: KotlinParser.KotlinFileContext): Ast.Program {
         val imports = mutableListOf<ImportDecl>()
@@ -120,6 +122,9 @@ class AstBuilder(private val baseDir: Path? = null) {
     ): GlobalDecl {
         val decl = ctx.variableDeclaration() ?: unsupported("multiple variable declaration")
         val info = decl.type()?.let { buildType(it) }
+        if (info?.isView == true) {
+            throw SemaException("Borrowed view type T^ is only allowed as a lambda parameter type", ctx.start.line)
+        }
         val init = ctx.expression()?.let { buildExpression(it) }
         checkAccessors(ctx)
         val mods = checkPropertyModifiers(ctx)
@@ -283,6 +288,9 @@ class AstBuilder(private val baseDir: Path? = null) {
     private fun buildLocal(ctx: KotlinParser.PropertyDeclarationContext): LocalDecl {
         val decl = ctx.variableDeclaration() ?: unsupported("multiple variable declaration")
         val info = decl.type()?.let { buildType(it) }
+        if (info?.isView == true) {
+            throw SemaException("Borrowed view type T^ is only allowed as a lambda parameter type", ctx.start.line)
+        }
         val init = ctx.expression()?.let { buildExpression(it) }
         checkAccessors(ctx)
         val mods = checkPropertyModifiers(ctx)
@@ -335,39 +343,62 @@ class AstBuilder(private val baseDir: Path? = null) {
         val isInline = modifiers.any { it.functionModifier()?.INLINE() != null }
         val isNoinline = modifiers.any { it.parameterModifier()?.NOINLINE() != null }
         val fixedAddress = ctx.locationReference()?.let { locationAddress(it) }
-        val params = ctx.functionValueParameters()?.functionValueParameter().orEmpty().map { buildParam(it) }
-        val retInfo = ctx.type().lastOrNull { type ->
-            val colon = ctx.COLON() ?: return@lastOrNull false
-            type.start.tokenIndex > colon.symbol.tokenIndex
-        }?.let { buildType(it) }
-        val retType = retInfo?.type
-
-        val returnAt = mutableListOf<ReturnAt>()
-        val previousSink = returnAtSink
-        returnAtSink = returnAt
-        val body = try {
-            buildFunctionBody(ctx.functionBody())
-        } finally {
-            returnAtSink = previousSink
+        val typeParams = mutableListOf<String>()
+        ctx.typeParameters()?.typeParameter()?.forEach { tp ->
+            if (tp.modifierList() != null) {
+                throw SemaException("Type parameter modifiers are not supported", tp.start.line)
+            }
+            if (tp.COLON() != null || tp.type() != null) {
+                throw SemaException("Generic type parameter bounds are not supported yet", tp.start.line)
+            }
+            val tpName = tp.simpleIdentifier().text
+            if (tpName in typeParams) {
+                throw SemaException("Duplicate type parameter $tpName", tp.start.line)
+            }
+            typeParams += tpName
         }
+        val prevTypeParams = activeTypeParams.toSet()
+        activeTypeParams.addAll(typeParams)
+        return try {
+            val params = ctx.functionValueParameters()?.functionValueParameter().orEmpty().map { buildParam(it) }
+            val retInfo = ctx.type().lastOrNull { type ->
+                val colon = ctx.COLON() ?: return@lastOrNull false
+                type.start.tokenIndex > colon.symbol.tokenIndex
+            }?.let { buildType(it) }
+            if (retInfo?.isView == true) {
+                throw SemaException("Borrowed view type T^ cannot be a return type", ctx.start.line)
+            }
+            val retType = retInfo?.type
 
-        // An external function's body lives elsewhere, so the declaration
-        // must not carry one.
-        if (isExternal && ctx.functionBody() != null) {
-            throw SemaException(
-                "An external function has no body: ${name}",
-                ctx.start.line,
+            val returnAt = mutableListOf<ReturnAt>()
+            val previousSink = returnAtSink
+            returnAtSink = returnAt
+            val body = try {
+                buildFunctionBody(ctx.functionBody())
+            } finally {
+                returnAtSink = previousSink
+            }
+
+            if (isExternal && ctx.functionBody() != null) {
+                throw SemaException(
+                    "An external function has no body: ${name}",
+                    ctx.start.line,
+                )
+            }
+
+            FunDecl(
+                name, params, retType, body, isInterrupt, fixedAddress, returnAt,
+                retLocation = retInfo?.location,
+                isExternal = isExternal,
+                isInline = isInline,
+                isNoinline = isNoinline,
+                isNaked = isNaked,
+                typeParams = typeParams,
             )
+        } finally {
+            activeTypeParams.clear()
+            activeTypeParams.addAll(prevTypeParams)
         }
-
-        return FunDecl(
-            name, params, retType, body, isInterrupt, fixedAddress, returnAt,
-            retLocation = retInfo?.location,
-            isExternal = isExternal,
-            isInline = isInline,
-            isNoinline = isNoinline,
-            isNaked = isNaked,
-        )
     }
 
     private fun buildParam(ctx: KotlinParser.FunctionValueParameterContext): Param {
@@ -392,6 +423,9 @@ class AstBuilder(private val baseDir: Path? = null) {
             )
         }
         val info = buildType(param.type())
+        if (info.isView) {
+            throw SemaException("Borrowed view type T^ is only allowed as a lambda parameter type", ctx.start.line)
+        }
         return Param(param.simpleIdentifier().text, info.type, info.location, isOut = isOut, isVar = isVar)
     }
 
@@ -583,6 +617,14 @@ class AstBuilder(private val baseDir: Path? = null) {
     private fun expressionToStatement(expr: Expr): Stmt = when (expr) {
         is IfExpr -> IfStmt(expr.cond, expr.then, expr.otherwise)
         is FunctionLit -> if (expr.params.isEmpty()) BlockStmt(expr.body) else ExprStmt(expr)
+        is Call -> {
+            val callee = expr.callee
+            if (callee is VarRef && callee.name == "defer" && expr.args.size == 1 && expr.args[0] is FunctionLit) {
+                DeferStmt((expr.args[0] as FunctionLit).body, expr.line)
+            } else {
+                ExprStmt(expr)
+            }
+        }
         else -> ExprStmt(expr)
     }
 
@@ -833,8 +875,89 @@ class AstBuilder(private val baseDir: Path? = null) {
             val targetType = if (callee.name == "uword") Types.uword else Types.udword
             return JoinWordsExpr(args[0], args[1], targetType, Types.unit)
         }
-        val args = ctx.valueArguments()?.valueArgument().orEmpty().map { buildExpression(it.expression()) }
-        return Call(callee, args, Types.unit)
+        if (callee is VarRef && callee.name == "defer") {
+            val line = ctx.start.line
+            if (ctx.typeArguments() != null) {
+                throw SemaException("defer does not accept type arguments", line)
+            }
+            val valArgs = ctx.valueArguments()?.valueArgument().orEmpty()
+            if (valArgs.isNotEmpty()) {
+                throw SemaException("defer does not accept value arguments", line)
+            }
+            val lambdas = ctx.annotatedLambda()
+            if (lambdas.size != 1) {
+                throw SemaException("defer expects a single trailing block { ... }", line)
+            }
+            val lambda = lambdas.single()
+            if (lambda.unescapedAnnotation().isNotEmpty() || lambda.LabelDefinition() != null) {
+                unsupported("annotated lambda")
+            }
+            val lit = buildFunctionLiteral(lambda.functionLiteral()) as FunctionLit
+            if (lit.params.isNotEmpty()) {
+                throw SemaException("defer block cannot take parameters", line)
+            }
+            return Call(callee, listOf(lit), Types.unit, line)
+        }
+        if (callee is VarRef && callee.name == "freeClosure") {
+            val line = ctx.start.line
+            if (ctx.typeArguments() != null) {
+                throw SemaException("freeClosure does not take type arguments", line)
+            }
+            if (ctx.annotatedLambda().isNotEmpty()) {
+                throw SemaException("freeClosure does not take a lambda", line)
+            }
+            val valArgs = ctx.valueArguments()?.valueArgument().orEmpty()
+            if (valArgs.size != 1) {
+                throw SemaException("freeClosure expects 1 closure argument, got ${valArgs.size}", line)
+            }
+            return FreeClosureExpr(buildExpression(valArgs.single().expression()), Types.unit, line)
+        }
+        if (callee is VarRef && callee.name == "sizeOf") {
+            if (ctx.annotatedLambda().isNotEmpty()) {
+                throw SemaException("sizeOf does not accept trailing lambdas", ctx.start.line)
+            }
+            val typeArgs = ctx.typeArguments()?.typeProjection().orEmpty()
+            val valArgs = ctx.valueArguments()?.valueArgument().orEmpty()
+            return when {
+                typeArgs.size == 1 && valArgs.isEmpty() -> {
+                    val proj = typeArgs.single()
+                    if (proj.typeProjectionModifierList() != null || proj.type() == null) {
+                        throw SemaException("sizeOf expects a concrete type argument", ctx.start.line)
+                    }
+                    val info = buildType(proj.type()!!)
+                    if (info.location != null || info.isView) {
+                        throw SemaException("sizeOf type cannot have a location", ctx.start.line)
+                    }
+                    SizeOfExpr(info.type, null, Types.uword, ctx.start.line)
+                }
+                typeArgs.isEmpty() && valArgs.size == 1 -> {
+                    val arg = buildExpression(valArgs.single().expression())
+                    SizeOfExpr(null, arg, Types.uword, ctx.start.line)
+                }
+                else -> throw SemaException(
+                    "sizeOf expects either one type argument sizeOf<T>() or one expression sizeOf(expr)",
+                    ctx.start.line,
+                )
+            }
+        }
+        val parsedTypeArgs = ctx.typeArguments()?.typeProjection().orEmpty().map { proj ->
+            if (proj.typeProjectionModifierList() != null || proj.type() == null) {
+                throw SemaException("Expected a concrete type argument", ctx.start.line)
+            }
+            val info = buildType(proj.type()!!)
+            if (info.location != null || info.isView) {
+                throw SemaException("Type argument cannot have a location", ctx.start.line)
+            }
+            info.type
+        }
+        val valArgs = ctx.valueArguments()?.valueArgument().orEmpty().map { buildExpression(it.expression()) }
+        val lambdaArgs = ctx.annotatedLambda().map { lambda ->
+            if (lambda.unescapedAnnotation().isNotEmpty() || lambda.LabelDefinition() != null) {
+                unsupported("annotated lambda")
+            }
+            buildFunctionLiteral(lambda.functionLiteral())
+        }
+        return Call(callee, valArgs + lambdaArgs, Types.unit, ctx.start.line, parsedTypeArgs)
     }
 
     private fun buildAsmCall(ctx: KotlinParser.CallSuffixContext): AsmExpr {
@@ -1208,20 +1331,48 @@ class AstBuilder(private val baseDir: Path? = null) {
             val count = array.arrayLength()?.let { arrayLengthValue(it) }
             Types.array(base, indexType, count)
         }
-        val location = ctx.locationReference()?.let { buildLocation(it, type) }
-        return TypeInfo(type, location)
+        var location: Location? = null
+        var isView = false
+        if (ctx.CARON() != null) {
+            val locRef = ctx.locationReference()
+            if (locRef != null) {
+                location = buildLocation(locRef, type)
+            } else {
+                isView = true
+            }
+        }
+        return TypeInfo(type, location, isView)
     }
 
     private fun buildFunctionType(ctx: KotlinParser.FunctionTypeContext): TypeInfo {
         val parameters = ctx.functionTypeParameters()
-        val slots = parameters.parameter().map { it.type().let { type -> type.start.tokenIndex to type } } +
-            parameters.type().map { it.start.tokenIndex to it }
-        val params = slots.sortedBy { it.first }.map { buildType(it.second).type }
-        val ret = ctx.type()?.let { buildType(it).type } ?: Types.unit
-        return TypeInfo(Types.function(params, ret), null)
+        val params = mutableListOf<WolinType>()
+        val modes = mutableListOf<FunctionParamSpec>()
+        for (ftp in parameters.functionTypeParameter()) {
+            val hasVal = ftp.VAL() != null
+            val hasVar = ftp.VAR() != null
+            val typeCtx = ftp.parameter()?.type() ?: ftp.type() ?: continue
+            val info = buildType(typeCtx)
+            if ((hasVal || hasVar) && !info.isView) {
+                throw SemaException("val/var modifier on function parameter type requires a borrowed view type T^", ftp.start.line)
+            }
+            if (info.location != null) {
+                throw SemaException("Function parameter type cannot specify a fixed address", ftp.start.line)
+            }
+            params += info.type
+            modes += if (info.isView) FunctionParamSpec(isView = true, isReadOnly = !hasVar) else FunctionParamSpec()
+        }
+        val retInfo = ctx.type()?.let { buildType(it) }
+        if (retInfo?.isView == true) {
+            throw SemaException("Borrowed view type T^ cannot be a return type", ctx.start.line)
+        }
+        val ret = retInfo?.type ?: Types.unit
+        val paramModes = if (modes.any { it.isView }) modes else emptyList()
+        return TypeInfo(Types.function(params, ret, paramModes), null)
     }
 
     private fun baseType(name: String): WolinType {
+        if (name in activeTypeParams) return Types.typeParam(name)
         if (name == "CPU") throw SemaException("CPU is a reserved namespace")
         if (name.startsWith("CPU.")) unsupported("type '$name'")
         return when (name) {

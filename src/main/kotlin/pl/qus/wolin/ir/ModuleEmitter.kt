@@ -14,12 +14,14 @@ import pl.qus.wolin.ast.Call
 import pl.qus.wolin.ast.ContinueStmt
 import pl.qus.wolin.ast.CpuRegister
 import pl.qus.wolin.ast.Convert
+import pl.qus.wolin.ast.DeferStmt
 import pl.qus.wolin.ast.DynamicAddress
 import pl.qus.wolin.ast.Expr
 import pl.qus.wolin.ast.ExprStmt
 import pl.qus.wolin.ast.FixedAddress
 import pl.qus.wolin.ast.FixedArray
 import pl.qus.wolin.ast.ForStmt
+import pl.qus.wolin.ast.FreeClosureExpr
 import pl.qus.wolin.ast.FunDecl
 import pl.qus.wolin.ast.FunctionLit
 import pl.qus.wolin.ast.GlobalDecl
@@ -91,10 +93,10 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
     fun emitFile(program: Program, mangledPrefix: String): String {
         structs = program.structs
         val constants = mutableListOf<String>()
-        val stmt = StmtEmitter(b, structs)
+        val stmt = StmtEmitter(b, structs, program.heapClosureRuntime)
         stmt.expr = ExprEmitter(
             b, stmt, constants, mangledPrefix, program.resolved, program.globals, structs,
-            program.vtables, program.traits,
+            program.vtables, program.traits, program.heapClosureRuntime,
         )
 
         emitGlobals(program, mangledPrefix, constants)
@@ -102,7 +104,8 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
         emitForeignDeclarations(program, mangledPrefix, constants)
         emitForeignGlobals(program, mangledPrefix, constants)
 
-        for (fn in program.functions) {
+        for (fn in (program.functions + program.monomorphizedFunctions)) {
+            if (fn.typeParams.isNotEmpty()) continue
             val params = fn.params.map {
                 IrValue("%${it.name}", TypeMapper.irParam(it.type, it.isOut))
             }
@@ -172,12 +175,13 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
         // The function literals are their own functions, so they are emitted
         // after the file's functions: a module holds one function open at a
         // time.
-        stmt.expr.lambda.emitCollected(program.globals)
+        stmt.expr.lambda.emitCollected(program.globals, program.visibleGlobals)
 
         // The init function is emitted into the same builder, so it renders
         // with the module; the driver calls it before main, even when it
         // stores nothing.
         initFnName = GlobalInitEmitter(b, stmt.expr, structs).emitFile(program, mangledPrefix)
+        stmt.expr.emitFnWrappers(b)
 
         usedInterpHelpers = stmt.expr.usedInterpHelpers.toSet()
         usesFloatInterpolation = stmt.expr.usesFloatInterpolation
@@ -245,8 +249,8 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
             }
             // A CPU flag variable has no storage: it is the register itself.
             if (location is CpuRegister) continue
-            // A trait value is a 4-byte cell: data pointer + vtable pointer.
-            if (g.type.kind == TypeKind.TRAIT) {
+            // A trait value or typed function closure is a 4-byte cell.
+            if (g.type.kind == TypeKind.TRAIT || g.type.kind == TypeKind.FUNCTION) {
                 constants += placedGlobal(g, isZeroInit = true, "@\"$prefix.${g.name}\" = global [4 x i8] zeroinitializer")
                 continue
             }
@@ -282,7 +286,7 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
                     is ConstValue.ArrayValue -> if (v.elements.isNotEmpty()) v.spelling else "zeroinitializer"
                     else -> "zeroinitializer"
                 }
-                if (ety.kind == TypeKind.TRAIT) {
+                if (ety.kind == TypeKind.TRAIT || ety.kind == TypeKind.FUNCTION) {
                     constants += placedGlobal(
                         g,
                         isZeroInit = true,
@@ -330,7 +334,22 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
      * uses: a global of another file is declared here, because its
      * definition lives in the other module.
      */
+    private fun foreignGlobalType(type: WolinType): String = when {
+        type.kind == TypeKind.STRUCT -> "[${structOf(type).size} x i8]"
+        type.kind == TypeKind.TRAIT || type.kind == TypeKind.FUNCTION -> "[4 x i8]"
+        type.kind == TypeKind.ARRAY && type.elementType?.kind == TypeKind.STRUCT -> {
+            val size = structOf(type.elementType!!).size
+            "[${arrayCount(type)} x [$size x i8]]"
+        }
+        type.kind == TypeKind.ARRAY && (type.elementType?.kind == TypeKind.TRAIT || type.elementType?.kind == TypeKind.FUNCTION) ->
+            "[${arrayCount(type)} x [4 x i8]]"
+        type.kind == TypeKind.ARRAY ->
+            "[${arrayCount(type)} x ${TypeMapper.ir(type.elementType!!).llvmName()}]"
+        else -> TypeMapper.ir(type).llvmName()
+    }
+
     private fun emitForeignGlobals(program: Program, prefix: String, constants: MutableList<String>) {
+        val emitted = mutableSetOf<String>()
         for (foreign in program.visibleGlobals) {
             if (foreign.decl.enumValue != null) continue
             // A scalar `const` is inlined at every use: it has no storage.
@@ -339,21 +358,26 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
             // A CPU flag variable has no storage: it is the register itself.
             if (foreign.decl.location is CpuRegister) continue
             val name = "${foreign.prefix}.${foreign.decl.name}"
-            val type = foreign.decl.type
-            val ty = when {
-                type.kind == TypeKind.STRUCT -> "[${structOf(type).size} x i8]"
-                type.kind == TypeKind.TRAIT -> "[4 x i8]"
-                type.kind == TypeKind.ARRAY && type.elementType?.kind == TypeKind.STRUCT -> {
-                    val size = structOf(type.elementType!!).size
-                    "[${arrayCount(type)} x [$size x i8]]"
-                }
-                type.kind == TypeKind.ARRAY && type.elementType?.kind == TypeKind.TRAIT ->
-                    "[${arrayCount(type)} x [4 x i8]]"
-                type.kind == TypeKind.ARRAY ->
-                    "[${arrayCount(type)} x ${TypeMapper.ir(type.elementType!!).llvmName()}]"
-                else -> TypeMapper.ir(type).llvmName()
-            }
+            if (!emitted.add(name)) continue
+            val ty = foreignGlobalType(foreign.decl.type)
             val linkage = if (foreign.decl.isConst) "external constant" else "external global"
+            constants += "@$name = $linkage $ty"
+        }
+        // An inlined higher-order function from another file can reference
+        // file-scope globals of its defining module even if the caller didn't
+        // import them directly.
+        for ((ref, refOwnerPrefix) in collectProgramVarRefs(program)) {
+            val sym = program.resolved[ref] as? Symbol.DataSymbol ?: continue
+            val effectivePrefix = sym.prefix.ifEmpty { refOwnerPrefix }
+            if (sym.lambdaDepth != 0 || effectivePrefix.isEmpty() || effectivePrefix == prefix) continue
+            if (sym.enumValue != null) continue
+            if (sym.isConst && sym.type.kind != TypeKind.ARRAY) continue
+            if (sym.location is FixedAddress || sym.location is FixedArray) continue
+            if (sym.location is CpuRegister) continue
+            val name = "$effectivePrefix.${ref.name}"
+            if (!emitted.add(name)) continue
+            val ty = foreignGlobalType(sym.type)
+            val linkage = if (sym.isConst) "external constant" else "external global"
             constants += "@$name = $linkage $ty"
         }
     }
@@ -368,14 +392,19 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
      */
     private fun emitForeignDeclarations(program: Program, prefix: String, constants: MutableList<String>) {
         val foreign = linkedMapOf<String, FunDecl>()
-        val refs = mutableListOf<VarRef>()
-        for (g in program.globals) g.init?.let { collectVarRefs(it, refs) }
-        for (fn in program.functions) for (stmt in fn.body) collectStmtVarRefs(stmt, refs)
-        for (impl in program.impls) for (fn in impl.methods) for (stmt in fn.body) collectStmtVarRefs(stmt, refs)
-        for (ref in refs) {
+        val refs = collectProgramVarRefs(program)
+        for ((ref, refOwnerPrefix) in refs) {
             val symbol = program.resolved[ref] as? Symbol.FunSymbol ?: continue
-            if (symbol.prefix == prefix || symbol.prefix.isEmpty()) continue
-            foreign[Mangler.functionSymbol(symbol.prefix, symbol.decl)] = symbol.decl
+            val effectivePrefix = symbol.prefix.ifEmpty { refOwnerPrefix }
+            if (effectivePrefix == prefix || effectivePrefix.isEmpty()) continue
+            foreign[Mangler.functionSymbol(effectivePrefix, symbol.decl)] = symbol.decl
+        }
+        program.heapClosureRuntime?.let { rt ->
+            for (sym in listOf(rt.allocEnv, rt.freeEnv, rt.boxAlloc, rt.boxRetain, rt.boxRelease)) {
+                if (sym.prefix != prefix && sym.prefix.isNotEmpty()) {
+                    foreign[Mangler.functionSymbol(sym.prefix, sym.decl)] = sym.decl
+                }
+            }
         }
         for ((name, fn) in foreign) {
             val ret = TypeMapper.irReturn(fn.retType ?: Types.unit).llvmName()
@@ -398,75 +427,124 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
         }
     }
 
-    /** Every variable reference in [expr]. */
-    private fun collectVarRefs(expr: Expr, out: MutableList<VarRef>) {
+    private fun collectProgramVarRefs(program: Program): List<Pair<VarRef, String>> {
+        val refs = mutableListOf<Pair<VarRef, String>>()
+        val visitedInlines = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<FunDecl, Boolean>())
+        for (g in program.globals) g.init?.let { collectVarRefs(it, refs, visitedInlines, "") }
+        for (fn in (program.functions + program.monomorphizedFunctions)) {
+            if (fn.typeParams.isNotEmpty()) continue
+            for (stmt in fn.body) collectStmtVarRefs(stmt, refs, visitedInlines, "")
+        }
+        for (impl in program.impls) for (fn in impl.methods) for (stmt in fn.body) collectStmtVarRefs(stmt, refs, visitedInlines, "")
+        return refs
+    }
+
+    /** Every variable reference in [expr], paired with its enclosing inlined module prefix. */
+    private fun collectVarRefs(
+        expr: Expr,
+        out: MutableList<Pair<VarRef, String>>,
+        visitedInlines: MutableSet<FunDecl>,
+        ownerPrefix: String,
+    ) {
         when (expr) {
-            is VarRef -> out += expr
-            is UnaryOp -> collectVarRefs(expr.operand, out)
-            is BinaryOp -> { collectVarRefs(expr.left, out); collectVarRefs(expr.right, out) }
-            is Call -> { collectVarRefs(expr.callee, out); expr.args.forEach { collectVarRefs(it, out) } }
-            is ArrayAccess -> { collectVarRefs(expr.array, out); collectVarRefs(expr.index, out) }
-            is Assign -> { collectVarRefs(expr.target, out); collectVarRefs(expr.value, out) }
-            is IfExpr -> {
-                collectVarRefs(expr.cond, out)
-                expr.then.forEach { collectStmtVarRefs(it, out) }
-                expr.otherwise.forEach { collectStmtVarRefs(it, out) }
+            is VarRef -> out += expr to ownerPrefix
+            is UnaryOp -> collectVarRefs(expr.operand, out, visitedInlines, ownerPrefix)
+            is BinaryOp -> {
+                collectVarRefs(expr.left, out, visitedInlines, ownerPrefix)
+                collectVarRefs(expr.right, out, visitedInlines, ownerPrefix)
             }
-            is WhenExpr -> {
-                expr.subject?.let { collectVarRefs(it, out) }
-                expr.entries.forEach { entry ->
-                    entry.conditions.forEach { collectVarRefs(it, out) }
-                    entry.body.forEach { collectStmtVarRefs(it, out) }
+            is Call -> {
+                if (expr.inlinedCallee == null) {
+                    collectVarRefs(expr.callee, out, visitedInlines, ownerPrefix)
+                }
+                expr.args.forEach { collectVarRefs(it, out, visitedInlines, ownerPrefix) }
+                val inlined = expr.inlinedCallee
+                if (inlined != null && visitedInlines.add(inlined)) {
+                    val calleeOwner = expr.inlinedCalleePrefix.ifEmpty { ownerPrefix }
+                    inlined.body.forEach { collectStmtVarRefs(it, out, visitedInlines, calleeOwner) }
                 }
             }
-            is MemberAccess -> collectVarRefs(expr.receiver, out)
-            is FunctionLit -> expr.body.forEach { collectStmtVarRefs(it, out) }
-            is Convert -> collectVarRefs(expr.value, out)
-            is AsmExpr -> expr.args.forEach { collectVarRefs(it, out) }
-            is AddrOf -> collectVarRefs(expr.target, out)
-            is SliceExpr -> { collectVarRefs(expr.array, out); collectVarRefs(expr.offset, out) }
-            is RotateExpr -> {
-                collectVarRefs(expr.value, out)
-                expr.count?.let { collectVarRefs(it, out) }
+            is ArrayAccess -> {
+                collectVarRefs(expr.array, out, visitedInlines, ownerPrefix)
+                collectVarRefs(expr.index, out, visitedInlines, ownerPrefix)
             }
-            is JoinWordsExpr -> { collectVarRefs(expr.hi, out); collectVarRefs(expr.lo, out) }
+            is Assign -> {
+                collectVarRefs(expr.target, out, visitedInlines, ownerPrefix)
+                collectVarRefs(expr.value, out, visitedInlines, ownerPrefix)
+            }
+            is IfExpr -> {
+                collectVarRefs(expr.cond, out, visitedInlines, ownerPrefix)
+                expr.then.forEach { collectStmtVarRefs(it, out, visitedInlines, ownerPrefix) }
+                expr.otherwise.forEach { collectStmtVarRefs(it, out, visitedInlines, ownerPrefix) }
+            }
+            is WhenExpr -> {
+                expr.subject?.let { collectVarRefs(it, out, visitedInlines, ownerPrefix) }
+                expr.entries.forEach { entry ->
+                    entry.conditions.forEach { collectVarRefs(it, out, visitedInlines, ownerPrefix) }
+                    entry.body.forEach { collectStmtVarRefs(it, out, visitedInlines, ownerPrefix) }
+                }
+            }
+            is MemberAccess -> collectVarRefs(expr.receiver, out, visitedInlines, ownerPrefix)
+            is FunctionLit -> expr.body.forEach { collectStmtVarRefs(it, out, visitedInlines, ownerPrefix) }
+            is Convert -> collectVarRefs(expr.value, out, visitedInlines, ownerPrefix)
+            is AsmExpr -> expr.args.forEach { collectVarRefs(it, out, visitedInlines, ownerPrefix) }
+            is AddrOf -> collectVarRefs(expr.target, out, visitedInlines, ownerPrefix)
+            is SliceExpr -> {
+                collectVarRefs(expr.array, out, visitedInlines, ownerPrefix)
+                collectVarRefs(expr.offset, out, visitedInlines, ownerPrefix)
+            }
+            is RotateExpr -> {
+                collectVarRefs(expr.value, out, visitedInlines, ownerPrefix)
+                expr.count?.let { collectVarRefs(it, out, visitedInlines, ownerPrefix) }
+            }
+            is JoinWordsExpr -> {
+                collectVarRefs(expr.hi, out, visitedInlines, ownerPrefix)
+                collectVarRefs(expr.lo, out, visitedInlines, ownerPrefix)
+            }
+            is FreeClosureExpr -> collectVarRefs(expr.target, out, visitedInlines, ownerPrefix)
             is StringTemplate -> expr.parts.forEach {
-                if (it is Ast.StringTemplate.Value) collectVarRefs(it.expr, out)
+                if (it is Ast.StringTemplate.Value) collectVarRefs(it.expr, out, visitedInlines, ownerPrefix)
             }
             else -> Unit
         }
     }
 
-    /** Every variable reference in [stmt]. */
-    private fun collectStmtVarRefs(stmt: Stmt, out: MutableList<VarRef>) {
+    /** Every variable reference in [stmt], paired with its enclosing inlined module prefix. */
+    private fun collectStmtVarRefs(
+        stmt: Stmt,
+        out: MutableList<Pair<VarRef, String>>,
+        visitedInlines: MutableSet<FunDecl>,
+        ownerPrefix: String,
+    ) {
         when (stmt) {
             is LocalDecl -> {
-                (stmt.location as? DynamicAddress)?.expr?.let { collectVarRefs(it, out) }
-                stmt.init?.let { collectVarRefs(it, out) }
+                (stmt.location as? DynamicAddress)?.expr?.let { collectVarRefs(it, out, visitedInlines, ownerPrefix) }
+                stmt.init?.let { collectVarRefs(it, out, visitedInlines, ownerPrefix) }
             }
-            is ExprStmt -> collectVarRefs(stmt.expr, out)
-            is BlockStmt -> stmt.body.forEach { collectStmtVarRefs(it, out) }
+            is ExprStmt -> collectVarRefs(stmt.expr, out, visitedInlines, ownerPrefix)
+            is DeferStmt -> stmt.body.forEach { collectStmtVarRefs(it, out, visitedInlines, ownerPrefix) }
+            is BlockStmt -> stmt.body.forEach { collectStmtVarRefs(it, out, visitedInlines, ownerPrefix) }
             is IfStmt -> {
-                collectVarRefs(stmt.cond, out)
-                stmt.then.forEach { collectStmtVarRefs(it, out) }
-                stmt.otherwise.forEach { collectStmtVarRefs(it, out) }
+                collectVarRefs(stmt.cond, out, visitedInlines, ownerPrefix)
+                stmt.then.forEach { collectStmtVarRefs(it, out, visitedInlines, ownerPrefix) }
+                stmt.otherwise.forEach { collectStmtVarRefs(it, out, visitedInlines, ownerPrefix) }
             }
             is WhileStmt -> {
-                collectVarRefs(stmt.cond, out)
-                stmt.body.forEach { collectStmtVarRefs(it, out) }
+                collectVarRefs(stmt.cond, out, visitedInlines, ownerPrefix)
+                stmt.body.forEach { collectStmtVarRefs(it, out, visitedInlines, ownerPrefix) }
             }
             is ForStmt -> {
-                collectVarRefs(stmt.start, out)
-                collectVarRefs(stmt.end, out)
-                stmt.step?.let { collectVarRefs(it, out) }
-                stmt.body.forEach { collectStmtVarRefs(it, out) }
+                collectVarRefs(stmt.start, out, visitedInlines, ownerPrefix)
+                collectVarRefs(stmt.end, out, visitedInlines, ownerPrefix)
+                stmt.step?.let { collectVarRefs(it, out, visitedInlines, ownerPrefix) }
+                stmt.body.forEach { collectStmtVarRefs(it, out, visitedInlines, ownerPrefix) }
             }
-            is ReturnStmt -> stmt.value?.let { collectVarRefs(it, out) }
+            is ReturnStmt -> stmt.value?.let { collectVarRefs(it, out, visitedInlines, ownerPrefix) }
             is WhenStmt -> {
-                stmt.subject?.let { collectVarRefs(it, out) }
+                stmt.subject?.let { collectVarRefs(it, out, visitedInlines, ownerPrefix) }
                 stmt.entries.forEach { entry ->
-                    entry.conditions.forEach { collectVarRefs(it, out) }
-                    entry.body.forEach { collectStmtVarRefs(it, out) }
+                    entry.conditions.forEach { collectVarRefs(it, out, visitedInlines, ownerPrefix) }
+                    entry.body.forEach { collectStmtVarRefs(it, out, visitedInlines, ownerPrefix) }
                 }
             }
             else -> Unit
@@ -650,6 +728,7 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
     private fun usesStack(stmts: List<Stmt>): Boolean = stmts.any { s ->
         when (s) {
             is LocalDecl -> true
+            is DeferStmt -> usesStack(s.body)
             is BlockStmt -> usesStack(s.body)
             is IfStmt -> usesStackExpr(s.cond) || usesStack(s.then) || usesStack(s.otherwise)
             is WhileStmt -> usesStackExpr(s.cond) || usesStack(s.body)
@@ -665,7 +744,7 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
 
     /** Whether an expression allocates storage that a tail jump would leak. */
     private fun usesStackExpr(e: Expr): Boolean {
-        if (e.type.kind == TypeKind.TRAIT) return true
+        if (e.type.kind == TypeKind.TRAIT || e.type.kind == TypeKind.FUNCTION) return true
         return when (e) {
             is IfExpr -> usesStackExpr(e.cond) || usesStack(e.then) || usesStack(e.otherwise)
             is WhenExpr ->
@@ -673,7 +752,10 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
                     e.entries.any { entry -> entry.conditions.any(::usesStackExpr) || usesStack(entry.body) }
             is UnaryOp -> usesStackExpr(e.operand)
             is BinaryOp -> usesStackExpr(e.left) || usesStackExpr(e.right)
-            is Call -> usesStackExpr(e.callee) || e.args.any(::usesStackExpr)
+            is Call ->
+                usesStackExpr(e.callee) ||
+                    e.args.any(::usesStackExpr) ||
+                    (e.inlinedCallee != null && ((e.type.kind != TypeKind.UNIT) || usesStack(e.inlinedCallee!!.body)))
             // A non-constant flag write goes through a scratch slot.
             is Assign ->
                 usesStackExpr(e.target) || usesStackExpr(e.value) ||
@@ -687,9 +769,10 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
             // The rotate helper parks the count in an alloca.
             is RotateExpr -> true
             is JoinWordsExpr -> usesStackExpr(e.hi) || usesStackExpr(e.lo)
+            is FreeClosureExpr -> usesStackExpr(e.target)
             is ArrayLiteral -> e.elements.any(::usesStackExpr)
             is StringTemplate -> true
-            is FunctionLit -> true
+            is FunctionLit -> if (e.isInlined) usesStack(e.body) else true
             else -> false
         }
     }
@@ -730,7 +813,9 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
         is SliceExpr -> containsReturnInExpr(e.array) || containsReturnInExpr(e.offset)
         is RotateExpr -> containsReturnInExpr(e.value) || (e.count != null && containsReturnInExpr(e.count))
         is JoinWordsExpr -> containsReturnInExpr(e.hi) || containsReturnInExpr(e.lo)
+        is FreeClosureExpr -> containsReturnInExpr(e.target)
         is ArrayLiteral -> e.elements.any { containsReturnInExpr(it) }
+        is FunctionLit -> e.isInlined && containsReturnStmt(e.body)
         is StringTemplate -> e.parts.any {
             it is Ast.StringTemplate.Value && containsReturnInExpr(it.expr)
         }

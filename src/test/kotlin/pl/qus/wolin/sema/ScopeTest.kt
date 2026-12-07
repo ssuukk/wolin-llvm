@@ -37,6 +37,7 @@ class ScopeTest {
                 is Ast.LocalDecl -> s.init?.let(::walkExpr)
                 is Ast.ExprStmt -> walkExpr(s.expr)
                 is Ast.BlockStmt -> s.body.forEach { walkStmt(it) }
+                is Ast.DeferStmt -> s.body.forEach { walkStmt(it) }
                 is Ast.IfStmt -> {
                     walkExpr(s.cond); s.then.forEach { walkStmt(it) }; s.otherwise.forEach { walkStmt(it) }
                 }

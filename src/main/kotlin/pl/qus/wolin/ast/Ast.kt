@@ -47,7 +47,19 @@ sealed interface Ast {
         val methods: List<MethodBinding> = emptyList(),
         /** Static vtables, filled by the checker: one per (struct, trait) impl. */
         val vtables: List<VTableInfo> = emptyList(),
+        /** Monomorphised generic functions instantiated in this program. */
+        val monomorphizedFunctions: MutableList<FunDecl> = mutableListOf(),
+        /** Runtime closure heap helpers resolved from `stdlib/wolin/heap.wtk` when Phase 2B is used. */
+        val heapClosureRuntime: HeapClosureRuntime? = null,
     ) : Ast
+
+    data class HeapClosureRuntime(
+        val allocEnv: Symbol.FunSymbol,
+        val freeEnv: Symbol.FunSymbol,
+        val boxAlloc: Symbol.FunSymbol,
+        val boxRetain: Symbol.FunSymbol,
+        val boxRelease: Symbol.FunSymbol,
+    )
 
     /**
      * One file's declarations inside the whole-program view.
@@ -74,6 +86,8 @@ sealed interface Ast {
          * global is emitted under.
          */
         val visibleGlobals: List<ForeignGlobal> = emptyList(),
+        /** Monomorphised generic functions belonging to this file's module. */
+        val monomorphizedFunctions: MutableList<FunDecl> = mutableListOf(),
     ) : Ast
 
     /**
@@ -254,9 +268,13 @@ sealed interface Ast {
         val isNoinline: Boolean = false,
         /** `naked interrupt fun`: emitted with LLVM `naked` and no prologue/epilogue. */
         val isNaked: Boolean = false,
+        /** Generic type parameter names (`fun <T>`), empty for non-generic functions. */
+        val typeParams: List<String> = emptyList(),
     ) : Ast {
         /** Trait qualifier added to mangled symbol when two trait impls on one struct share a signature. */
         var mangledTraitQualifier: String? = null
+        /** Concrete type arguments on a monomorphised copy of a generic [FunDecl]. */
+        var monomorphizedTypeArgs: List<WolinType> = emptyList()
     }
 
     data class Param(
@@ -293,7 +311,13 @@ sealed interface Ast {
     data class VarRef(val name: String, override var type: WolinType) : Expr
     data class UnaryOp(val op: String, val operand: Expr, override var type: WolinType, val prefix: Boolean = false) : Expr
     data class BinaryOp(val op: String, val left: Expr, val right: Expr, override var type: WolinType) : Expr
-    data class Call(val callee: Expr, val args: List<Expr>, override var type: WolinType) : Expr {
+    data class Call(
+        val callee: Expr,
+        val args: List<Expr>,
+        override var type: WolinType,
+        val line: Int? = null,
+        val typeArgs: List<WolinType> = emptyList(),
+    ) : Expr {
         /** The method this call resolves to, filled by the checker. */
         var resolvedMethod: FunDecl? = null
         /** The mangled prefix of the file that implements the method. */
@@ -302,6 +326,10 @@ sealed interface Ast {
         var traitSlot: Int = -1
         /** Non-null entry `i` means argument `i` must be packed/upcast into a temporary trait cell of that type. */
         var argTraitTargets: List<WolinType?> = emptyList()
+        /** Non-null when this call targets a higher-order `inline fun` to splice at IR time. */
+        var inlinedCallee: FunDecl? = null
+        /** Mangled prefix of the file defining [inlinedCallee]. */
+        var inlinedCalleePrefix: String = ""
     }
     /** `this` inside an impl method: the receiver's storage. */
     data class ThisRef(override var type: WolinType) : Expr
@@ -316,6 +344,20 @@ sealed interface Ast {
         var enumValue: Long? = null,
     ) : Expr
     data class Assign(val target: Expr, val value: Expr, override var type: WolinType, val op: String = "=") : Expr
+    enum class CaptureMode { BY_VALUE, BY_REF }
+
+    data class CaptureInfo(
+        val name: String,
+        val type: WolinType,
+        val mode: CaptureMode,
+        val isVolatile: Boolean = false,
+        val isDynamic: Boolean = false,
+        val isThis: Boolean = false,
+        val borrowDepth: Int = 0,
+        val isParam: Boolean = false,
+        val isHeapBoxed: Boolean = false,
+    )
+
     data class FunctionLit(
         val params: List<String>,
         val body: List<Stmt>,
@@ -325,6 +367,14 @@ sealed interface Ast {
          * the literal's site. Empty until the literal is checked.
          */
         var paramTypes: List<WolinType> = emptyList(),
+        /** Captured outer locals/params/`this`, filled by the checker. */
+        var captures: List<CaptureInfo> = emptyList(),
+        /** True when all captures are immutable <=2-byte values packed directly in `env_ptr`. */
+        var isInlineEnv: Boolean = false,
+        /** True when this literal's env is heap-allocated (`stdlib/wolin/heap.wtk`). */
+        var isHeapEnv: Boolean = false,
+        /** True when this literal is spliced directly into an inlined higher-order call site. */
+        var isInlined: Boolean = false,
     ) : Expr
 
     /** The statement types the checker walks. */
@@ -347,7 +397,10 @@ sealed interface Ast {
         var constValue: ConstValue? = null,
         /** A `volatile` declaration: every read/write emits LLVM `volatile`. */
         val isVolatile: Boolean = false,
-    ) : Stmt
+    ) : Stmt {
+        /** True when this local `var` is captured by an escaping closure and allocated in a heap box. */
+        var isHeapBoxed: Boolean = false
+    }
     data class ExprStmt(val expr: Expr) : Stmt
     data class IfStmt(val cond: Expr, val then: List<Stmt>, val otherwise: List<Stmt>) : Stmt
     data class WhileStmt(val cond: Expr, val body: List<Stmt>, val isDoWhile: Boolean) : Stmt
@@ -403,6 +456,13 @@ sealed interface Ast {
      * function. It has no type and no value.
      */
     data class LabelStmt(val name: String) : Stmt
+
+    /**
+     * A `defer { ... }` statement: registers cleanup statements that run in
+     * LIFO order when the enclosing lexical block exits (fallthrough, `return`,
+     * `break`, `continue`, or `return@`).
+     */
+    data class DeferStmt(val body: List<Stmt>, val line: Int? = null) : Stmt
 
     /**
      * `if` in expression position. The branches keep their statement
@@ -482,6 +542,24 @@ sealed interface Ast {
         val targetType: WolinType,
         override var type: WolinType,
     ) : Expr
+
+    /** `sizeOf<Type>()` or `sizeOf(expr)` yielding the compile-time byte size as `uword`. */
+    data class SizeOfExpr(
+        val targetType: WolinType?,
+        val targetExpr: Expr?,
+        override var type: WolinType,
+        val line: Int? = null,
+    ) : Expr {
+        /** Computed byte size filled by the checker. */
+        var byteSize: Int = 0
+    }
+
+    /** `freeClosure(expr)` — frees a heap-allocated escaping closure environment if present. */
+    data class FreeClosureExpr(
+        val target: Expr,
+        override var type: WolinType,
+        val line: Int? = null,
+    ) : Expr
 }
 
 typealias Program = Ast.Program
@@ -517,6 +595,8 @@ typealias Call = Ast.Call
 typealias ThisRef = Ast.ThisRef
 typealias MemberAccess = Ast.MemberAccess
 typealias Assign = Ast.Assign
+typealias CaptureMode = Ast.CaptureMode
+typealias CaptureInfo = Ast.CaptureInfo
 typealias FunctionLit = Ast.FunctionLit
 typealias Stmt = Ast.Stmt
 typealias LocalDecl = Ast.LocalDecl
@@ -533,6 +613,7 @@ typealias ReturnAtTarget = Ast.ReturnAtTarget
 typealias ReturnAtAddress = Ast.ReturnAtAddress
 typealias ReturnAtLabel = Ast.ReturnAtLabel
 typealias LabelStmt = Ast.LabelStmt
+typealias DeferStmt = Ast.DeferStmt
 typealias BlockStmt = Ast.BlockStmt
 typealias IfExpr = Ast.IfExpr
 typealias WhenExpr = Ast.WhenExpr
@@ -545,6 +626,9 @@ typealias AddrOf = Ast.AddrOf
 typealias SliceExpr = Ast.SliceExpr
 typealias RotateExpr = Ast.RotateExpr
 typealias JoinWordsExpr = Ast.JoinWordsExpr
+typealias SizeOfExpr = Ast.SizeOfExpr
+typealias FreeClosureExpr = Ast.FreeClosureExpr
+typealias HeapClosureRuntime = Ast.HeapClosureRuntime
 typealias WhenEntry = Ast.WhenEntry
 typealias WhenStmt = Ast.WhenStmt
 typealias FileScope = Ast.FileScope

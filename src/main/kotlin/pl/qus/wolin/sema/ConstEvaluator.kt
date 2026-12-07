@@ -10,6 +10,7 @@ import pl.qus.wolin.ast.Call
 import pl.qus.wolin.ast.CharLit
 import pl.qus.wolin.ast.ContinueStmt
 import pl.qus.wolin.ast.Convert
+import pl.qus.wolin.ast.DeferStmt
 import pl.qus.wolin.ast.Expr
 import pl.qus.wolin.ast.ExprStmt
 import pl.qus.wolin.ast.ForKind
@@ -26,6 +27,7 @@ import pl.qus.wolin.ast.RealLit
 import pl.qus.wolin.ast.ReturnAtStmt
 import pl.qus.wolin.ast.ReturnStmt
 import pl.qus.wolin.ast.RotateExpr
+import pl.qus.wolin.ast.SizeOfExpr
 import pl.qus.wolin.ast.Stmt
 import pl.qus.wolin.ast.UnaryOp
 import pl.qus.wolin.ast.VarRef
@@ -161,6 +163,10 @@ object ConstEvaluator {
                 }
                 is ExprStmt -> evalExpr(stmt.expr, scope)
                 is BlockStmt -> {
+                    val inner = EvalScope(scope)
+                    stmt.body.forEach { evalStmt(it, inner) }
+                }
+                is DeferStmt -> {
                     val inner = EvalScope(scope)
                     stmt.body.forEach { evalStmt(it, inner) }
                 }
@@ -331,6 +337,7 @@ object ConstEvaluator {
                     evalExpr(expr.lo, scope),
                     expr.type,
                 ) ?: throw SemaException("Unsupported word join in array generator")
+                is SizeOfExpr -> ConstValue.IntValue(expr.byteSize.toLong(), Types.uword)
                 is Convert -> {
                     val v = evalExpr(expr.value, scope)
                     ConstOps.evalConvert(v, expr.to)

@@ -60,7 +60,34 @@ class DriverModule(private val b: IrBuilder) {
             used = files.flatMap { it.usedInterpHelpers }.toSet(),
             includeFloat = files.any { it.usesFloatInterp },
         )
-        val body = listOf(runtime, declares.joinToString("\n"), b.render())
+        val externals = files.flatMap { it.externalSymbols }.toSet()
+        val heapBounds = buildList {
+            if ("wolin.heap.__heapStart" in externals) {
+                add(
+                    """
+                    @__heap_start = external global i8
+                    define i16 @"wolin.heap.__heapStart"() {
+                    entry:
+                      %p = ptrtoint ptr @__heap_start to i16
+                      ret i16 %p
+                    }
+                    """.trimIndent(),
+                )
+            }
+            if ("wolin.heap.__stackBase" in externals) {
+                add(
+                    """
+                    @__stack = external global i8
+                    define i16 @"wolin.heap.__stackBase"() {
+                    entry:
+                      %p = ptrtoint ptr @__stack to i16
+                      ret i16 %p
+                    }
+                    """.trimIndent(),
+                )
+            }
+        }.joinToString("\n\n")
+        val body = listOf(runtime, heapBounds, declares.joinToString("\n"), b.render())
             .filter { it.isNotEmpty() }
             .joinToString("\n\n")
         return "target triple = \"mos-c64\"\n\n" + body

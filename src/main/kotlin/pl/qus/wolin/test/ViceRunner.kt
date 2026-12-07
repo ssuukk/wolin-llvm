@@ -52,7 +52,8 @@ class ViceRunner(val vicePath: String = "/home/qus/.local/bin/x64sc") {
         readStart: Int,
         readEnd: Int,
         settleMillis: Long = RUN_SETTLE_MILLIS,
-    ): ByteArray = runWithMonitor(prg, settleMillis) { monitor ->
+        extraArgs: List<String> = emptyList(),
+    ): ByteArray = runWithMonitor(prg, settleMillis, extraArgs) { monitor ->
         readMemory(monitor, readStart, readEnd)
     }
 
@@ -80,9 +81,10 @@ class ViceRunner(val vicePath: String = "/home/qus/.local/bin/x64sc") {
     private fun <T> runWithMonitor(
         prg: Path,
         settleMillis: Long,
+        extraArgs: List<String> = emptyList(),
         block: (ViceMonitor) -> T,
     ): T {
-        val emulator = start(prg)
+        val emulator = start(prg, extraArgs)
         try {
             awaitMonitor(emulator.process, emulator.port)
             Thread.sleep(settleMillis)
@@ -103,7 +105,7 @@ class ViceRunner(val vicePath: String = "/home/qus/.local/bin/x64sc") {
      * The emulator is registered for cleanup on JVM exit, so an
      * interrupted test run leaves nothing behind.
      */
-    fun start(prg: Path): Emulator {
+    fun start(prg: Path, extraArgs: List<String> = emptyList()): Emulator {
         // Each emulator gets its own monitor port: a fixed port makes two
         // concurrent runs fight over the listener, and the loser then reads
         // the *other* program's memory.
@@ -118,17 +120,20 @@ class ViceRunner(val vicePath: String = "/home/qus/.local/bin/x64sc") {
         // tree shares the JVM's group, and a group kill would take the JVM
         // with it.
         val command = ProcessBuilder(
-            "setsid",
-            "xvfb-run",
-            "-a",
-            "-s", "-screen 0 640x480x24",
-            vicePath,
-            "-default",
-            "-binarymonitor",
-            "-binarymonitoraddress", "$HOST:$port",
-            "-limitcycles", "0",
-            "-warp",
-            "-autostart", prg.toString(),
+            listOf(
+                "setsid",
+                "xvfb-run",
+                "-a",
+                "-s", "-screen 0 640x480x24",
+                vicePath,
+                "-default",
+            ) + extraArgs + listOf(
+                "-binarymonitor",
+                "-binarymonitoraddress", "$HOST:$port",
+                "-limitcycles", "0",
+                "-warp",
+                "-autostart", prg.toString(),
+            ),
         )
         val process = command.redirectOutput(ProcessBuilder.Redirect.DISCARD)
             .redirectError(ProcessBuilder.Redirect.DISCARD)

@@ -1,8 +1,13 @@
 package pl.qus.wolin.sema
 
 enum class TypeKind {
-    UBYTE, BYTE, UWORD, WORD, UDWORD, DWORD, BOOL, UNIT, FLOAT, STRING, ARRAY, FUNCTION, STRUCT, TRAIT,
+    UBYTE, BYTE, UWORD, WORD, UDWORD, DWORD, BOOL, UNIT, FLOAT, STRING, ARRAY, FUNCTION, STRUCT, TRAIT, TYPE_PARAM,
 }
+
+data class FunctionParamSpec(
+    val isView: Boolean = false,
+    val isReadOnly: Boolean = false,
+)
 
 data class WolinType(
     /**
@@ -23,6 +28,10 @@ data class WolinType(
     var traitName: String? = null,
     /** Whether an array type is an unsized slice/view (`T[]`). */
     val isSlice: Boolean = false,
+    /** Type parameter name, for [TypeKind.TYPE_PARAM]. */
+    val typeParamName: String? = null,
+    /** View/mutability modes per parameter for [TypeKind.FUNCTION]. */
+    val paramModes: List<FunctionParamSpec> = emptyList(),
 ) {
     /** True for the six integer types, which take part in arithmetic. */
     val isInteger: Boolean
@@ -45,6 +54,7 @@ data class WolinType(
         TypeKind.FUNCTION -> "(${params.joinToString(", ")})->${retType ?: "unit"}"
         TypeKind.STRUCT -> structName ?: "struct?"
         TypeKind.TRAIT -> traitName ?: "trait?"
+        TypeKind.TYPE_PARAM -> typeParamName ?: "?"
         else -> kind.name.lowercase() + if (nullable) "?" else ""
     }
 }
@@ -56,10 +66,10 @@ fun arrayLength(t: WolinType): Int =
 /** The size in bytes of a scalar type. */
 fun sizeOf(t: WolinType): Int = when (t.kind) {
     TypeKind.UBYTE, TypeKind.BYTE, TypeKind.BOOL -> 1
-    TypeKind.UWORD, TypeKind.WORD, TypeKind.STRING, TypeKind.FUNCTION -> 2
+    TypeKind.UWORD, TypeKind.WORD, TypeKind.STRING -> 2
     TypeKind.UDWORD, TypeKind.DWORD, TypeKind.FLOAT -> 4
-    // A trait value is an addressed cell: a data pointer plus a vtable pointer.
-    TypeKind.TRAIT -> 4
+    // A trait value or typed function closure is an addressed 4-byte cell.
+    TypeKind.TRAIT, TypeKind.FUNCTION -> 4
     else -> throw IllegalArgumentException("Type $t has no scalar size")
 }
 
@@ -79,9 +89,15 @@ fun sameType(a: WolinType, b: WolinType): Boolean =
         TypeKind.FUNCTION ->
             a.params.size == b.params.size &&
                 a.params.zip(b.params).all { (x, y) -> sameType(x, y) } &&
-                sameType(a.retType ?: Types.unit, b.retType ?: Types.unit)
+                sameType(a.retType ?: Types.unit, b.retType ?: Types.unit) &&
+                (0 until a.params.size).all { idx ->
+                    val am = a.paramModes.getOrNull(idx) ?: FunctionParamSpec()
+                    val bm = b.paramModes.getOrNull(idx) ?: FunctionParamSpec()
+                    am == bm
+                }
         TypeKind.STRUCT -> a.structName == b.structName
         TypeKind.TRAIT -> a.traitName == b.traitName
+        TypeKind.TYPE_PARAM -> a.typeParamName == b.typeParamName
         else -> true
     }
 
@@ -146,8 +162,15 @@ object Types {
         WolinType(TypeKind.ARRAY, elementType = element, indexType = uword, count = null, isSlice = true)
 
     /** The function type `(params)->ret`. */
-    fun function(params: List<WolinType>, ret: WolinType): WolinType =
-        WolinType(TypeKind.FUNCTION, params = params, retType = ret)
+    fun function(
+        params: List<WolinType>,
+        ret: WolinType,
+        paramModes: List<FunctionParamSpec> = emptyList(),
+    ): WolinType = WolinType(TypeKind.FUNCTION, params = params, retType = ret, paramModes = paramModes)
+
+    /** A named type parameter `T`. */
+    fun typeParam(name: String): WolinType =
+        WolinType(TypeKind.TYPE_PARAM, typeParamName = name)
 
     /** A named struct type. */
     fun struct(name: String): WolinType =

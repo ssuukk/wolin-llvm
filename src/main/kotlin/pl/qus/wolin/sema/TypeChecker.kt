@@ -1,6 +1,7 @@
 package pl.qus.wolin.sema
 
 import pl.qus.wolin.ast.*
+import pl.qus.wolin.driver.Mangler
 import java.util.IdentityHashMap
 import java.util.LinkedHashMap
 
@@ -81,6 +82,35 @@ class TypeChecker {
     private var resolvingConstantsScope: FileScope? = null
     private var currentResolvingEnum: EnumDecl? = null
 
+    private class LambdaContext(
+        val lit: FunctionLit,
+        val depth: Int,
+        val enclosingThis: StructDecl?,
+        val seenSymbols: IdentityHashMap<Symbol.DataSymbol, Boolean> = IdentityHashMap(),
+        val captures: MutableList<CaptureInfo> = mutableListOf(),
+        val capturedSymbols: MutableList<Symbol.DataSymbol> = mutableListOf(),
+        var thisCaptured: CaptureInfo? = null,
+        var maxBorrowDepth: Int = 0,
+    )
+
+    private var currentLambdaDepth: Int = 0
+    private var currentBorrowDepth: Int = 0
+    private val activeLambdas = ArrayDeque<LambdaContext>()
+    private val capturingVars = IdentityHashMap<Symbol.DataSymbol, Int>()
+    private val visitingInlineHigherOrder = java.util.Collections.newSetFromMap(IdentityHashMap<FunDecl, Boolean>())
+    private val inlineCallEdges = IdentityHashMap<FunDecl, MutableSet<FunDecl>>()
+    private var currentCheckingFun: FunDecl? = null
+    private var inDeferDepth: Int = 0
+    private val funOwners = IdentityHashMap<FunDecl, FileScope>()
+    private val fileGlobalsScopes = IdentityHashMap<FileScope, Scope>()
+    private val monomorphizedCache = mutableMapOf<Pair<FunDecl, List<String>>, FunDecl>()
+    private val monomorphizingActive = mutableSetOf<Pair<FunDecl, List<String>>>()
+    private val capturedSymbolsByLit = IdentityHashMap<FunctionLit, List<Symbol.DataSymbol>>()
+    private val capturingLitsBySymbol = IdentityHashMap<Symbol.DataSymbol, MutableList<FunctionLit>>()
+    private val localDeclBySymbol = IdentityHashMap<Symbol.DataSymbol, LocalDecl>()
+    private val taintedLitsByLocal = IdentityHashMap<Symbol.DataSymbol, MutableSet<FunctionLit>>()
+    private var heapClosureRuntime: HeapClosureRuntime? = null
+
     fun check(file: Ast.Program): Ast.Program {
         resolved = IdentityHashMap()
         program = file
@@ -102,6 +132,23 @@ class TypeChecker {
         methodBindings.clear()
         vtableInfos.clear()
         implementedTraits.clear()
+        currentLambdaDepth = 0
+        currentBorrowDepth = 0
+        activeLambdas.clear()
+        capturingVars.clear()
+        visitingInlineHigherOrder.clear()
+        inlineCallEdges.clear()
+        currentCheckingFun = null
+        inDeferDepth = 0
+        funOwners.clear()
+        fileGlobalsScopes.clear()
+        monomorphizedCache.clear()
+        monomorphizingActive.clear()
+        capturedSymbolsByLit.clear()
+        capturingLitsBySymbol.clear()
+        localDeclBySymbol.clear()
+        taintedLitsByLocal.clear()
+        heapClosureRuntime = null
         // The whole-program view: each file is checked in its own scope, so
         // a name from another package is visible only through an import.
         val scopes = file.files.ifEmpty { listOf(singleFileScope(file)) }
@@ -112,6 +159,7 @@ class TypeChecker {
             scope.structs.forEach { structScopes[it] = scope }
             scope.enums.forEach { enumOwners[it] = scope }
             scope.globals.forEach { globalOwners[it] = scope }
+            scope.functions.forEach { funOwners[it] = scope }
         }
         validateTypeNames(scopes)
         // A field may name another struct, so the layout of the named struct
@@ -140,10 +188,14 @@ class TypeChecker {
         scopes.forEach { fileScope ->
             checkFile(fileScope, file)
         }
+        checkInlineHigherOrderCycles()
+        val allMono = scopes.flatMap { it.monomorphizedFunctions }
         return file.copy(
             resolved = resolved,
             methods = methodBindings.toList(),
             vtables = vtableInfos.toList(),
+            monomorphizedFunctions = allMono.toMutableList(),
+            heapClosureRuntime = heapClosureRuntime,
         )
     }
 
@@ -400,7 +452,7 @@ class TypeChecker {
     private fun isStructFieldType(type: WolinType): Boolean = when (type.kind) {
         TypeKind.UBYTE, TypeKind.BYTE, TypeKind.UWORD, TypeKind.WORD,
         TypeKind.UDWORD, TypeKind.DWORD,
-        TypeKind.BOOL, TypeKind.FLOAT, TypeKind.STRING, TypeKind.STRUCT, TypeKind.TRAIT -> true
+        TypeKind.BOOL, TypeKind.FLOAT, TypeKind.STRING, TypeKind.STRUCT, TypeKind.TRAIT, TypeKind.FUNCTION -> true
         TypeKind.ARRAY -> when (val element = type.elementType) {
             null -> false
             else -> element.kind == TypeKind.STRUCT || isScalarFieldType(element)
@@ -444,8 +496,8 @@ class TypeChecker {
                 "Struct field ${field.name} of struct type cannot have an initialiser",
                 field.line,
             )
-            TypeKind.TRAIT -> throw SemaException(
-                "Struct field ${field.name} of trait type cannot have an initialiser",
+            TypeKind.TRAIT, TypeKind.FUNCTION -> throw SemaException(
+                "Struct field ${field.name} of ${type.kind.name.lowercase()} type cannot have an initialiser",
                 field.line,
             )
             TypeKind.ARRAY -> {
@@ -726,7 +778,9 @@ class TypeChecker {
         // their statement is checked.
         fileScope.globals.forEach { resolveType(it.type, it.line) }
         fileScope.functions.forEach { fn ->
-            fn.params.forEach { resolveType(it.type) }
+            if (fn.typeParams.isNotEmpty()) return@forEach
+            val canHaveView = fn.isInline && fn.fixedAddress == null && !fn.isExternal && !fn.isInterrupt
+            fn.params.forEach { resolveType(it.type, allowViewParams = canHaveView) }
             fn.retType?.let { resolveType(it) }
         }
         fileScope.impls.forEach { impl ->
@@ -1005,7 +1059,8 @@ class TypeChecker {
     }
 
     private fun sameParams(a: FunDecl, b: FunDecl): Boolean =
-        a.params.size == b.params.size &&
+        a.typeParams.size == b.typeParams.size &&
+            a.params.size == b.params.size &&
             a.params.zip(b.params).all { (x, y) -> sameType(x.type, y.type) }
 
     /** Validates `var` / `out` parameter modifiers against [param]'s resolved type. */
@@ -1412,6 +1467,7 @@ class TypeChecker {
         is Convert -> isConstantExpr(expr.value)
         is RotateExpr -> isConstantExpr(expr.value) && (expr.count == null || isConstantExpr(expr.count))
         is JoinWordsExpr -> isConstantExpr(expr.hi) && isConstantExpr(expr.lo)
+        is SizeOfExpr -> true
         is ArrayAccess -> isConstantExpr(expr.array) && isConstantExpr(expr.index)
         else -> false
     }
@@ -1444,7 +1500,7 @@ class TypeChecker {
      * trait name to [TypeKind.TRAIT] in place. Rejects a name no visible
      * declaration provides.
      */
-    private fun resolveType(type: WolinType, line: Int? = null) {
+    private fun resolveType(type: WolinType, line: Int? = null, allowViewParams: Boolean = false) {
         when (type.kind) {
             TypeKind.STRUCT -> {
                 val name = type.structName
@@ -1470,17 +1526,23 @@ class TypeChecker {
                 }
             }
             TypeKind.ARRAY -> {
-                type.elementType?.let { resolveType(it, line) }
-                type.indexType?.let { resolveType(it, line) }
+                type.elementType?.let { resolveType(it, line, false) }
+                type.indexType?.let { resolveType(it, line, false) }
             }
             TypeKind.FUNCTION -> {
-                type.params.forEach { resolveType(it, line) }
+                if (!allowViewParams && type.paramModes.any { it.isView }) {
+                    throw SemaException("Borrowed view parameter T^ is only supported on inline fun parameters", line)
+                }
+                type.params.forEach { resolveType(it, line, false) }
                 type.retType?.let { ret ->
-                    resolveType(ret, line)
+                    resolveType(ret, line, false)
                     if (ret.kind == TypeKind.STRUCT) {
                         throw SemaException("A struct value is not first class: return type", line)
                     }
                 }
+            }
+            TypeKind.TYPE_PARAM -> {
+                throw SemaException("Unresolved type parameter ${type.typeParamName}", line)
             }
             else -> Unit
         }
@@ -1652,7 +1714,10 @@ class TypeChecker {
         fileScope.globals.forEachIndexed { index, global ->
             checkGlobal(global, fileScope, index, constSoFar, functionNames)
         }
-        fileScope.functions.forEach { fn -> checkFunction(fn, globals) }
+        fileGlobalsScopes[fileScope] = globals
+        fileScope.functions.forEach { fn ->
+            if (fn.typeParams.isEmpty()) checkFunction(fn, globals) else validateGenericTemplate(fn)
+        }
         fileScope.impls.forEach { impl ->
             val savedImpl = currentImpl
             currentImpl = impl
@@ -1830,6 +1895,7 @@ class TypeChecker {
                 expr.count?.let { varRefs(it, out, shadowed) }
             }
             is JoinWordsExpr -> { varRefs(expr.hi, out, shadowed); varRefs(expr.lo, out, shadowed) }
+            is FreeClosureExpr -> varRefs(expr.target, out, shadowed)
             is ArrayLiteral -> expr.elements.forEach { varRefs(it, out, shadowed) }
             is MemberAccess -> varRefs(expr.receiver, out, shadowed)
             is StringTemplate -> expr.parts.forEach {
@@ -1849,6 +1915,7 @@ class TypeChecker {
                     localShadowed += stmt.name
                 }
                 is ExprStmt -> varRefs(stmt.expr, out, localShadowed)
+                is DeferStmt -> walkBodyVarRefs(stmt.body, out, localShadowed)
                 is BlockStmt -> walkBodyVarRefs(stmt.body, out, localShadowed)
                 is IfStmt -> {
                     varRefs(stmt.cond, out, localShadowed)
@@ -1876,6 +1943,96 @@ class TypeChecker {
                 else -> Unit
             }
         }
+    }
+
+    private fun validateGenericTemplate(fn: FunDecl) {
+        if (fn.isExternal || fn.isInterrupt || fn.isNaked || fn.fixedAddress != null) {
+            throw SemaException("Generic type parameters are not supported on external, interrupt, naked, or fixed-address functions: ${fn.name}")
+        }
+        fn.params.forEach { param ->
+            if (param.type.kind == TypeKind.FUNCTION && param.type.paramModes.any { it.isView } && !fn.isInline) {
+                throw SemaException("Borrowed view parameter T^ is only supported on inline fun parameters")
+            }
+        }
+    }
+
+    private fun instantiateGenericFun(template: FunDecl, rawTypeArgs: List<WolinType>, line: Int?): Symbol.FunSymbol {
+        if (rawTypeArgs.size != template.typeParams.size) {
+            throw SemaException(
+                "Function ${template.name} expects ${template.typeParams.size} type arguments but got ${rawTypeArgs.size}",
+                line,
+            )
+        }
+        val resolvedArgs = rawTypeArgs.map { arg ->
+            val copy = WolinType(
+                kind = arg.kind,
+                nullable = arg.nullable,
+                elementType = arg.elementType,
+                indexType = arg.indexType,
+                count = arg.count,
+                params = arg.params,
+                retType = arg.retType,
+                structName = arg.structName,
+                traitName = arg.traitName,
+                isSlice = arg.isSlice,
+                typeParamName = arg.typeParamName,
+                paramModes = arg.paramModes,
+            )
+            resolveType(copy, line)
+            copy
+        }
+        val key = template to resolvedArgs.map { Mangler.typeTag(it) }
+        monomorphizedCache[key]?.let { cached ->
+            val ownerPrefix = funOwners[template]?.mangledPrefix ?: ""
+            return Symbol.FunSymbol(cached, ownerPrefix)
+        }
+        if (!monomorphizingActive.add(key)) {
+            throw SemaException("Recursive generic instantiation of ${template.name}", line)
+        }
+        val ownerScope = funOwners[template]
+        val ownerPrefix = ownerScope?.mangledPrefix ?: ""
+        val typeMap = template.typeParams.zip(resolvedArgs).toMap()
+        val mono = substituteFunDecl(template, typeMap, resolvedArgs)
+        monomorphizedCache[key] = mono
+        val savedScope = scope
+        val savedImports = fileImports
+        val savedStructs = structTypes
+        val savedTraits = traitTypes
+        val savedEnums = enumTypes
+        val savedBorrowDepth = currentBorrowDepth
+        val savedLambdas = activeLambdas.toList()
+        try {
+            if (ownerScope != null) {
+                fileImports = ownerScope.imports
+                structTypes = LinkedHashMap(structsByScope.getValue(ownerScope)).apply {
+                    savedStructs.forEach { (k, v) -> putIfAbsent(k, v) }
+                }
+                traitTypes = LinkedHashMap(traitsByScope.getValue(ownerScope)).apply {
+                    savedTraits.forEach { (k, v) -> putIfAbsent(k, v) }
+                }
+                enumTypes = LinkedHashMap(enumsByScope.getValue(ownerScope)).apply {
+                    savedEnums.forEach { (k, v) -> putIfAbsent(k, v) }
+                }
+            }
+            val ownerGlobals = ownerScope?.let { fileGlobalsScopes[it] } ?: savedScope
+            currentBorrowDepth = 0
+            activeLambdas.clear()
+            checkFunction(mono, ownerGlobals)
+            if (!isHigherOrderInlineFun(mono) && ownerScope != null) {
+                ownerScope.monomorphizedFunctions += mono
+            }
+        } finally {
+            monomorphizingActive.remove(key)
+            activeLambdas.clear()
+            activeLambdas.addAll(savedLambdas)
+            currentBorrowDepth = savedBorrowDepth
+            scope = savedScope
+            fileImports = savedImports
+            structTypes = savedStructs
+            traitTypes = savedTraits
+            enumTypes = savedEnums
+        }
+        return Symbol.FunSymbol(mono, ownerPrefix)
     }
 
     private fun checkFunction(fn: FunDecl, globals: Scope) {
@@ -1919,8 +2076,9 @@ class TypeChecker {
         if (fn.isInterrupt && fn.isInline) {
             throw SemaException("An interrupt handler cannot be inline: ${fn.name}")
         }
+        val canHaveViewParam = fn.isInline && fn.fixedAddress == null && !fn.isExternal && !fn.isInterrupt
         fn.params.forEach { param ->
-            resolveType(param.type)
+            resolveType(param.type, allowViewParams = canHaveViewParam)
             validateParamModifiers(param, allowOutNonStruct = fn.fixedAddress != null)
             if (param.location is DynamicAddress) {
                 throw SemaException("Dynamic address is only allowed on local declarations")
@@ -1942,26 +2100,41 @@ class TypeChecker {
         val outer = scope
         val functionScope = globals.child()
         scope = functionScope
+        val outerReturnType = currentReturnType
         currentReturnType = fn.retType
+        val outerFunctionName = currentFunctionName
         currentFunctionName = fn.name
+        val outerLabels = currentLabels
         val outerThis = currentThis
         currentThis = null
+        val outerLambdaDepth = currentLambdaDepth
+        currentLambdaDepth = 1
+        val outerInDeferDepth = inDeferDepth
+        inDeferDepth = 0
+        val outerFun = currentCheckingFun
+        currentCheckingFun = fn
+        val isHigherOrderInline = isHigherOrderInlineFun(fn)
+        if (isHigherOrderInline) visitingInlineHigherOrder.add(fn)
         try {
             currentLabels = collectLabels(fn.body)
             fn.params.forEach { param ->
                 val isVal = !(param.type.kind == TypeKind.STRUCT && (param.isVar || param.isOut))
                 functionScope.declare(
                     param.name,
-                    Symbol.DataSymbol(param.type, param.location, null, isVal = isVal, isParam = true),
+                    Symbol.DataSymbol(param.type, param.location, null, isVal = isVal, isParam = true, lambdaDepth = 1),
                 )
             }
             fn.body.forEach { checkStmt(it) }
         } finally {
+            if (isHigherOrderInline) visitingInlineHigherOrder.remove(fn)
+            currentCheckingFun = outerFun
             scope = outer
-            currentReturnType = null
-            currentFunctionName = ""
-            currentLabels = null
+            currentReturnType = outerReturnType
+            currentFunctionName = outerFunctionName
+            currentLabels = outerLabels
             currentThis = outerThis
+            currentLambdaDepth = outerLambdaDepth
+            inDeferDepth = outerInDeferDepth
         }
     }
 
@@ -1972,6 +2145,7 @@ class TypeChecker {
     private fun containsLocalDecl(stmts: List<Stmt>): Boolean = stmts.any { s ->
         when (s) {
             is LocalDecl -> true
+            is DeferStmt -> containsLocalDecl(s.body)
             is BlockStmt -> containsLocalDecl(s.body)
             is IfStmt ->
                 containsLocalDeclInExpr(s.cond) || containsLocalDecl(s.then) || containsLocalDecl(s.otherwise)
@@ -2003,6 +2177,7 @@ class TypeChecker {
         is SliceExpr -> containsLocalDeclInExpr(e.array) || containsLocalDeclInExpr(e.offset)
         is RotateExpr -> containsLocalDeclInExpr(e.value) || (e.count != null && containsLocalDeclInExpr(e.count))
         is JoinWordsExpr -> containsLocalDeclInExpr(e.hi) || containsLocalDeclInExpr(e.lo)
+        is FreeClosureExpr -> containsLocalDeclInExpr(e.target)
         is ArrayLiteral -> e.elements.any(::containsLocalDeclInExpr)
         is StringTemplate -> e.parts.any { it is Ast.StringTemplate.Value && containsLocalDeclInExpr(it.expr) }
         else -> false
@@ -2035,13 +2210,15 @@ class TypeChecker {
         currentFunctionName = fn.name
         val outerThis = currentThis
         currentThis = struct
+        val outerLambdaDepth = currentLambdaDepth
+        currentLambdaDepth = 1
         try {
             currentLabels = collectLabels(fn.body)
             fn.params.forEach { param ->
                 val isVal = !(param.type.kind == TypeKind.STRUCT && (param.isVar || param.isOut))
                 methodScope.declare(
                     param.name,
-                    Symbol.DataSymbol(param.type, param.location, null, isVal = isVal, isParam = true),
+                    Symbol.DataSymbol(param.type, param.location, null, isVal = isVal, isParam = true, lambdaDepth = 1),
                 )
             }
             fn.body.forEach { checkStmt(it) }
@@ -2051,6 +2228,7 @@ class TypeChecker {
             currentFunctionName = ""
             currentLabels = null
             currentThis = outerThis
+            currentLambdaDepth = outerLambdaDepth
         }
     }
 
@@ -2359,6 +2537,17 @@ class TypeChecker {
                     ?: throw SemaException("Variable ${stmt.name} has no type!")
                 stmt.type = type
                 resolveType(type, stmt.line)
+                if (stmt.location is DynamicAddress || stmt.location is FixedAddress || stmt.location is FixedArray) {
+                    when (type.kind) {
+                        TypeKind.UNIT -> throw SemaException("View ${stmt.name} cannot have unit type", stmt.line)
+                        TypeKind.STRING ->
+                            if (stmt.location is DynamicAddress) {
+                                throw SemaException("View ${stmt.name} does not support string type", stmt.line)
+                            }
+                        TypeKind.TRAIT -> throw SemaException("View ${stmt.name} does not support trait type $type", stmt.line)
+                        else -> Unit
+                    }
+                }
                 if (type.isSlice && stmt.init == null &&
                     stmt.location !is FixedArray && stmt.location !is DynamicAddress
                 ) {
@@ -2384,18 +2573,45 @@ class TypeChecker {
                     isVal = stmt.isVal, isLocal = true, hasInit = stmt.init != null,
                 )
                 rejectTraitFieldAtFixedAddress(stmt.name, stmt.location, type, stmt.line)
-                scope.declare(
-                    stmt.name,
-                    Symbol.DataSymbol(
-                        type, stmt.location, stmt.init, stmt.isVal,
-                        constValue = stmt.constValue.takeIf { stmt.isConst },
-                        isConst = stmt.isConst,
-                        isVolatile = stmt.isVolatile,
-                    ),
+                val localSym = Symbol.DataSymbol(
+                    type, stmt.location, stmt.init, stmt.isVal,
+                    constValue = stmt.constValue.takeIf { stmt.isConst },
+                    isConst = stmt.isConst,
+                    isVolatile = stmt.isVolatile,
+                    lambdaDepth = currentLambdaDepth,
+                    borrowDepth = currentBorrowDepth,
                 )
+                scope.declare(stmt.name, localSym)
+                localDeclBySymbol[localSym] = stmt
+                if (init != null) {
+                    val lits = collectExprLits(init)
+                    if (lits.isNotEmpty()) {
+                        taintedLitsByLocal.getOrPut(localSym) {
+                            java.util.Collections.newSetFromMap(IdentityHashMap())
+                        }.addAll(lits)
+                    }
+                    exprCapturingBorrowDepth(init)?.let { reqDepth ->
+                        capturingVars[localSym] = reqDepth
+                    }
+                }
             }
 
             is ExprStmt -> checkExpr(stmt.expr, null)
+
+            is DeferStmt -> {
+                if (inDeferDepth > 0) {
+                    throw SemaException("Nested defer is not supported", stmt.line)
+                }
+                val outer = scope
+                scope = scope.child()
+                inDeferDepth++
+                try {
+                    stmt.body.forEach { checkStmt(it) }
+                } finally {
+                    inDeferDepth--
+                    scope = outer
+                }
+            }
 
             is BlockStmt -> {
                 val outer = scope
@@ -2421,6 +2637,9 @@ class TypeChecker {
             is ForStmt -> checkFor(stmt)
 
             is ReturnStmt -> {
+                if (inDeferDepth > 0) {
+                    throw SemaException("return is not allowed inside defer")
+                }
                 val expected = currentReturnType
                 val value = stmt.value
                 if (value == null) {
@@ -2440,15 +2659,28 @@ class TypeChecker {
                     } else if (!sameType(valueType, expected)) {
                         throw SemaException("Attempt reassign $expected $valueType")
                     }
+                    tryPromoteEscapingClosures(value, "escape via return")
+                    if (exprCapturingBorrowDepth(value) != null) {
+                        throw SemaException("Capturing lambda cannot escape via return")
+                    }
                 }
             }
 
             is WhenStmt -> checkWhen(stmt)
             is WhenEntry -> throw SemaException("A when entry cannot appear outside a when")
 
-            is ReturnAtStmt -> (stmt.target as? ReturnAtLabel)?.let { requireLabel(it.name) }
-            is BreakStmt -> stmt.label?.let { requireLabel(it) }
-            is ContinueStmt -> stmt.label?.let { requireLabel(it) }
+            is ReturnAtStmt -> {
+                if (inDeferDepth > 0) throw SemaException("return@ is not allowed inside defer")
+                (stmt.target as? ReturnAtLabel)?.let { requireLabel(it.name) }
+            }
+            is BreakStmt -> {
+                if (inDeferDepth > 0) throw SemaException("break is not allowed inside defer")
+                stmt.label?.let { requireLabel(it) }
+            }
+            is ContinueStmt -> {
+                if (inDeferDepth > 0) throw SemaException("continue is not allowed inside defer")
+                stmt.label?.let { requireLabel(it) }
+            }
             is LabelStmt -> Unit
         }
     }
@@ -2564,7 +2796,11 @@ class TypeChecker {
         try {
             scope.declare(
                 stmt.varName,
-                Symbol.DataSymbol(loopType, location = null, init = null, isVal = true),
+                Symbol.DataSymbol(
+                    loopType, location = null, init = null, isVal = true,
+                    lambdaDepth = currentLambdaDepth,
+                    borrowDepth = currentBorrowDepth,
+                ),
             )
             checkBranch(stmt.body, null)
         } finally {
@@ -2592,6 +2828,7 @@ class TypeChecker {
                 s.init?.let { visitLabelExpr(it, out) }
             }
             is BlockStmt -> s.body.forEach { visitLabelStmts(it, out) }
+            is DeferStmt -> s.body.forEach { visitLabelStmts(it, out) }
             is IfStmt -> {
                 visitLabelExpr(s.cond, out)
                 s.then.forEach { visitLabelStmts(it, out) }
@@ -2663,6 +2900,7 @@ class TypeChecker {
                 e.count?.let { visitLabelExpr(it, out) }
             }
             is JoinWordsExpr -> { visitLabelExpr(e.hi, out); visitLabelExpr(e.lo, out) }
+            is FreeClosureExpr -> visitLabelExpr(e.target, out)
             is ArrayLiteral -> e.elements.forEach { visitLabelExpr(it, out) }
             else -> Unit
         }
@@ -2846,7 +3084,7 @@ class TypeChecker {
         is StringLit -> Types.string.also { expr.type = it }
         is StringTemplate -> checkStringTemplate(expr)
         is NullLit -> WolinType(TypeKind.UNIT, nullable = true).also { expr.type = it }
-        is VarRef -> checkVarRef(expr)
+        is VarRef -> checkVarRef(expr, expected)
         is ThisRef -> checkThis(expr)
         is UnaryOp -> checkUnary(expr, expected)
         is BinaryOp -> checkBinary(expr)
@@ -2863,6 +3101,8 @@ class TypeChecker {
         is SliceExpr -> checkSlice(expr)
         is RotateExpr -> checkRotate(expr, expected)
         is JoinWordsExpr -> checkJoinWords(expr)
+        is SizeOfExpr -> checkSizeOf(expr)
+        is FreeClosureExpr -> checkFreeClosure(expr)
         is ArrayLiteral -> throw SemaException(
             if (expr.isIncbin) "incbin can only initialise a declaration"
             else "Array literal can only initialise a declaration"
@@ -2967,13 +3207,23 @@ class TypeChecker {
         }
     }
 
-    private fun checkVarRef(expr: VarRef): WolinType {
+    private fun checkVarRef(expr: VarRef, expected: WolinType? = null): WolinType {
         val symbol = lookup(expr.name)
             ?: throw SemaException("Unknown variable ${expr.name}")
         when (symbol) {
-            is Symbol.DataSymbol -> expr.type = symbol.type
-            // A function name used as a value is its address, which is a `uword`.
-            is Symbol.FunSymbol -> expr.type = Types.uword
+            is Symbol.DataSymbol -> {
+                recordCapture(symbol, expr.name)
+                expr.type = symbol.type
+            }
+            // A function name used as a typed function value takes its function signature;
+            // otherwise it yields its raw 16-bit `uword` address.
+            is Symbol.FunSymbol -> {
+                expr.type = if (expected?.kind == TypeKind.FUNCTION) {
+                    functionTypeOf(symbol.decl)
+                } else {
+                    Types.uword
+                }
+            }
             is Symbol.FunOverloadSet ->
                 throw SemaException("Ambiguous function reference ${expr.name}")
             is Symbol.StructSymbol ->
@@ -3211,10 +3461,29 @@ class TypeChecker {
                 if (data.isVal) {
                     throw SemaException("Cannot assign to val ${target.name}")
                 }
+                recordCapture(data, target.name)
                 resolved[target] = symbol
                 target.type = data.type
 
                 checkAssignedValue(expr, data.type)
+                val assignedLits = collectExprLits(expr.value)
+                if (assignedLits.isNotEmpty()) {
+                    taintedLitsByLocal.getOrPut(data) {
+                        java.util.Collections.newSetFromMap(IdentityHashMap())
+                    }.addAll(assignedLits)
+                }
+                if (data.lambdaDepth == 0) {
+                    tryPromoteEscapingClosures(expr.value, "be stored in global ${target.name}")
+                }
+                exprCapturingBorrowDepth(expr.value)?.let { reqDepth ->
+                    if (data.lambdaDepth == 0) {
+                        throw SemaException("Capturing lambda cannot be stored in global ${target.name}")
+                    }
+                    if (data.borrowDepth < reqDepth) {
+                        throw SemaException("Capturing lambda cannot outlive its reuRead/reuWrite block")
+                    }
+                    capturingVars[data] = maxOf(capturingVars[data] ?: 0, reqDepth)
+                }
                 expr.type = data.type
             }
 
@@ -3242,6 +3511,27 @@ class TypeChecker {
                 }
 
                 checkAssignedValue(expr, target.type)
+                val rootSym = (target.array as? VarRef)?.let { resolved[it] as? Symbol.DataSymbol }
+                if (rootSym != null) {
+                    val assignedLits = collectExprLits(expr.value)
+                    if (assignedLits.isNotEmpty()) {
+                        taintedLitsByLocal.getOrPut(rootSym) {
+                            java.util.Collections.newSetFromMap(IdentityHashMap())
+                        }.addAll(assignedLits)
+                    }
+                }
+                if (rootSym == null || rootSym.lambdaDepth == 0 || rootSym.isParam) {
+                    tryPromoteEscapingClosures(expr.value, "be stored in escaping array")
+                }
+                exprCapturingBorrowDepth(expr.value)?.let { reqDepth ->
+                    if (rootSym == null || rootSym.lambdaDepth == 0 || rootSym.isParam) {
+                        throw SemaException("Capturing lambda cannot be stored in escaping array")
+                    }
+                    if (rootSym.borrowDepth < reqDepth) {
+                        throw SemaException("Capturing lambda cannot outlive its reuRead/reuWrite block")
+                    }
+                    capturingVars[rootSym] = maxOf(capturingVars[rootSym] ?: 0, reqDepth)
+                }
                 expr.type = target.type
             }
 
@@ -3279,6 +3569,10 @@ class TypeChecker {
                 target.owner = owner
                 target.type = field.type
                 checkAssignedValue(expr, field.type)
+                tryPromoteEscapingClosures(expr.value, "be stored in struct field ${target.name}")
+                if (exprCapturingBorrowDepth(expr.value) != null) {
+                    throw SemaException("Capturing lambda cannot be stored in struct field ${target.name}")
+                }
                 expr.type = field.type
             }
 
@@ -3327,7 +3621,7 @@ class TypeChecker {
     private fun valRootOf(target: Expr): String? {
         if (target is ArrayAccess && target.array is VarRef) {
             val symbol = lookup(target.array.name) as? Symbol.DataSymbol
-            if (symbol?.isConst == true) return target.array.name
+            if (symbol?.isConst == true || symbol?.isReadOnlyElements == true) return target.array.name
         }
         val member = when (target) {
             is MemberAccess -> target
@@ -3543,6 +3837,9 @@ class TypeChecker {
                 val traitsList = ambiguousGroup.flatMap { it.traitNames }.distinct().joinToString(", ")
                 throw SemaException("Ambiguous method ${callee.name} in struct ${owner.name} (defined in $traitsList)")
             }
+            if (expr.typeArgs.isNotEmpty()) {
+                throw SemaException("Type arguments are not supported on method calls", expr.line)
+            }
             expr.resolvedMethod = binding.decl
             expr.methodPrefix = binding.prefix
             expr.type = binding.decl.retType ?: Types.unit
@@ -3550,6 +3847,9 @@ class TypeChecker {
         }
         if (callee !is VarRef) {
             throw SemaException("Unsupported call target")
+        }
+        if (callee.name == "defer") {
+            throw SemaException("defer cannot be used as an expression", expr.line)
         }
         val symbol = lookup(callee.name)
         if (symbol == null) {
@@ -3568,17 +3868,63 @@ class TypeChecker {
             is Symbol.EnumSymbol ->
                 throw SemaException("Enum ${symbol.decl.name} is a type, not a function")
             is Symbol.FunSymbol -> {
-                resolved[callee] = symbol
-                callee.type = functionTypeOf(symbol.decl)
-                checkCallArgs(expr, callee.name, symbol.decl.params)
-                expr.type = symbol.decl.retType ?: Types.unit
+                val targetSym = if (symbol.decl.typeParams.isNotEmpty() || expr.typeArgs.isNotEmpty()) {
+                    if (symbol.decl.typeParams.isEmpty()) {
+                        throw SemaException("Function ${symbol.decl.name} does not take type arguments", expr.line)
+                    }
+                    instantiateGenericFun(symbol.decl, expr.typeArgs, expr.line)
+                } else {
+                    symbol
+                }
+                resolved[callee] = targetSym
+                callee.type = functionTypeOf(targetSym.decl)
+                val inlineHigherOrder = isHigherOrderInlineFun(targetSym.decl)
+                if (inlineHigherOrder) {
+                    if (targetSym.decl in visitingInlineHigherOrder) {
+                        throw SemaException("Higher-order inline function ${targetSym.decl.name} cannot be recursive")
+                    }
+                    currentCheckingFun?.let { caller ->
+                        inlineCallEdges.getOrPut(caller) {
+                            java.util.Collections.newSetFromMap(IdentityHashMap())
+                        }.add(targetSym.decl)
+                    }
+                    expr.inlinedCallee = targetSym.decl
+                    expr.inlinedCalleePrefix = targetSym.prefix
+                }
+                checkCallArgs(expr, callee.name, targetSym.decl.params, inlineLambdas = inlineHigherOrder)
+                expr.type = targetSym.decl.retType ?: Types.unit
                 return expr.type
             }
             is Symbol.FunOverloadSet -> {
-                val chosenIdx = resolveOverload(callee.name, symbol.candidates.map { it.decl }, expr)
-                val chosen = symbol.candidates[chosenIdx]
+                val matchingCandidates = if (expr.typeArgs.isNotEmpty()) {
+                    val genericMatches = symbol.candidates.filter { it.decl.typeParams.size == expr.typeArgs.size }
+                    if (genericMatches.isEmpty()) {
+                        throw SemaException("No overload of ${callee.name} takes ${expr.typeArgs.size} type arguments", expr.line)
+                    }
+                    genericMatches.map { instantiateGenericFun(it.decl, expr.typeArgs, expr.line) }
+                } else {
+                    val nonGeneric = symbol.candidates.filter { it.decl.typeParams.isEmpty() }
+                    if (nonGeneric.isEmpty()) {
+                        throw SemaException("Function ${callee.name} requires type arguments", expr.line)
+                    }
+                    nonGeneric
+                }
+                val chosenIdx = resolveOverload(callee.name, matchingCandidates.map { it.decl }, expr)
+                val chosen = matchingCandidates[chosenIdx]
                 resolved[callee] = chosen
                 callee.type = functionTypeOf(chosen.decl)
+                if (isHigherOrderInlineFun(chosen.decl)) {
+                    if (chosen.decl in visitingInlineHigherOrder) {
+                        throw SemaException("Higher-order inline function ${chosen.decl.name} cannot be recursive")
+                    }
+                    currentCheckingFun?.let { caller ->
+                        inlineCallEdges.getOrPut(caller) {
+                            java.util.Collections.newSetFromMap(IdentityHashMap())
+                        }.add(chosen.decl)
+                    }
+                    expr.inlinedCallee = chosen.decl
+                    expr.inlinedCalleePrefix = chosen.prefix
+                }
                 expr.type = chosen.decl.retType ?: Types.unit
                 return expr.type
             }
@@ -3591,6 +3937,9 @@ class TypeChecker {
                 // pointer: its signature is known, so the arguments are
                 // checked against it.
                 if (symbol.type.kind == TypeKind.FUNCTION) {
+                    if (expr.typeArgs.isNotEmpty()) {
+                        throw SemaException("Function value ${callee.name} does not take type arguments", expr.line)
+                    }
                     resolved[callee] = symbol
                     callee.type = symbol.type
                     val params = symbol.type.params
@@ -3602,15 +3951,29 @@ class TypeChecker {
                     }
                     expr.args.forEachIndexed { index, argument ->
                         val paramType = params[index]
+                        val paramMode = symbol.type.paramModes.getOrNull(index)
+                        val isViewArg = paramMode?.isView == true
                         val argumentType = checkExpr(
                             argument,
                             paramType,
-                            allowStruct = paramType.kind == TypeKind.STRUCT || paramType.kind == TypeKind.TRAIT,
+                            allowStruct = isViewArg || paramType.kind == TypeKind.STRUCT || paramType.kind == TypeKind.TRAIT,
                         )
-                        if (!isAssignable(argumentType, paramType)) {
+                        if (!assignableTo(argumentType, paramType)) {
                             throw SemaException(
                                 "Attempt reassign $paramType $argumentType"
                             )
+                        }
+                        if (isViewArg && !paramMode!!.isReadOnly) {
+                            val valRoot = valRootOf(argument)
+                            if (valRoot != null) {
+                                throw SemaException("Cannot pass val $valRoot to mutable var view parameter")
+                            }
+                            if (argument is VarRef) {
+                                val argSym = resolved[argument] as? Symbol.DataSymbol
+                                if (argSym?.isReadOnlyElements == true) {
+                                    throw SemaException("Cannot pass read-only view ${argument.name} to mutable var view parameter")
+                                }
+                            }
                         }
                     }
                     expr.argTraitTargets = params.mapIndexed { index, pType ->
@@ -3736,6 +4099,28 @@ class TypeChecker {
         return expr.targetType.also { expr.type = it }
     }
 
+    private fun checkSizeOf(expr: SizeOfExpr): WolinType {
+        val subjectType = if (expr.targetType != null) {
+            resolveType(expr.targetType, expr.line)
+            if (expr.targetType.kind == TypeKind.ARRAY && !expr.targetType.isSlice) {
+                validateArrayType(expr.targetType, null, "sizeOf", expr.line)
+            }
+            expr.targetType
+        } else {
+            val target = expr.targetExpr ?: throw SemaException("sizeOf missing target", expr.line)
+            checkExpr(target, null, allowStruct = true)
+        }
+        if (subjectType.kind == TypeKind.UNIT || subjectType.isSlice) {
+            throw SemaException("Cannot take sizeOf unsized type $subjectType", expr.line)
+        }
+        val bytes = typeSize(subjectType)
+        if (bytes !in 1..65535) {
+            throw SemaException("sizeOf($subjectType) = $bytes exceeds uword range", expr.line)
+        }
+        expr.byteSize = bytes
+        return Types.uword.also { expr.type = it }
+    }
+
     private fun literalValue(expr: Expr): Long = when (expr) {
         is IntLit -> expr.value
         is UnaryOp -> when (expr.op) {
@@ -3790,9 +4175,13 @@ class TypeChecker {
         val exact = arityIndices.filter { matchesExact(candidates[it]) }
         if (exact.size == 1) {
             val chosen = exact.single()
-            val params = candidates[chosen].params
+            val chosenFn = candidates[chosen]
+            val params = chosenFn.params
+            val inlineLambdas = isHigherOrderInlineFun(chosenFn)
             expr.args.forEachIndexed { i, arg ->
-                if (arg is FunctionLit) checkExpr(arg, params[i].type)
+                if (arg is FunctionLit) {
+                    checkFunctionLiteral(arg, params[i].type, isInlined = inlineLambdas)
+                }
                 checkChosenParamArg(arg, params[i])
             }
             expr.argTraitTargets = List(params.size) { null }
@@ -3815,9 +4204,13 @@ class TypeChecker {
         val contextual = arityIndices.filter { matchesContextual(candidates[it]) }
         if (contextual.size == 1) {
             val chosen = contextual.single()
-            val params = candidates[chosen].params
+            val chosenFn = candidates[chosen]
+            val params = chosenFn.params
+            val inlineLambdas = isHigherOrderInlineFun(chosenFn)
             expr.args.forEachIndexed { i, arg ->
-                if (isContextualIntLiteral(arg) || arg is FunctionLit) {
+                if (arg is FunctionLit) {
+                    checkFunctionLiteral(arg, params[i].type, isInlined = inlineLambdas)
+                } else if (isContextualIntLiteral(arg)) {
                     checkExpr(arg, params[i].type)
                 }
                 checkChosenParamArg(arg, params[i])
@@ -3847,7 +4240,7 @@ class TypeChecker {
         }
     }
 
-    private fun checkCallArgs(expr: Call, name: String, params: List<Param>) {
+    private fun checkCallArgs(expr: Call, name: String, params: List<Param>, inlineLambdas: Boolean = false) {
         if (params.size != expr.args.size) {
             throw SemaException(
                 "Function $name expects ${params.size} arguments but got ${expr.args.size}"
@@ -3871,6 +4264,12 @@ class TypeChecker {
                     targets[index] = coercedTraitTarget(argumentType, param.type)
                 }
                 param.isOut -> checkOutArgument(argument, param.type)
+                argument is FunctionLit && inlineLambdas && param.type.kind == TypeKind.FUNCTION -> {
+                    val argumentType = checkFunctionLiteral(argument, param.type, isInlined = true)
+                    if (!isAssignable(argumentType, param.type)) {
+                        throw SemaException("Attempt reassign ${param.type} $argumentType")
+                    }
+                }
                 else -> {
                     val argumentType = checkExpr(argument, param.type)
                     if (!isAssignable(argumentType, param.type)) {
@@ -3982,11 +4381,32 @@ class TypeChecker {
         checkFunctionLiteral(lit, fnType)
     }
 
-    private fun checkFunctionLiteral(expr: FunctionLit, expected: WolinType?): WolinType {
+    private fun isHigherOrderInlineFun(decl: FunDecl): Boolean =
+        decl.isInline && decl.fixedAddress == null && !decl.isExternal && !decl.isInterrupt &&
+            decl.params.any { it.type.kind == TypeKind.FUNCTION }
+
+    private fun checkInlineHigherOrderCycles() {
+        val state = IdentityHashMap<FunDecl, Int>() // 1 = visiting, 2 = done
+        fun dfs(fn: FunDecl) {
+            when (state[fn]) {
+                1 -> throw SemaException("Higher-order inline function ${fn.name} cannot be recursive")
+                2 -> return
+            }
+            state[fn] = 1
+            inlineCallEdges[fn]?.forEach { target ->
+                if (isHigherOrderInlineFun(target)) dfs(target)
+            }
+            state[fn] = 2
+        }
+        inlineCallEdges.keys.filter(::isHigherOrderInlineFun).forEach(::dfs)
+    }
+
+    private fun checkFunctionLiteral(expr: FunctionLit, expected: WolinType?, isInlined: Boolean = false): WolinType {
         // The parameter types come from the expected type at the literal's
         // site; without one there is nothing to infer them from.
         val paramTypes = FunctionLiteralInfer.infer(expr, expected)
         expr.paramTypes = paramTypes
+        expr.isInlined = isInlined
         val retType = expected?.retType ?: Types.unit
         val outer = scope
         val literalScope = scope.child()
@@ -3994,17 +4414,44 @@ class TypeChecker {
         val outerLabels = currentLabels
         currentLabels = collectLabels(expr.body)
         val outerThis = currentThis
-        currentThis = null
+        if (!isInlined) currentThis = null
         val outerReturnType = currentReturnType
+        val hasViewParams = expected?.paramModes?.any { it.isView } == true
+        if (hasViewParams && !isInlined) {
+            throw SemaException("Borrowed view parameter T^ is only supported on inline fun parameters")
+        }
+        val outerLambdaDepth = currentLambdaDepth
+        val newDepth = if (isInlined) {
+            currentLambdaDepth
+        } else {
+            val d = if (currentLambdaDepth == 0) 1 else currentLambdaDepth + 1
+            currentLambdaDepth = d
+            d
+        }
+        val outerBorrowDepth = currentBorrowDepth
+        if (hasViewParams) currentBorrowDepth++
+        val ctx = if (isInlined) null else LambdaContext(expr, newDepth, outerThis).also { activeLambdas.addLast(it) }
         try {
             expr.params.forEachIndexed { index, name ->
-                // A parameter is a `val`: reassigning it is not allowed.
+                val mode = expected?.paramModes?.getOrNull(index)
+                val isView = mode?.isView == true
+                val isReadOnly = if (isView) mode!!.isReadOnly else true
                 literalScope.declare(
                     name,
-                    Symbol.DataSymbol(paramTypes[index], null, null, isVal = true, isParam = true),
+                    Symbol.DataSymbol(
+                        paramTypes[index],
+                        location = if (isView) DynamicAddress(IntLit(0, Types.uword), paramTypes[index].kind == TypeKind.ARRAY) else null,
+                        init = null,
+                        isVal = isReadOnly,
+                        isParam = !isView,
+                        isVolatile = isView,
+                        isReadOnlyElements = isView && isReadOnly,
+                        lambdaDepth = newDepth,
+                        borrowDepth = currentBorrowDepth,
+                    ),
                 )
             }
-            currentReturnType = retType
+            currentReturnType = if (isInlined) outerReturnType else retType.takeIf { it.kind != TypeKind.UNIT }
             if (retType.kind != TypeKind.UNIT) {
                 val valueType = checkBranch(expr.body, retType)
                 if (!sameType(valueType, retType)) {
@@ -4014,17 +4461,257 @@ class TypeChecker {
                 expr.body.forEach { checkStmt(it) }
             }
         } finally {
+            if (ctx != null) activeLambdas.removeLast()
+            currentBorrowDepth = outerBorrowDepth
+            currentLambdaDepth = outerLambdaDepth
             scope = outer
             currentLabels = outerLabels
             currentThis = outerThis
             currentReturnType = outerReturnType
         }
+        if (ctx != null) {
+            val collected = buildList {
+                ctx.thisCaptured?.let { add(it) }
+                addAll(ctx.captures)
+            }
+            val collectedSymbols = ctx.capturedSymbols.toList()
+            val inlineEnvEligible = collected.isNotEmpty() &&
+                collected.all { it.mode == CaptureMode.BY_VALUE && !it.isDynamic } &&
+                collected.sumOf { sizeOf(it.type) } <= 2
+            expr.captures = collected
+            expr.isInlineEnv = inlineEnvEligible
+            capturedSymbolsByLit[expr] = collectedSymbols
+        } else {
+            expr.captures = emptyList()
+            expr.isInlineEnv = false
+        }
         expr.type = WolinType(
             TypeKind.FUNCTION,
             params = paramTypes,
-            retType = retType
+            retType = retType,
+            paramModes = expected?.paramModes.orEmpty(),
         )
         return expr.type
+    }
+
+    private fun recordCapture(sym: Symbol.DataSymbol, name: String) {
+        if (sym.lambdaDepth <= 0 || sym.lambdaDepth >= currentLambdaDepth) return
+        if (sym.isConst || sym.enumValue != null) return
+        if (sym.location is CpuRegister) {
+            throw SemaException("Cannot capture CPU register $name")
+        }
+        val mode = if (
+            sym.isVal &&
+            sym.type.kind != TypeKind.STRUCT &&
+            sym.type.kind != TypeKind.ARRAY &&
+            sym.type.kind != TypeKind.TRAIT &&
+            sym.type.kind != TypeKind.FUNCTION &&
+            sym.location !is DynamicAddress
+        ) CaptureMode.BY_VALUE else CaptureMode.BY_REF
+        val effectiveBorrow = maxOf(
+            if (mode == CaptureMode.BY_REF || sym.location is DynamicAddress) sym.borrowDepth else 0,
+            capturingVars[sym] ?: 0,
+        )
+        for (ctx in activeLambdas) {
+            if (ctx.depth > sym.lambdaDepth) {
+                if (ctx.seenSymbols.put(sym, true) == null) {
+                    ctx.captures += CaptureInfo(
+                        name = name,
+                        type = sym.type,
+                        mode = mode,
+                        isVolatile = sym.isVolatile,
+                        isDynamic = sym.location is DynamicAddress,
+                        isThis = false,
+                        borrowDepth = effectiveBorrow,
+                        isParam = sym.isParam,
+                        isHeapBoxed = sym.isHeapBoxed,
+                    )
+                    ctx.capturedSymbols += sym
+                    capturingLitsBySymbol.getOrPut(sym) { mutableListOf() }.add(ctx.lit)
+                }
+                if (effectiveBorrow > ctx.maxBorrowDepth) {
+                    ctx.maxBorrowDepth = effectiveBorrow
+                }
+            }
+        }
+    }
+
+    private fun recordThisCapture(struct: StructDecl) {
+        for (ctx in activeLambdas) {
+            if (ctx.thisCaptured == null) {
+                ctx.thisCaptured = CaptureInfo(
+                    name = "__this",
+                    type = Types.struct(struct.name),
+                    mode = CaptureMode.BY_REF,
+                    isVolatile = struct.isVolatile,
+                    isDynamic = false,
+                    isThis = true,
+                    borrowDepth = 0,
+                )
+            }
+        }
+    }
+
+    private fun checkFreeClosure(expr: FreeClosureExpr): WolinType {
+        val targetType = checkExpr(expr.target, null)
+        if (targetType.kind != TypeKind.FUNCTION) {
+            throw SemaException("freeClosure requires a function-typed closure, not $targetType", expr.line)
+        }
+        if (heapClosureRuntime == null) {
+            heapClosureRuntime = resolveHeapClosureRuntimeOrNull()
+                ?: throw SemaException("freeClosure requires stdlib/wolin/heap.wtk (missing wolin.__closureFreeEnv)", expr.line)
+        }
+        return Types.unit.also { expr.type = it }
+    }
+
+    private fun resolveHeapClosureRuntimeOrNull(): HeapClosureRuntime? {
+        fun findFn(name: String, expectedParams: List<WolinType>, expectedReturn: WolinType): Symbol.FunSymbol? {
+            fun matches(fn: FunDecl): Boolean {
+                if (fn.name != name || fn.params.size != expectedParams.size) return false
+                if (!fn.params.zip(expectedParams).all { (p, t) -> sameType(p.type, t) }) return false
+                return sameType(fn.retType ?: Types.unit, expectedReturn)
+            }
+            val fromScope = when (val sym = lookup(name)) {
+                is Symbol.FunSymbol -> sym.takeIf { matches(it.decl) }
+                is Symbol.FunOverloadSet -> sym.candidates.firstOrNull { matches(it.decl) }
+                else -> null
+            }
+            if (fromScope != null) return fromScope
+            val prog = program ?: return null
+            for (file in prog.files) {
+                if (file.packageName != "wolin") continue
+                val fn = file.functions.firstOrNull { matches(it) }
+                if (fn != null) return Symbol.FunSymbol(fn, file.mangledPrefix)
+            }
+            return null
+        }
+        val allocEnv = findFn("__closureAllocEnv", listOf(Types.uword), Types.uword) ?: return null
+        val freeEnv = findFn("__closureFreeEnv", listOf(Types.uword), Types.unit) ?: return null
+        val boxAlloc = findFn("__closureBoxAlloc", listOf(Types.uword), Types.uword) ?: return null
+        val boxRetain = findFn("__closureBoxRetain", listOf(Types.uword), Types.unit) ?: return null
+        val boxRelease = findFn("__closureBoxRelease", listOf(Types.uword), Types.unit) ?: return null
+        return HeapClosureRuntime(allocEnv, freeEnv, boxAlloc, boxRetain, boxRelease)
+    }
+
+    private fun collectExprLits(expr: Expr, visitedSyms: MutableSet<Symbol.DataSymbol> = java.util.Collections.newSetFromMap(IdentityHashMap())): List<FunctionLit> = when (expr) {
+        is FunctionLit -> listOf(expr)
+        is VarRef -> {
+            val sym = resolved[expr] as? Symbol.DataSymbol
+            if (sym != null && !sym.isParam && visitedSyms.add(sym)) {
+                taintedLitsByLocal[sym].orEmpty().toList()
+            } else emptyList()
+        }
+        is IfExpr -> {
+            val l1 = expr.then.lastOrNull()?.let { (it as? ExprStmt)?.expr }?.let { collectExprLits(it, visitedSyms) }.orEmpty()
+            val l2 = expr.otherwise.lastOrNull()?.let { (it as? ExprStmt)?.expr }?.let { collectExprLits(it, visitedSyms) }.orEmpty()
+            l1 + l2
+        }
+        is WhenExpr -> expr.entries.flatMap { entry ->
+            entry.body.lastOrNull()?.let { (it as? ExprStmt)?.expr }?.let { collectExprLits(it, visitedSyms) }.orEmpty()
+        }
+        is ArrayAccess -> {
+            val sym = (expr.array as? VarRef)?.let { resolved[it] as? Symbol.DataSymbol }
+            if (sym != null && !sym.isParam && visitedSyms.add(sym)) {
+                taintedLitsByLocal[sym].orEmpty().toList()
+            } else emptyList()
+        }
+        else -> emptyList()
+    }
+
+    private fun tryPromoteEscapingClosures(expr: Expr, reason: String) {
+        val lits = collectExprLits(expr)
+        if (lits.isEmpty()) return
+        val candidates = lits.filter { it.captures.isNotEmpty() && !it.isInlineEnv && !it.isHeapEnv }
+        if (candidates.isEmpty()) return
+
+        for (lit in candidates) {
+            if (lit.captures.any { it.borrowDepth > 0 }) {
+                throw SemaException("Capturing lambda cannot outlive its reuRead/reuWrite block")
+            }
+            if (lit.captures.any { it.isThis }) {
+                throw SemaException("Capturing lambda capturing 'this' cannot $reason")
+            }
+            val syms = capturedSymbolsByLit[lit].orEmpty()
+            for (sym in syms) {
+                if (sym.type.kind == TypeKind.STRUCT ||
+                    sym.type.kind == TypeKind.ARRAY ||
+                    sym.type.kind == TypeKind.TRAIT ||
+                    sym.type.kind == TypeKind.FUNCTION ||
+                    sym.location is DynamicAddress
+                ) {
+                    throw SemaException("Capturing lambda capturing ${sym.type} cannot $reason")
+                }
+                if (!sym.isVal && (sym.location != null || sym.isParam)) {
+                    throw SemaException("Capturing lambda cannot $reason")
+                }
+            }
+        }
+        val rt = heapClosureRuntime ?: resolveHeapClosureRuntimeOrNull()
+            ?: throw SemaException("Capturing lambda cannot $reason (requires stdlib/wolin/heap.wtk)")
+        heapClosureRuntime = rt
+
+        for (lit in candidates) {
+            lit.isHeapEnv = true
+            val syms = capturedSymbolsByLit[lit].orEmpty()
+            for (sym in syms) {
+                if (!sym.isVal && !sym.isHeapBoxed) {
+                    sym.isHeapBoxed = true
+                    localDeclBySymbol[sym]?.isHeapBoxed = true
+                    for (otherLit in capturingLitsBySymbol[sym].orEmpty()) {
+                        val otherSyms = capturedSymbolsByLit[otherLit].orEmpty()
+                        val offset = if (otherLit.captures.firstOrNull()?.isThis == true) 1 else 0
+                        otherLit.captures = otherLit.captures.mapIndexed { idx, cap ->
+                            val symIdx = idx - offset
+                            if (symIdx >= 0 && symIdx < otherSyms.size && otherSyms[symIdx] === sym) {
+                                cap.copy(isHeapBoxed = true)
+                            } else {
+                                cap
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun exprCapturingBorrowDepth(expr: Expr): Int? = when (expr) {
+        is FunctionLit -> if (expr.captures.isEmpty() || expr.isInlineEnv || expr.isHeapEnv) null else expr.captures.maxOf { it.borrowDepth }
+        is VarRef -> {
+            val sym = resolved[expr] as? Symbol.DataSymbol
+            when {
+                sym == null -> null
+                sym.isParam && sym.type.kind == TypeKind.FUNCTION -> 0
+                sym in capturingVars -> {
+                    val tainted = taintedLitsByLocal[sym]
+                    if (tainted != null && tainted.isNotEmpty() && tainted.all { it.captures.isEmpty() || it.isInlineEnv || it.isHeapEnv }) {
+                        null
+                    } else {
+                        capturingVars[sym]
+                    }
+                }
+                else -> null
+            }
+        }
+        is IfExpr -> {
+            val d1 = expr.then.lastOrNull()?.let { (it as? ExprStmt)?.expr }?.let(::exprCapturingBorrowDepth)
+            val d2 = expr.otherwise.lastOrNull()?.let { (it as? ExprStmt)?.expr }?.let(::exprCapturingBorrowDepth)
+            listOfNotNull(d1, d2).maxOrNull()
+        }
+        is WhenExpr -> expr.entries.mapNotNull { entry ->
+            entry.body.lastOrNull()?.let { (it as? ExprStmt)?.expr }?.let(::exprCapturingBorrowDepth)
+        }.maxOrNull()
+        is ArrayAccess -> {
+            val sym = (expr.array as? VarRef)?.let { resolved[it] as? Symbol.DataSymbol }
+            if (sym != null && sym in capturingVars) {
+                val tainted = taintedLitsByLocal[sym]
+                if (tainted != null && tainted.isNotEmpty() && tainted.all { it.captures.isEmpty() || it.isInlineEnv || it.isHeapEnv }) {
+                    null
+                } else {
+                    capturingVars[sym]
+                }
+            } else null
+        }
+        else -> null
     }
 
     private fun checkIfExpr(expr: IfExpr, expected: WolinType?): WolinType {

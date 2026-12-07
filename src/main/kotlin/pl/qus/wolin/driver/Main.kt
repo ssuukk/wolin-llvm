@@ -300,7 +300,7 @@ private fun emitFiles(program: Ast.Program): List<CompiledFile>? {
         val moduleIr = moduleEmitter.emitFile(
             Ast.Program(
                 globals = scope.globals,
-                functions = scope.functions,
+                functions = scope.functions + scope.monomorphizedFunctions,
                 structs = program.structs,
                 enums = scope.enums,
                 traits = program.traits,
@@ -311,6 +311,7 @@ private fun emitFiles(program: Ast.Program): List<CompiledFile>? {
                 visibleGlobals = visibleGlobalsFor(program, scope),
                 methods = program.methods,
                 vtables = program.vtables,
+                heapClosureRuntime = program.heapClosureRuntime,
             ),
             scope.mangledPrefix,
         )

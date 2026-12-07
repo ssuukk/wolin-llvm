@@ -24,6 +24,8 @@ object TypeMapper {
         TypeKind.TRAIT -> IrType.Ptr
         TypeKind.STRUCT ->
             throw IllegalArgumentException("Struct $t is addressed as storage, not loaded as a value")
+        TypeKind.TYPE_PARAM ->
+            throw IllegalArgumentException("Uninstantiated type parameter $t cannot be lowered to IR")
     }
 
     /**
@@ -38,7 +40,7 @@ object TypeMapper {
      * Every other type maps as [ir] does.
      */
     fun irReturn(t: WolinType): IrType =
-        if (t.kind == TypeKind.TRAIT) IrType.I32 else ir(t)
+        if (t.kind == TypeKind.TRAIT || t.kind == TypeKind.FUNCTION) IrType.I32 else ir(t)
 
     /**
      * The IR type of a parameter: `out` parameters and pass-by-reference struct

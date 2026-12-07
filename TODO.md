@@ -35,10 +35,35 @@ No plan yet. Each was deferred from v1 for the stated reason.
 - [ ] **Classes and objects** — the packed struct layout, field
       addressing, methods, static trait dispatch, and dynamic trait
       dispatch now exist; the object model and constructors remain.
-- [ ] **Capturing closures** — upvalue capture; on the 6502 the most
-      expensive feature in the set. Non-capturing function literals are v1.
-- [ ] **Array bounds checking and a dynamic allocator** — v1 arrays are
-      fixed-address or global, with no bounds checks.
+- [x] **Capturing closures (Phase 1 — stack/`noescape`)** — uniform 4-byte
+      `(fn_ptr, env_ptr)` closure cell ABI (`(A)->R`), `val` by-value and
+      `var`/struct/array by-ref capture, nested capture propagation, and
+      compile-time `noescape` enforcement (see
+      `docs/superpowers/specs/2026-12-07-capturing-lambdas-design.md`).
+- [x] **Capturing closures (Phase 2A — inline 2-byte `env_ptr` escaping closures)** —
+      zero-heap inline packing into the 2-byte `env_ptr` slot when all captures
+      are immutable scalars totaling `<= 2` bytes, allowing factories and
+      globals to escape (`docs/superpowers/specs/2026-12-07-capturing-lambdas-design.md` §5.1).
+- [x] **Capturing closures (Phase 2B — C64 heap-boxed escaping closures)** —
+      C64 RAM heap allocation for escaping mutable or `> 2`-byte capturing
+      closures: refcounted `HeapBox` upvalue cells, heap-allocated environment
+      structs, explicit `freeClosure(f)` (safe no-op on inline and named
+      functions), and double-free safety
+      (`docs/superpowers/specs/2026-12-07-capturing-lambdas-design.md` §5.2,
+      `stdlib/wolin/heap.wtk`).
+- [x] **Higher-order `inline fun` lambda splicing (Phase 3)** — trailing-lambda
+      syntax and direct IR splicing of higher-order `inline fun`s and their
+      lambda arguments (zero indirect calls, zero closure cells/envs, non-local
+      `return`, and cross-module globals/calls;
+      `docs/superpowers/specs/2026-12-07-capturing-lambdas-design.md` §6).
+- [x] **C64 RAM dynamic allocator** — free-list allocator in
+      `stdlib/wolin/heap.wtk` (`heapInit`/`heapInitRange`, `heapAlloc`,
+      `heapFree`, `heapIsAllocated`, `heapBytesFree`/`heapBytesUsed`,
+      `heapNew<T>`/`heapRead<T>`/`heapWrite<T>`, `heapAllocFor<T>`), plus the
+      Phase 2B closure runtime. REU 24-bit heap remains in
+      `stdlib/wolin/reu_heap.wtk`.
+- [ ] **Array bounds checking** — v1 arrays are fixed-address or global with no
+      bounds checks.
 
 ## Rejected today — diagnostic catalogue, no date
 

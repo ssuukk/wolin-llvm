@@ -11,12 +11,16 @@ import pl.qus.wolin.ast.Assign
 import pl.qus.wolin.ast.BinaryOp
 import pl.qus.wolin.ast.BoolLit
 import pl.qus.wolin.ast.Call
+import pl.qus.wolin.ast.CaptureInfo
+import pl.qus.wolin.ast.CaptureMode
 import pl.qus.wolin.ast.Convert
 import pl.qus.wolin.ast.CharLit
 import pl.qus.wolin.ast.Expr
+import pl.qus.wolin.ast.FreeClosureExpr
 import pl.qus.wolin.ast.FunctionLit
 import pl.qus.wolin.ast.GlobalDecl
 import pl.qus.wolin.ast.FunDecl
+import pl.qus.wolin.ast.HeapClosureRuntime
 import pl.qus.wolin.ast.IfExpr
 import pl.qus.wolin.ast.IntLit
 import pl.qus.wolin.ast.JoinWordsExpr
@@ -24,6 +28,7 @@ import pl.qus.wolin.ast.MemberAccess
 import pl.qus.wolin.ast.NullLit
 import pl.qus.wolin.ast.RealLit
 import pl.qus.wolin.ast.RotateExpr
+import pl.qus.wolin.ast.SizeOfExpr
 import pl.qus.wolin.ast.SliceExpr
 import pl.qus.wolin.ast.StringLit
 import pl.qus.wolin.ast.StringTemplate
@@ -38,6 +43,7 @@ import pl.qus.wolin.driver.Mangler
 import pl.qus.wolin.sema.ConstValue
 import pl.qus.wolin.sema.Symbol
 import pl.qus.wolin.sema.TypeKind
+import pl.qus.wolin.sema.Types
 import pl.qus.wolin.sema.WolinType
 import pl.qus.wolin.sema.arrayLength
 
@@ -70,6 +76,12 @@ sealed interface VarStorage {
      * storage. A read emits `CpuAccessors.flagRead`; a write emits `sei`/`cli`.
      */
     data class CpuFlag(val reg: String) : VarStorage
+
+    /**
+     * A heap-allocated refcounted upvalue box (`[rc: ubyte][value]`) whose
+     * pointer is held in [boxSlot] (`alloca ptr`).
+     */
+    data class HeapBox(val boxSlot: IrValue) : VarStorage
 }
 
 /**
@@ -89,6 +101,22 @@ class VarScope {
     fun push() { levels.addLast(mutableMapOf()) }
     fun pop() { levels.removeLast() }
     fun declare(name: String, storage: VarStorage) { levels.last()[name] = storage }
+
+    fun snapshot(): List<MutableMap<String, VarStorage>> = levels.map { LinkedHashMap(it) }
+
+    fun restore(saved: List<MutableMap<String, VarStorage>>) {
+        levels.clear()
+        saved.forEach { levels.addLast(LinkedHashMap(it)) }
+    }
+
+    fun resetToGlobalsAndPush(bindings: Map<String, VarStorage>) {
+        val globals = levels.first()
+        levels.clear()
+        levels.addLast(globals)
+        val inner = LinkedHashMap<String, VarStorage>()
+        inner.putAll(bindings)
+        levels.addLast(inner)
+    }
 
     fun lookup(name: String): VarStorage? {
         for (i in (levels.size - 1) downTo 0) {
@@ -146,8 +174,8 @@ class ExprEmitter(
     private val b: IrBuilder,
     private val stmt: StmtEmitter,
     private val constants: MutableList<String>,
-    private val prefix: String,
-    private val resolved: Map<VarRef, Symbol>,
+    internal val prefix: String,
+    internal val resolved: Map<VarRef, Symbol>,
     /** The file's globals, so a function literal can see them. */
     private val globals: List<GlobalDecl> = emptyList(),
     /** The program's struct declarations, for layouts and field offsets. */
@@ -156,10 +184,13 @@ class ExprEmitter(
     private val vtables: List<Ast.VTableInfo> = emptyList(),
     /** The program's trait declarations, for supertrait vtable upcasts. */
     private val traits: List<TraitDecl> = emptyList(),
+    /** Runtime helpers for Phase 2B heap-boxed escaping closures, if linked. */
+    private val heapClosureRuntime: HeapClosureRuntime? = null,
 ) {
     private val floatConsts = LinkedHashMap<String, String>()
     private val stringConsts = LinkedHashMap<String, String>()
     private val interpBuffers = IdentityHashMap<StringTemplate, String>()
+    private val fnWrappers = LinkedHashMap<String, FunDecl>()
     private var nextInterp = 0
     private var nextArrInit = 0
     internal val helperDeclarations = LinkedHashSet<String>()
@@ -195,6 +226,8 @@ class ExprEmitter(
         is SliceExpr -> emitSlice(e)
         is RotateExpr -> emitRotate(e)
         is JoinWordsExpr -> emitJoinWords(e)
+        is SizeOfExpr -> IrValue(e.byteSize.toString(), IrType.I16)
+        is FreeClosureExpr -> emitFreeClosure(e)
     }
 
     private fun emitSlice(e: SliceExpr): IrValue {
@@ -228,17 +261,18 @@ class ExprEmitter(
     private fun lvaluePtr(t: Expr): IrValue = when (t) {
         is VarRef -> {
             if (t.type.kind == TypeKind.STRING || t.type.kind == TypeKind.ARRAY ||
-                t.type.kind == TypeKind.TRAIT
+                t.type.kind == TypeKind.TRAIT || t.type.kind == TypeKind.FUNCTION
             ) {
                 emit(t)
             } else if (t.type.kind == TypeKind.STRUCT) {
                 structBase(t)
             } else {
-                when (val s = stmt.vars.lookup(t.name) ?: throw error("Unresolved variable ${t.name}")) {
+                when (val s = resolveVarStorage(t)) {
                     is VarStorage.Global -> IrValue("@${s.name}", IrType.Ptr)
                     is VarStorage.Local -> s.ptr
                     is VarStorage.Fixed -> fixedPtr(s.address, IrType.I8)
                     is VarStorage.Dynamic -> s.ptr
+                    is VarStorage.HeapBox -> heapBoxValuePtr(s.boxSlot)
                     else -> throw error("Cannot take address of ${t.name}")
                 }
             }
@@ -246,7 +280,7 @@ class ExprEmitter(
         is MemberAccess -> memberAddress(t)
         is ArrayAccess -> when (t.type.kind) {
             TypeKind.STRUCT -> structElementPtr(t)
-            TypeKind.TRAIT -> traitElementPtr(t)
+            TypeKind.TRAIT, TypeKind.FUNCTION -> traitElementPtr(t)
             else -> arrayElementPtr(t.array, t.index, TypeMapper.ir(t.type))
         }
         else -> throw error("Cannot take address of $t")
@@ -571,13 +605,37 @@ class ExprEmitter(
 
     // ---- variables --------------------------------------------------------
 
+    private fun resolveVarStorageOrNull(ref: VarRef): VarStorage? {
+        val sym = (resolved[ref] as? Symbol.DataSymbol)
+        val activePrefix = stmt.activeModulePrefix()
+        val effectivePrefix = sym?.prefix?.ifEmpty { activePrefix } ?: ""
+        if (sym != null && sym.lambdaDepth == 0 && effectivePrefix.isNotEmpty() && effectivePrefix != prefix) {
+            return when (val loc = sym.location) {
+                is pl.qus.wolin.ast.FixedAddress -> VarStorage.Fixed(loc.address)
+                is pl.qus.wolin.ast.FixedArray -> VarStorage.Fixed(loc.address)
+                is pl.qus.wolin.ast.CpuRegister -> VarStorage.CpuFlag(loc.name)
+                else -> VarStorage.Global("$effectivePrefix.${ref.name}", sym.isVolatile)
+            }
+        }
+        return stmt.vars.lookup(ref.name)
+    }
+
+    private fun resolveVarStorage(ref: VarRef): VarStorage =
+        resolveVarStorageOrNull(ref) ?: throw error("Unresolved variable ${ref.name}")
+
     private fun emitVarRef(e: VarRef): IrValue {
         if (e.type.kind == TypeKind.STRUCT) {
             throw error("A struct value is not first class")
         }
         (resolved[e] as? Symbol.FunSymbol)?.let { symbol ->
-            // A function name used as a value is its address, as a `uword`.
-            val target = Mangler.functionSymbol(symbol.prefix.ifEmpty { prefix }, symbol.decl)
+            if (e.type.kind == TypeKind.FUNCTION) {
+                val cell = stmt.traitCellFor(e)
+                    ?: error("No closure cell for function reference ${e.name}")
+                storeClosureCell(cell, e.type, e)
+                return cell
+            }
+            // A function name used as a `uword` value is its raw 16-bit address.
+            val target = Mangler.functionSymbol(symbol.prefix.ifEmpty { stmt.activeModulePrefix() }, symbol.decl)
             return b.instr(IrType.I16, "ptrtoint i8* @\"$target\" to i16")
         }
         (resolved[e] as? Symbol.DataSymbol)?.enumValue?.let { value ->
@@ -593,8 +651,9 @@ class ExprEmitter(
         }
         val ty = TypeMapper.ir(e.type)
         val addressed = e.type.kind == TypeKind.ARRAY || e.type.kind == TypeKind.STRING ||
-            e.type.kind == TypeKind.TRAIT
-        return when (val s = stmt.vars.lookup(e.name) ?: throw error("Unresolved variable ${e.name}")) {
+            e.type.kind == TypeKind.TRAIT || e.type.kind == TypeKind.FUNCTION
+        val storage = resolveVarStorage(e)
+        return when (val s = storage) {
             is VarStorage.Param -> s.value
             is VarStorage.Global -> when {
                 // A string variable's slot holds the pointer; its value is
@@ -617,13 +676,20 @@ class ExprEmitter(
                 // A fixed-address array is the data address itself; a string
                 // is a pointer variable at the address, so its read loads
                 // the pointer exactly like a global or local string.
-                e.type.kind == TypeKind.ARRAY || e.type.kind == TypeKind.TRAIT ->
+                e.type.kind == TypeKind.ARRAY || e.type.kind == TypeKind.TRAIT || e.type.kind == TypeKind.FUNCTION ->
                     fixedPtr(s.address, IrType.I8)
                 else -> loadVar(s, ty)
             }
             is VarStorage.CpuFlag -> CpuAccessors.flagRead(b, s.reg)
+            is VarStorage.HeapBox -> if (addressed) heapBoxValuePtr(s.boxSlot) else loadVar(s, ty)
         }
     }
+
+    private fun heapBoxValuePtr(boxSlot: IrValue): IrValue {
+        val boxPtr = b.instr(IrType.Ptr, "load ptr, ptr ${boxSlot.name}")
+        return b.instr(IrType.Ptr, "getelementptr i8, ptr ${boxPtr.name}, i16 1")
+    }
+
     private fun loadVar(s: VarStorage, ty: IrType): IrValue = when (s) {
         is VarStorage.Param -> s.value
         is VarStorage.Global -> {
@@ -639,6 +705,7 @@ class ExprEmitter(
         is VarStorage.Fixed -> b.instr(ty, "load volatile ${ty.llvmName()}, ptr ${fixedPtr(s.address, ty).name}")
         is VarStorage.Dynamic -> b.instr(ty, "load volatile ${ty.llvmName()}, ptr ${s.ptr.name}")
         is VarStorage.CpuFlag -> CpuAccessors.flagRead(b, s.reg)
+        is VarStorage.HeapBox -> b.instr(ty, "load ${ty.llvmName()}, ptr ${heapBoxValuePtr(s.boxSlot).name}")
     }
 
     private fun storeVar(s: VarStorage, v: IrValue, ty: IrType) {
@@ -658,6 +725,8 @@ class ExprEmitter(
             is VarStorage.Dynamic ->
                 b.instr(IrType.Void, "store volatile ${ty.llvmName()} ${v.name}, ptr ${s.ptr.name}")
             is VarStorage.CpuFlag -> CpuAccessors.writeFlag(b, s.reg, v)
+            is VarStorage.HeapBox ->
+                b.instr(IrType.Void, "store ${ty.llvmName()} ${v.name}, ptr ${heapBoxValuePtr(s.boxSlot).name}")
         }
     }
 
@@ -749,7 +818,7 @@ class ExprEmitter(
         val op = if (delta > 0) "add" else "sub"
         val operand = e.operand
         if (operand is VarRef) {
-            val s = stmt.vars.lookup(operand.name) ?: throw error("Unresolved variable ${operand.name}")
+            val s = resolveVarStorage(operand)
             require(s !is VarStorage.Param) { "Cannot increment a parameter ${operand.name}" }
             val t = loadVar(s, ty)
             val r = b.instr(ty, "$op ${ty.llvmName()} ${t.name}, ${abs(delta)}")
@@ -896,19 +965,21 @@ class ExprEmitter(
     private fun emitAssign(a: Assign): IrValue {
         return when (val target = a.target) {
             is VarRef -> {
-                if (a.type.kind == TypeKind.TRAIT) {
-                    check(a.op == "=") { "compound assignment is not defined for a trait value" }
-                    val storage = stmt.vars.lookup(target.name)
-                        ?: throw error("Unresolved variable ${target.name}")
+                if (a.type.kind == TypeKind.TRAIT || a.type.kind == TypeKind.FUNCTION) {
+                    check(a.op == "=") { "compound assignment is not defined for ${a.type}" }
+                    val storage = resolveVarStorage(target)
                     require(storage !is VarStorage.Param) {
                         "Cannot assign to parameter ${target.name}"
                     }
-                    val cell = traitCell(target)
-                    storeTraitRef(cell, a.type, a.value)
+                    val cell = emit(target)
+                    if (a.type.kind == TypeKind.FUNCTION) {
+                        storeClosureCell(cell, a.type, a.value)
+                    } else {
+                        storeTraitRef(cell, a.type, a.value)
+                    }
                     return cell
                 }
-                val s = stmt.vars.lookup(target.name)
-                    ?: throw error("Unresolved variable ${target.name}")
+                val s = resolveVarStorage(target)
                 require(s !is VarStorage.Param) { "Cannot assign to parameter ${target.name}" }
                 val ty = TypeMapper.ir(a.type)
                 val v = fitTargetWidth(emit(a.value), a)
@@ -923,10 +994,14 @@ class ExprEmitter(
             }
 
             is ArrayAccess -> {
-                if (a.type.kind == TypeKind.TRAIT) {
-                    check(a.op == "=") { "compound assignment is not defined for a trait value" }
+                if (a.type.kind == TypeKind.TRAIT || a.type.kind == TypeKind.FUNCTION) {
+                    check(a.op == "=") { "compound assignment is not defined for ${a.type}" }
                     val cell = traitElementPtr(target)
-                    storeTraitRef(cell, a.type, a.value)
+                    if (a.type.kind == TypeKind.FUNCTION) {
+                        storeClosureCell(cell, a.type, a.value)
+                    } else {
+                        storeTraitRef(cell, a.type, a.value)
+                    }
                     return cell
                 }
                 val ety = TypeMapper.ir(a.type)
@@ -948,10 +1023,14 @@ class ExprEmitter(
                 // A trait field is a cell: the assignment writes the data
                 // pointer and the vtable pointer into it, the same way a
                 // trait local and a trait array element are written.
-                if (a.type.kind == TypeKind.TRAIT) {
-                    check(a.op == "=") { "compound assignment is not defined for a trait value" }
+                if (a.type.kind == TypeKind.TRAIT || a.type.kind == TypeKind.FUNCTION) {
+                    check(a.op == "=") { "compound assignment is not defined for ${a.type}" }
                     val cell = memberAddress(target)
-                    storeTraitRef(cell, a.type, a.value)
+                    if (a.type.kind == TypeKind.FUNCTION) {
+                        storeClosureCell(cell, a.type, a.value)
+                    } else {
+                        storeTraitRef(cell, a.type, a.value)
+                    }
                     return cell
                 }
                 val ty = TypeMapper.ir(field.type)
@@ -1075,8 +1154,7 @@ class ExprEmitter(
     /** The base pointer of a struct instance or array element. */
     private fun structBase(expr: Expr): IrValue = when (expr) {
         is VarRef -> {
-            when (val storage = stmt.vars.lookup(expr.name)
-                ?: throw error("Unresolved variable ${expr.name}")) {
+            when (val storage = resolveVarStorage(expr)) {
                 is VarStorage.Global -> IrValue("@${storage.name}", IrType.Ptr)
                 is VarStorage.Local -> storage.ptr
                 is VarStorage.Fixed -> fixedPtr(storage.address, IrType.I8)
@@ -1216,6 +1294,193 @@ class ExprEmitter(
         return packPointers(d16, v16)
     }
 
+    /** Registers a module-local `@<prefix>.__fnwrap.<target>` adapter taking `ptr %__env` first. */
+    internal fun requestFnWrapper(targetSymbol: String, decl: FunDecl): String {
+        fnWrappers.putIfAbsent(targetSymbol, decl)
+        return fnWrapperName(targetSymbol)
+    }
+
+    private fun fnWrapperName(targetSymbol: String): String =
+        listOfNotNull(prefix.ifEmpty { null }, "__fnwrap", targetSymbol).joinToString(".")
+
+    /** Emits all registered `.__fnwrap.*` adapter functions into [builder]. */
+    internal fun emitFnWrappers(builder: IrBuilder) {
+        for ((targetSymbol, decl) in fnWrappers) {
+            val wrapperName = fnWrapperName(targetSymbol)
+            val envParam = IrValue("%__env", IrType.Ptr)
+            val userParams = decl.params.map { p ->
+                IrValue("%${p.name}", TypeMapper.irParam(p.type, p.isOut))
+            }
+            val retType = TypeMapper.irReturn(decl.retType ?: Types.unit)
+            builder.startFunction(wrapperName, retType, listOf(envParam) + userParams)
+            val argsList = userParams.joinToString(", ") { "${it.type.llvmName()} ${it.name}" }
+            if (retType == IrType.Void) {
+                builder.instr(IrType.Void, "tail call void @\"$targetSymbol\"($argsList)")
+                builder.ret(null)
+            } else {
+                val res = builder.instr(retType, "tail call ${retType.llvmName()} @\"$targetSymbol\"($argsList)")
+                builder.ret(res)
+            }
+            builder.endFunction()
+        }
+    }
+
+    /** Populates [lit]'s capture environment (inline in `env_ptr` when `<= 2` B immutable, else stack struct). */
+    private fun emitCaptureEnv(lit: FunctionLit): IrValue {
+        if (lit.captures.isEmpty()) return IrValue("null", IrType.Ptr)
+        val (_, offsets) = captureEnvLayout(lit.captures)
+        if (lit.isInlineEnv) {
+            var acc: IrValue? = null
+            lit.captures.forEachIndexed { idx, cap ->
+                val offset = offsets[idx]
+                val storage = stmt.vars.lookup(cap.name)
+                    ?: error("Unresolved captured variable ${cap.name}")
+                val ty = TypeMapper.ir(cap.type)
+                val value = loadVar(storage, ty)
+                val as16 = when (ty) {
+                    IrType.I16 -> value
+                    IrType.I8 -> b.instr(IrType.I16, "zext i8 ${value.name} to i16")
+                    IrType.I1 -> b.instr(IrType.I16, "zext i1 ${value.name} to i16")
+                    IrType.Ptr -> b.instr(IrType.I16, "ptrtoint ptr ${value.name} to i16")
+                    else -> error("Unsupported inline-env capture type ${cap.type}")
+                }
+                val shifted = if (offset == 0) as16 else {
+                    b.instr(IrType.I16, "shl i16 ${as16.name}, ${offset * 8}")
+                }
+                acc = if (acc == null) shifted else b.instr(IrType.I16, "or i16 ${acc!!.name}, ${shifted.name}")
+            }
+            return b.instr(IrType.Ptr, "inttoptr i16 ${acc!!.name} to ptr")
+        }
+        if (lit.isHeapEnv) {
+            val layout = heapEnvLayout(lit.captures)
+            val rt = heapClosureRuntime ?: error("Missing HeapClosureRuntime for heap-allocated closure")
+            val modPrefix = stmt.activeModulePrefix()
+            val allocEnvFn = Mangler.functionSymbol(rt.allocEnv.prefix.ifEmpty { modPrefix }, rt.allocEnv.decl)
+            val boxRetainFn = Mangler.functionSymbol(rt.boxRetain.prefix.ifEmpty { modPrefix }, rt.boxRetain.decl)
+            val env16 = b.call(IrType.I16, allocEnvFn, listOf(IrValue(layout.totalBytes.toString(), IrType.I16)))
+            val envPtr = b.instr(IrType.Ptr, "inttoptr i16 ${env16.name} to ptr")
+            val nonNull = b.instr(IrType.I1, "icmp ne i16 ${env16.name}, 0")
+            val okL = stmt.reserveLabel("henv.ok")
+            val endL = stmt.reserveLabel("henv.end")
+            stmt.conditionalBranch(nonNull, okL, endL)
+            stmt.openReserved(okL)
+            b.instr(IrType.Void, "store i8 ${layout.boxCount}, ptr ${envPtr.name}")
+            lit.captures.forEachIndexed { idx, cap ->
+                val offset = layout.offsets[idx]
+                val slotPtr = b.instr(IrType.Ptr, "getelementptr i8, ptr ${envPtr.name}, i16 $offset")
+                val storage = stmt.vars.lookup(cap.name)
+                    ?: error("Unresolved captured variable ${cap.name}")
+                if (cap.isHeapBoxed) {
+                    val boxSlot = (storage as? VarStorage.HeapBox)?.boxSlot
+                        ?: error("Expected HeapBox storage for ${cap.name}")
+                    val boxPtr = b.instr(IrType.Ptr, "load ptr, ptr ${boxSlot.name}")
+                    val box16 = b.instr(IrType.I16, "ptrtoint ptr ${boxPtr.name} to i16")
+                    b.callVoid(boxRetainFn, listOf(box16))
+                    b.instr(IrType.Void, "store i16 ${box16.name}, ptr ${slotPtr.name}")
+                } else {
+                    val ty = TypeMapper.ir(cap.type)
+                    val value = loadVar(storage, ty)
+                    b.instr(IrType.Void, "store ${ty.llvmName()} ${value.name}, ptr ${slotPtr.name}")
+                }
+            }
+            stmt.unconditionalBranch(endL)
+            stmt.openReserved(endL)
+            return envPtr
+        }
+        val envPtr = stmt.envSlotFor(lit)
+            ?: error("Missing entry-block env slot for capturing lambda")
+        lit.captures.forEachIndexed { idx, cap ->
+            val offset = offsets[idx]
+            val slotPtr = if (offset == 0) envPtr else {
+                b.instr(IrType.Ptr, "getelementptr i8, ptr ${envPtr.name}, i16 $offset")
+            }
+            val storage = stmt.vars.lookup(cap.name)
+                ?: error("Unresolved captured variable ${cap.name}")
+            if (cap.isHeapBoxed) {
+                val boxSlot = (storage as? VarStorage.HeapBox)?.boxSlot
+                    ?: error("Expected HeapBox storage for ${cap.name}")
+                val boxPtr = b.instr(IrType.Ptr, "load ptr, ptr ${boxSlot.name}")
+                val box16 = b.instr(IrType.I16, "ptrtoint ptr ${boxPtr.name} to i16")
+                b.instr(IrType.Void, "store i16 ${box16.name}, ptr ${slotPtr.name}")
+            } else if (cap.mode == CaptureMode.BY_VALUE) {
+                val ty = TypeMapper.ir(cap.type)
+                val value = loadVar(storage, ty)
+                b.instr(IrType.Void, "store ${ty.llvmName()} ${value.name}, ptr ${slotPtr.name}")
+            } else {
+                val ptr = when (storage) {
+                    is VarStorage.Local -> storage.ptr
+                    is VarStorage.Param -> storage.value
+                    is VarStorage.Dynamic -> storage.ptr
+                    is VarStorage.Global -> IrValue("@${storage.name}", IrType.Ptr)
+                    else -> error("Cannot capture ${cap.name} by reference from $storage")
+                }
+                b.instr(IrType.Void, "store ptr ${ptr.name}, ptr ${slotPtr.name}")
+            }
+        }
+        return envPtr
+    }
+
+    private fun emitFreeClosure(e: FreeClosureExpr): IrValue {
+        val rt = heapClosureRuntime ?: error("Missing HeapClosureRuntime for freeClosure")
+        val freeEnvFn = Mangler.functionSymbol(rt.freeEnv.prefix.ifEmpty { stmt.activeModulePrefix() }, rt.freeEnv.decl)
+        val cell = emit(e.target)
+        val envSlot = b.instr(IrType.Ptr, "getelementptr i8, ptr ${cell.name}, i16 2")
+        val envPtr = b.instr(IrType.Ptr, "load ptr, ptr ${envSlot.name}")
+        val env16 = b.instr(IrType.I16, "ptrtoint ptr ${envPtr.name} to i16")
+        b.callVoid(freeEnvFn, listOf(env16))
+        if (e.target is VarRef || e.target is ArrayAccess || e.target is MemberAccess) {
+            b.instr(IrType.Void, "store ptr null, ptr ${envSlot.name}")
+        }
+        return IrValue("", IrType.Void)
+    }
+
+    /** Stores `(fn_ptr, env_ptr)` into a 4-byte closure [cell]. */
+    internal fun storeClosureCell(cell: IrValue, targetType: WolinType, value: Expr) {
+        val dstEnvSlot = b.instr(IrType.Ptr, "getelementptr i8, ptr ${cell.name}, i16 2")
+        when {
+            value is FunctionLit -> {
+                val envPtr = emitCaptureEnv(value)
+                val fnPtr = lambda.emit(value, globals)
+                b.instr(IrType.Void, "store ptr ${fnPtr.name}, ptr ${cell.name}")
+                b.instr(IrType.Void, "store ptr ${envPtr.name}, ptr ${dstEnvSlot.name}")
+            }
+            value is VarRef && resolved[value] is Symbol.FunSymbol -> {
+                val sym = resolved[value] as Symbol.FunSymbol
+                val targetSym = Mangler.functionSymbol(sym.prefix.ifEmpty { prefix }, sym.decl)
+                val wrapper = requestFnWrapper(targetSym, sym.decl)
+                b.instr(IrType.Void, "store ptr @\"$wrapper\", ptr ${cell.name}")
+                b.instr(IrType.Void, "store ptr null, ptr ${dstEnvSlot.name}")
+            }
+            else -> {
+                val src = emit(value)
+                val fnPtr = b.instr(IrType.Ptr, "load ptr, ptr ${src.name}")
+                val srcEnvSlot = b.instr(IrType.Ptr, "getelementptr i8, ptr ${src.name}, i16 2")
+                val envPtr = b.instr(IrType.Ptr, "load ptr, ptr ${srcEnvSlot.name}")
+                b.instr(IrType.Void, "store ptr ${fnPtr.name}, ptr ${cell.name}")
+                b.instr(IrType.Void, "store ptr ${envPtr.name}, ptr ${dstEnvSlot.name}")
+            }
+        }
+    }
+
+    /** Packs a closure value `(fn_ptr, env_ptr)` into an `i32` for function return. */
+    internal fun packClosureValue(value: Expr): IrValue = when {
+        value is FunctionLit -> {
+            val envPtr = emitCaptureEnv(value)
+            val fnPtr = lambda.emit(value, globals)
+            val f16 = b.instr(IrType.I16, "ptrtoint ptr ${fnPtr.name} to i16")
+            val e16 = b.instr(IrType.I16, "ptrtoint ptr ${envPtr.name} to i16")
+            packPointers(f16, e16)
+        }
+        value is VarRef && resolved[value] is Symbol.FunSymbol -> {
+            val sym = resolved[value] as Symbol.FunSymbol
+            val targetSym = Mangler.functionSymbol(sym.prefix.ifEmpty { prefix }, sym.decl)
+            val wrapper = requestFnWrapper(targetSym, sym.decl)
+            val f16 = b.instr(IrType.I16, "ptrtoint ptr @\"$wrapper\" to i16")
+            packPointers(f16, IrValue("0", IrType.I16))
+        }
+        else -> packTraitCell(emit(value))
+    }
+
     /** Packs two 16-bit values into an `i32`: the first in the low half. */
     private fun packPointers(low: IrValue, high: IrValue): IrValue {
         val lo = b.instr(IrType.I32, "zext i16 ${low.name} to i32")
@@ -1264,7 +1529,7 @@ class ExprEmitter(
     private fun isVolatileStorage(expr: Expr): Boolean {
         if (expr.type.isSlice) return true
         return when (expr) {
-            is VarRef -> when (val s = stmt.vars.lookup(expr.name)) {
+            is VarRef -> when (val s = resolveVarStorageOrNull(expr)) {
                 is VarStorage.Fixed, is VarStorage.Dynamic -> true
                 is VarStorage.Global -> s.isVolatile
                 is VarStorage.Local -> s.isVolatile
@@ -1299,10 +1564,10 @@ class ExprEmitter(
         // An array field is inline storage: the field is its first-element
         // address, not a pointer loaded out of the field.
         if (field.type.kind == TypeKind.ARRAY) return memberAddress(e)
-        // A trait field is a 4-byte cell, and a trait value is the cell's
-        // address — not the cell's contents. So the read is the field's
+        // A trait or closure field is a 4-byte cell, and such a value is the
+        // cell's address — not the cell's contents. So the read is the field's
         // address, like a trait array element's.
-        if (field.type.kind == TypeKind.TRAIT) return memberAddress(e)
+        if (field.type.kind == TypeKind.TRAIT || field.type.kind == TypeKind.FUNCTION) return memberAddress(e)
         if (field.type.kind == TypeKind.STRUCT) {
             throw error("A struct value is not first class; access a field")
         }
@@ -1438,7 +1703,7 @@ class ExprEmitter(
         if (a.type.kind == TypeKind.STRUCT) {
             throw error("A struct element is not a value; read a field")
         }
-        if (a.type.kind == TypeKind.TRAIT) {
+        if (a.type.kind == TypeKind.TRAIT || a.type.kind == TypeKind.FUNCTION) {
             return traitElementPtr(a)
         }
         val ety = TypeMapper.ir(a.type)
@@ -1458,7 +1723,7 @@ class ExprEmitter(
      */
     private fun emitArrayBase(array: Expr): IrValue {
         val ref = array as? VarRef
-        val slot = ref?.let { stmt.vars.lookup(it.name) }
+        val slot = ref?.let { resolveVarStorageOrNull(it) }
         if (slot is VarStorage.Local) {
             // A local array's slot *is* its storage. A local string or slice
             // view holds the pointer, so the GEP runs on the loaded value.
@@ -1497,21 +1762,23 @@ class ExprEmitter(
      * value: the literal is called through the pointer, not by name.
      */
     private fun emitFunctionLit(e: FunctionLit): IrValue {
-        val address = lambda.emit(e, globals)
-        return b.instr(IrType.Ptr, "inttoptr i64 ${address.name} to i8*")
+        val cell = stmt.traitCellFor(e)
+            ?: error("No closure cell for function literal")
+        storeClosureCell(cell, e.type, e)
+        return cell
     }
 
     /**
      * Emits a call and returns its result.
      *
-     * A call whose result is a trait value returns a *packed* cell; the
+     * A call whose result is a trait or closure value returns a *packed* cell; the
      * caller unpacks it into a cell and yields that cell's address, so the
-     * result behaves like any other trait value.
+     * result behaves like any other trait/closure value.
      */
     private fun callWithResult(e: Call, target: String, args: List<IrValue>): IrValue {
-        if (e.type.kind == TypeKind.TRAIT) {
+        if (e.type.kind == TypeKind.TRAIT || e.type.kind == TypeKind.FUNCTION) {
             val cell = stmt.traitCellFor(e)
-                ?: error("No trait cell for a trait-returning call")
+                ?: error("No cell for a trait/closure-returning call")
             val packed = b.call(IrType.I32, target, args)
             unpackTraitCell(packed, cell)
             return cell
@@ -1539,7 +1806,33 @@ class ExprEmitter(
         }
     }
 
+    private fun emitInlinedHigherOrderCall(call: Call, fn: FunDecl): IrValue {
+        val valueArgs = mutableMapOf<Int, IrValue>()
+        val lambdaArgs = mutableMapOf<Int, FunctionLit>()
+        val forwardedLambdas = mutableMapOf<Int, StmtEmitter.BoundInlinedLambda>()
+        call.args.forEachIndexed { index, arg ->
+            val param = fn.params.getOrNull(index)
+            val fwd = if (arg is VarRef && param?.type?.kind == TypeKind.FUNCTION) {
+                stmt.lookupInlinedLambda(arg.name)
+            } else {
+                null
+            }
+            if (arg is FunctionLit && arg.isInlined) {
+                lambdaArgs[index] = arg
+            } else if (fwd != null) {
+                forwardedLambdas[index] = fwd
+            } else {
+                val isOut = param?.isOut == true
+                valueArgs[index] = emitCallArg(call, index, arg, isOut = isOut)
+            }
+        }
+        return stmt.emitInlinedCall(call, fn, valueArgs, lambdaArgs, forwardedLambdas)
+    }
+
     private fun emitCall(e: Call): IrValue {
+        e.inlinedCallee?.let { inlined ->
+            return emitInlinedHigherOrderCall(e, inlined)
+        }
         if (e.traitSlot >= 0) {
             val member = e.callee as? MemberAccess
                 ?: throw error("Trait call without a receiver")
@@ -1558,9 +1851,9 @@ class ExprEmitter(
             val args = listOf(data) + e.args.mapIndexed { index, arg -> emitCallArg(e, index, arg) }
             // A trait-returning method hands back a packed cell, like any
             // other trait-returning call.
-            if (e.type.kind == TypeKind.TRAIT) {
+            if (e.type.kind == TypeKind.TRAIT || e.type.kind == TypeKind.FUNCTION) {
                 val out = stmt.traitCellFor(e)
-                    ?: error("No trait cell for a trait-returning call")
+                    ?: error("No cell for a trait/closure-returning method call")
                 val packed = b.call(IrType.I32, fn.name, args)
                 unpackTraitCell(packed, out)
                 return out
@@ -1579,6 +1872,13 @@ class ExprEmitter(
         if (symbol == null && (callee.name == "nop" || callee.name == "brk")) {
             return b.instr(IrType.Void, "call void asm sideeffect \"${callee.name}\", \"\"()")
         }
+        stmt.lookupInlinedLambda(callee.name)?.let { bound ->
+            val argVals = e.args.mapIndexed { index, arg ->
+                val isView = bound.paramModes.getOrNull(index)?.isView == true
+                emitCallArg(e, index, arg, isOut = isView)
+            }
+            return stmt.emitInlinedLambdaCall(e, bound, argVals)
+        }
         val funParams = (symbol as? Symbol.FunSymbol)?.decl?.params
         val args = e.args.mapIndexed { index, arg ->
             emitCallArg(e, index, arg, isOut = funParams?.getOrNull(index)?.isOut == true)
@@ -1586,11 +1886,11 @@ class ExprEmitter(
         return when (symbol) {
             is Symbol.FunSymbol -> callWithResult(
                 e,
-                Mangler.functionSymbol(symbol.prefix.ifEmpty { prefix }, symbol.decl),
+                Mangler.functionSymbol(symbol.prefix.ifEmpty { stmt.activeModulePrefix() }, symbol.decl),
                 args,
             )
-            // A function-pointer-typed variable holds the pointer itself, so
-            // the call goes through it directly.
+            // A typed function variable holds a 4-byte `(fn_ptr, env_ptr)` cell;
+            // a `uword` variable holds a raw 16-bit address.
             is Symbol.DataSymbol -> {
                 if (symbol.type.kind != TypeKind.FUNCTION) {
                     val address = emit(callee)
@@ -1600,8 +1900,11 @@ class ExprEmitter(
                     )
                     callWithResult(e, pointer.name, args)
                 } else {
-                    val pointer = emit(callee)
-                    callWithResult(e, pointer.name, args)
+                    val cell = emit(callee)
+                    val fnPtr = b.instr(IrType.Ptr, "load ptr, ptr ${cell.name}")
+                    val envSlot = b.instr(IrType.Ptr, "getelementptr i8, ptr ${cell.name}, i16 2")
+                    val envPtr = b.instr(IrType.Ptr, "load ptr, ptr ${envSlot.name}")
+                    callWithResult(e, fnPtr.name, listOf(envPtr) + args)
                 }
             }
             // A `uword` holding a function address is called through
@@ -1619,7 +1922,7 @@ class ExprEmitter(
 
     private fun emitIfExpr(e: IfExpr): IrValue {
         val c = emit(e.cond)
-        val cells = if (e.type.kind == TypeKind.TRAIT) stmt.traitBranchCellsFor(e) else null
+        val cells = if (e.type.kind == TypeKind.TRAIT || e.type.kind == TypeKind.FUNCTION) stmt.traitBranchCellsFor(e) else null
         fun branchSink(index: Int) =
             cells?.getOrNull(index)?.let { it to e.type }
         val thenL = stmt.reserveLabel("if.then")
@@ -1655,7 +1958,7 @@ class ExprEmitter(
 
     private fun emitWhenExpr(e: WhenExpr): IrValue {
         val subject = e.subject?.let { emit(it) }
-        val cells = if (e.type.kind == TypeKind.TRAIT) stmt.traitBranchCellsFor(e) else null
+        val cells = if (e.type.kind == TypeKind.TRAIT || e.type.kind == TypeKind.FUNCTION) stmt.traitBranchCellsFor(e) else null
         var branch = 0
         val pairs = stmt.whenFlow(subject, e.entries) { entry, endL ->
             val sink = cells?.getOrNull(branch++)?.let { it to e.type }

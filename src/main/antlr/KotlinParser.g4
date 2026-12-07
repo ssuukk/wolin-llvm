@@ -291,7 +291,7 @@ nullableType
 
 typeReference
     : LPAREN typeReference RPAREN
-    | userType (arrayDeclaration)? (NL* CARON locationReference)?
+    | userType (arrayDeclaration)? (NL* CARON locationReference?)?
     | DYNAMIC
     ;
 
@@ -331,7 +331,11 @@ locationReference
 
 //parameters for functionType
 functionTypeParameters
-    : LPAREN (parameter | type)? (COMMA (parameter | type))* RPAREN
+    : LPAREN functionTypeParameter? (COMMA functionTypeParameter)* RPAREN
+    ;
+
+functionTypeParameter
+    : (VAL | VAR)? (parameter | type)
     ;
 
 typeConstraints

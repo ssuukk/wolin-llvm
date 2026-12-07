@@ -15,8 +15,11 @@ import pl.qus.wolin.ast.BinaryOp
 import pl.qus.wolin.ast.BreakStmt
 import pl.qus.wolin.ast.BlockStmt
 import pl.qus.wolin.ast.Call
+import pl.qus.wolin.ast.CaptureInfo
+import pl.qus.wolin.ast.CaptureMode
 import pl.qus.wolin.ast.ContinueStmt
 import pl.qus.wolin.ast.Convert
+import pl.qus.wolin.ast.DeferStmt
 import pl.qus.wolin.ast.Expr
 import pl.qus.wolin.ast.ExprStmt
 import pl.qus.wolin.ast.ForeignGlobal
@@ -25,14 +28,18 @@ import pl.qus.wolin.ast.CpuRegister
 import pl.qus.wolin.ast.FixedArray
 import pl.qus.wolin.ast.ForKind
 import pl.qus.wolin.ast.ForStmt
+import pl.qus.wolin.ast.FreeClosureExpr
+import pl.qus.wolin.ast.FunctionLit
 import pl.qus.wolin.ast.FunDecl
 import pl.qus.wolin.ast.GlobalDecl
+import pl.qus.wolin.ast.HeapClosureRuntime
 import pl.qus.wolin.ast.IfExpr
 import pl.qus.wolin.ast.IfStmt
 import pl.qus.wolin.ast.JoinWordsExpr
 import pl.qus.wolin.ast.LabelStmt
 import pl.qus.wolin.ast.LocalDecl
 import pl.qus.wolin.ast.MemberAccess
+import pl.qus.wolin.ast.Param
 import pl.qus.wolin.ast.ReturnAtAddress
 import pl.qus.wolin.ast.ReturnAtLabel
 import pl.qus.wolin.ast.ReturnAtStmt
@@ -42,15 +49,22 @@ import pl.qus.wolin.ast.SliceExpr
 import pl.qus.wolin.ast.Stmt
 import pl.qus.wolin.ast.StructDecl
 import pl.qus.wolin.ast.UnaryOp
+import pl.qus.wolin.ast.VarRef
 import pl.qus.wolin.ast.WhenEntry
 import pl.qus.wolin.ast.WhenExpr
 import pl.qus.wolin.ast.WhenStmt
 import pl.qus.wolin.ast.WhileStmt
+import pl.qus.wolin.driver.Mangler
 import pl.qus.wolin.sema.ConstOps
 import pl.qus.wolin.sema.ConstValue
+import pl.qus.wolin.sema.FunctionParamSpec
+import pl.qus.wolin.sema.Symbol
 import pl.qus.wolin.sema.TypeKind
+import pl.qus.wolin.sema.Types
 import pl.qus.wolin.sema.WolinType
 import pl.qus.wolin.sema.arrayLength
+import pl.qus.wolin.sema.sizeOf
+import java.util.Collections
 import java.util.IdentityHashMap
 
 /**
@@ -78,6 +92,7 @@ data class IrqExitDispatch(
 class StmtEmitter(
     private val b: IrBuilder,
     private val structs: List<StructDecl> = emptyList(),
+    private val heapClosureRuntime: HeapClosureRuntime? = null,
 ) {
     /** The expression emitter; wired by [ModuleEmitter] before any statement is emitted. */
     lateinit var expr: ExprEmitter
@@ -88,26 +103,41 @@ class StmtEmitter(
     /** Variable storage for the function being emitted. */
     val vars = VarScope()
 
-    /** (condition-block, end-block) labels of the enclosing loops, innermost last. */
-    private val loops = ArrayDeque<Pair<String, String>>()
+    internal data class LoopEntry(val continueLabel: String, val breakLabel: String, val depth: Int)
+
+    /** Active loops visible to unlabelled `break`/`continue` in the current lexical scope. */
+    private val loops = ArrayDeque<LoopEntry>()
+    private var totalLoopDepth = 0
 
     /** label name -> reserved block label, filled by [startFunction]. */
     private val labelBlocks = mutableMapOf<String, String>()
 
-    /** Mirrors the builder's used labels so labels can be reserved ahead of time. */
-    private val usedLabels = mutableSetOf("entry")
-    private var nextLabel = 1
-
     /** Whether the current block already has its terminator. */
     private var terminated = false
 
+    internal class SlotFrame {
+        val localSlots = IdentityHashMap<LocalDecl, IrValue>()
+        val heapBoxSlots = IdentityHashMap<LocalDecl, IrValue>()
+        val forVarSlots = IdentityHashMap<ForStmt, IrValue>()
+        val forEndSlots = IdentityHashMap<ForStmt, IrValue>()
+        val forStepSlots = IdentityHashMap<ForStmt, IrValue>()
+        val traitCells = IdentityHashMap<Expr, IrValue>()
+        val traitBranchCells = IdentityHashMap<Expr, List<IrValue>>()
+        val traitArgCells = IdentityHashMap<Call, Array<IrValue?>>()
+        val envSlots = IdentityHashMap<FunctionLit, IrValue>()
+        val inlineResultSlots = IdentityHashMap<Call, IrValue>()
+        val children = IdentityHashMap<Call, SlotFrame>()
+    }
+
+    private var activeSlotFrame = SlotFrame()
+
     /** The entry-block `alloca` of every local declaration of the function. */
-    private val localSlots = IdentityHashMap<LocalDecl, IrValue>()
+    private val localSlots get() = activeSlotFrame.localSlots
 
     /** Entry-block `alloca` slots for `for` loop counters and non-constant bounds/steps. */
-    private val forVarSlots = IdentityHashMap<ForStmt, IrValue>()
-    private val forEndSlots = IdentityHashMap<ForStmt, IrValue>()
-    private val forStepSlots = IdentityHashMap<ForStmt, IrValue>()
+    private val forVarSlots get() = activeSlotFrame.forVarSlots
+    private val forEndSlots get() = activeSlotFrame.forEndSlots
+    private val forStepSlots get() = activeSlotFrame.forStepSlots
 
     /**
      * The trait the function being emitted returns, when it returns one.
@@ -124,21 +154,76 @@ class StmtEmitter(
      * it has to be a real allocation for the whole frame, allocated where
      * every other local is.
      */
-    private val traitCells = IdentityHashMap<Expr, IrValue>()
+    private val traitCells get() = activeSlotFrame.traitCells
 
     /**
      * The entry-block cells for a trait-typed `if` or `when` expression, one
      * per branch, in branch order.
      */
-    private val traitBranchCells = IdentityHashMap<Expr, List<IrValue>>()
+    private val traitBranchCells get() = activeSlotFrame.traitBranchCells
 
     /** Entry-block temporary trait cells for call arguments coerced from struct or subtrait. */
-    private val traitArgCells = IdentityHashMap<Call, Array<IrValue?>>()
+    private val traitArgCells get() = activeSlotFrame.traitArgCells
 
     /** Active IRQ exit-target dispatch when emitting an `interrupt fun` body behind a trampoline. */
     private var irqDispatch: IrqExitDispatch? = null
     /** Whether the current function is a `naked interrupt fun`. */
     private var isNaked: Boolean = false
+
+    private data class DeferScope(
+        val node: DeferStmt?,
+        val loopDepth: Int,
+        val varsSnapshot: List<MutableMap<String, VarStorage>>,
+        val inlineLambdasSnapshot: Map<String, BoundInlinedLambda>,
+        val thisValue: IrValue?,
+        val modulePrefix: String,
+        private val savedSlotFrame: SlotFrame,
+        val heapBoxCleanup: Pair<IrValue, String>? = null,
+        val scopeKey: Any? = node,
+    ) {
+        fun slotFrame(): SlotFrame = savedSlotFrame
+    }
+
+    /** Active `defer` cleanups (outermost first, innermost last). */
+    private val activeDefers = ArrayDeque<DeferScope>()
+    /** Enclosing/preceding `DeferStmt` / heap-boxed `LocalDecl` nodes at each label's definition point. */
+    private val labelDeferScopes = mutableMapOf<String, Set<Any>>()
+
+    /** Entry-block capture environment `alloca`s for each capturing `FunctionLit`. */
+    private val envSlots get() = activeSlotFrame.envSlots
+
+    private data class InlineFrame(
+        val returnLabel: String,
+        val resultSlot: IrValue?,
+        val retType: WolinType,
+        val deferCount: Int,
+        var reachedReturnLabel: Boolean = false,
+    )
+
+    private enum class ActiveInlineKind { FN_BODY, LAMBDA_BODY }
+
+    internal data class BoundInlinedLambda(
+        val lit: FunctionLit,
+        val lexicalVars: List<MutableMap<String, VarStorage>>,
+        val lexicalLambdas: Map<String, BoundInlinedLambda>,
+        val outerThisValue: IrValue?,
+        val ownerPrefix: String,
+        private val lexicalSlotFrame: SlotFrame,
+        val lexicalLoops: List<LoopEntry>,
+        val paramModes: List<FunctionParamSpec> = emptyList(),
+    ) {
+        internal fun slotFrame(): SlotFrame = lexicalSlotFrame
+    }
+
+    private var currentModulePrefix = ""
+    private val inlineFrames = ArrayDeque<InlineFrame>()
+    private val inlineKinds = ArrayDeque<ActiveInlineKind>()
+    private val inlineResultSlots get() = activeSlotFrame.inlineResultSlots
+    private var inlineLambdas = mutableMapOf<String, BoundInlinedLambda>()
+
+    fun envSlotFor(lit: FunctionLit): IrValue? = envSlots[lit]
+    internal fun lookupInlinedLambda(name: String): BoundInlinedLambda? = inlineLambdas[name]
+    fun activeModulePrefix(): String = currentModulePrefix.ifEmpty { expr.prefix }
 
     /**
      * Prepares the function: records file-scope variables and parameters,
@@ -155,24 +240,26 @@ class StmtEmitter(
         thisValue: IrValue? = null,
         irqDispatch: IrqExitDispatch? = null,
         isNaked: Boolean = false,
+        captures: List<CaptureInfo> = emptyList(),
+        envParam: IrValue? = null,
+        isInlineEnv: Boolean = false,
+        isHeapEnv: Boolean = false,
     ) {
         this.thisValue = thisValue
         this.irqDispatch = irqDispatch
         this.isNaked = isNaked
         vars.reset()
-        usedLabels.clear()
-        usedLabels += "entry"
-        nextLabel = 1
         terminated = false
         loops.clear()
-        localSlots.clear()
-        forVarSlots.clear()
-        forEndSlots.clear()
-        forStepSlots.clear()
+        totalLoopDepth = 0
+        activeSlotFrame = SlotFrame()
         labelBlocks.clear()
-        traitCells.clear()
-        traitBranchCells.clear()
-        traitArgCells.clear()
+        activeDefers.clear()
+        labelDeferScopes.clear()
+        inlineFrames.clear()
+        inlineKinds.clear()
+        inlineLambdas.clear()
+        currentModulePrefix = prefix
         currentReturnTrait = fn.retType?.takeIf { it.kind == TypeKind.TRAIT }?.traitName
 
         // A global of another file lives under that file's prefix, so the
@@ -200,76 +287,87 @@ class StmtEmitter(
             }
             vars.declare(g.name, storage)
         }
+        // Keep level 0 strictly for globals so inline higher-order frames
+        // can isolate parameters without picking up caller parameters.
+        vars.push()
         params.forEach { vars.declare(it.name.removePrefix("%"), VarStorage.Param(it)) }
 
-        val decls = mutableListOf<LocalDecl>()
-        collectLocalDecls(fn.body, decls)
-        decls.filter {
-            it.location !is FixedAddress && it.location !is FixedArray &&
-                (it.location !is CpuRegister || it.isVal) && it.location !is DynamicAddress
-        }
-             .filter { !it.isConst }
-             .forEach { local ->
-                 localSlots[local] = when (local.type.kind) {
-                     TypeKind.STRUCT ->
-                         b.alloca(IrType.Array(IrType.I8, structOf(local.type).size))
-                     TypeKind.TRAIT -> b.alloca(IrType.Array(IrType.I8, 4))
-                     TypeKind.ARRAY ->
-                         if (local.type.isSlice) b.alloca(IrType.Ptr) else b.alloca(arraySlotType(local.type))
-                     else -> b.alloca(TypeMapper.ir(local.type))
-                 }
-             }
-
-        val forStmts = mutableListOf<ForStmt>()
-        collectForStmts(fn.body, forStmts)
-        forStmts.forEach { f ->
-            val ty = TypeMapper.ir(f.type)
-            forVarSlots[f] = b.alloca(ty)
-            if (f.endConst == null) {
-                forEndSlots[f] = b.alloca(ty)
-            }
-            if (f.step != null && f.stepConst == null) {
-                forStepSlots[f] = b.alloca(ty)
-            }
-        }
-
-        // A trait cell's address is the value of the expression it backs —
-        // so it escapes the expression and has to live for the whole frame.
-        // The cells are allocated here, with the locals, rather than at the
-        // site that fills them.
-        collectTraitCells(fn.body).forEach { site ->
-            fun cell() = b.alloca(IrType.Array(IrType.I8, 4))
-            when (site) {
-                is IfExpr -> traitBranchCells[site] = List(2) { cell() }
-                is WhenExpr -> traitBranchCells[site] = List(site.entries.size) { cell() }
-                is Call -> {
-                    if (site.type.kind == TypeKind.TRAIT) traitCells[site] = cell()
-                    if (site.argTraitTargets.any { it != null }) {
-                        traitArgCells[site] = Array(site.argTraitTargets.size) { i ->
-                            if (site.argTraitTargets[i] != null) cell() else null
-                        }
-                    }
-                }
-                else -> traitCells[site] = cell()
-            }
-        }
+        allocateFrameSlots(fn.body, activeSlotFrame)
 
         // One block per label, in source order, reserved before the body
         // emits so a forward jump can name its target.
         collectLabelNames(fn.body).forEach { name -> labelBlocks[name] = reserveLabel(name) }
+        collectLabelDeferScopes(fn.body, emptySet())
 
-        if (returnsLastExpression) {
-            // A function literal's value is its last expression: the
-            // expression is emitted once, and its value is returned.
-            val last = fn.body.lastOrNull()
-            val head = if (last is ExprStmt) fn.body.dropLast(1) else fn.body
-            head.forEach { emit(it) }
-            if (!terminated && last is ExprStmt) {
-                b.ret(emitReturnValue(last.expr))
-                terminated = true
+        if (captures.isNotEmpty() && envParam != null) {
+            if (isInlineEnv) {
+                val (_, offsets) = captureEnvLayout(captures)
+                val inlineSlots = captures.map { cap -> b.alloca(TypeMapper.ir(cap.type)) }
+                val env16 = b.instr(IrType.I16, "ptrtoint ptr ${envParam.name} to i16")
+                captures.forEachIndexed { idx, cap ->
+                    val offset = offsets[idx]
+                    val shifted = if (offset == 0) env16 else {
+                        b.instr(IrType.I16, "lshr i16 ${env16.name}, ${offset * 8}")
+                    }
+                    val ty = TypeMapper.ir(cap.type)
+                    val unpacked = when (ty) {
+                        IrType.I16 -> shifted
+                        IrType.I8 -> b.instr(IrType.I8, "trunc i16 ${shifted.name} to i8")
+                        IrType.I1 -> b.instr(IrType.I1, "trunc i16 ${shifted.name} to i1")
+                        IrType.Ptr -> b.instr(IrType.Ptr, "inttoptr i16 ${shifted.name} to ptr")
+                        else -> error("Unsupported inline-env capture type ${cap.type}")
+                    }
+                    val slot = inlineSlots[idx]
+                    b.instr(IrType.Void, "store ${ty.llvmName()} ${unpacked.name}, ptr ${slot.name}")
+                    vars.declare(cap.name, VarStorage.Local(slot, isVolatile = false))
+                }
+            } else {
+                val offsets = if (isHeapEnv) heapEnvLayout(captures).offsets else captureEnvLayout(captures).second
+                val boxSlots = captures.map { cap -> if (cap.isHeapBoxed) b.alloca(IrType.Ptr) else null }
+                captures.forEachIndexed { idx, cap ->
+                    val offset = offsets[idx]
+                    val slotPtr = if (offset == 0) envParam else {
+                        b.instr(IrType.Ptr, "getelementptr i8, ptr ${envParam.name}, i16 $offset")
+                    }
+                    if (cap.isHeapBoxed) {
+                        val box16 = b.instr(IrType.I16, "load i16, ptr ${slotPtr.name}")
+                        val boxPtr = b.instr(IrType.Ptr, "inttoptr i16 ${box16.name} to ptr")
+                        val boxSlot = boxSlots[idx]!!
+                        b.instr(IrType.Void, "store ptr ${boxPtr.name}, ptr ${boxSlot.name}")
+                        vars.declare(cap.name, VarStorage.HeapBox(boxSlot))
+                    } else if (cap.mode == CaptureMode.BY_VALUE) {
+                        vars.declare(cap.name, VarStorage.Local(slotPtr, isVolatile = false))
+                    } else {
+                        val targetPtr = b.instr(IrType.Ptr, "load ptr, ptr ${slotPtr.name}")
+                        val storage = when {
+                            cap.isDynamic -> VarStorage.Dynamic(targetPtr)
+                            cap.isParam -> VarStorage.Param(targetPtr)
+                            else -> VarStorage.Local(targetPtr, isVolatile = cap.isVolatile)
+                        }
+                        vars.declare(cap.name, storage)
+                    }
+                }
             }
-        } else {
-            fn.body.forEach { emit(it) }
+            // Lambda parameters shadow outer captures of the same name.
+            params.forEach { vars.declare(it.name.removePrefix("%"), VarStorage.Param(it)) }
+        }
+
+        withDeferBlock {
+            if (returnsLastExpression) {
+                // A function literal's value is its last expression: the
+                // expression is emitted once, and its value is returned.
+                val last = fn.body.lastOrNull()
+                val head = if (last is ExprStmt) fn.body.dropLast(1) else fn.body
+                head.forEach { emit(it) }
+                if (!terminated && last is ExprStmt) {
+                    val retVal = emitReturnValue(last.expr)
+                    emitDefersDownTo(0)
+                    b.ret(retVal)
+                    terminated = true
+                }
+            } else {
+                fn.body.forEach { emit(it) }
+            }
         }
 
         if (!terminated) {
@@ -292,11 +390,15 @@ class StmtEmitter(
     }
 
     /** Emits [value] in return position, packing struct/subtrait values into trait returns. */
-    private fun emitReturnValue(value: Expr): IrValue = when {
-        value.type.kind == TypeKind.STRUCT && currentReturnTrait != null ->
-            expr.packStructAsTrait(value, currentReturnTrait!!)
+    private fun emitReturnValue(value: Expr): IrValue = emitCoercedReturnValue(value, currentReturnTrait)
+
+    private fun emitCoercedReturnValue(value: Expr, targetTrait: String?): IrValue = when {
+        value.type.kind == TypeKind.STRUCT && targetTrait != null ->
+            expr.packStructAsTrait(value, targetTrait)
         value.type.kind == TypeKind.TRAIT ->
-            expr.packTraitCell(expr.emit(value), value.type.traitName, currentReturnTrait)
+            expr.packTraitCell(expr.emit(value), value.type.traitName, targetTrait)
+        value.type.kind == TypeKind.FUNCTION ->
+            expr.packClosureValue(value)
         else -> expr.emit(value)
     }
 
@@ -325,10 +427,25 @@ class StmtEmitter(
             is ExprStmt -> {
                 expr.emit(s.expr)
             }
+            is DeferStmt -> {
+                activeDefers.addLast(
+                    DeferScope(
+                        node = s,
+                        loopDepth = totalLoopDepth,
+                        varsSnapshot = vars.snapshot(),
+                        inlineLambdasSnapshot = HashMap(inlineLambdas),
+                        thisValue = thisValue,
+                        modulePrefix = currentModulePrefix,
+                        savedSlotFrame = activeSlotFrame,
+                    )
+                )
+            }
             is BlockStmt -> {
                 vars.push()
                 try {
-                    s.body.forEach { emit(it) }
+                    withDeferBlock {
+                        s.body.forEach { emit(it) }
+                    }
                 } finally {
                     vars.pop()
                 }
@@ -338,11 +455,29 @@ class StmtEmitter(
             is ForStmt -> emitFor(s)
             is WhenStmt -> emitWhen(s)
             is ReturnStmt -> {
+                if (inlineKinds.lastOrNull() == ActiveInlineKind.FN_BODY) {
+                    val frame = inlineFrames.last()
+                    val targetTrait = frame.retType.takeIf { it.kind == TypeKind.TRAIT }?.traitName
+                    val retVal = s.value?.let { emitCoercedReturnValue(it, targetTrait) }
+                    if (!terminated) {
+                        if (retVal != null && frame.resultSlot != null && frame.retType.kind != TypeKind.UNIT) {
+                            val slotTy = TypeMapper.irReturn(frame.retType)
+                            b.instr(IrType.Void, "store ${slotTy.llvmName()} ${retVal.name}, ptr ${frame.resultSlot.name}")
+                        }
+                        emitDefersDownToNonDestructive(frame.deferCount)
+                        frame.reachedReturnLabel = true
+                        unconditionalBranch(frame.returnLabel)
+                    }
+                    return
+                }
                 if (isNaked) {
                     emitNakedRti()
                     terminated = true
                     return
                 }
+                val value = s.value
+                val ret = value?.let { emitReturnValue(it) }
+                emitAllDefers()
                 irqDispatch?.let { dispatch ->
                     val idx = dispatch.plainReturnIndex
                         ?: error("plain return in single-target return@ interrupt handler")
@@ -351,14 +486,13 @@ class StmtEmitter(
                     terminated = true
                     return
                 }
-                val value = s.value
-                val ret = value?.let { emitReturnValue(it) }
                 b.ret(ret)
                 terminated = true
             }
             is ReturnAtStmt -> {
                 when (val target = s.target) {
                     is ReturnAtAddress -> {
+                        emitAllDefers()
                         val dispatch = irqDispatch
                         if (dispatch != null) {
                             val idx = dispatch.addressIndices[target.address]
@@ -371,6 +505,7 @@ class StmtEmitter(
                         terminated = true
                     }
                     is ReturnAtLabel -> {
+                        emitDefersUntilLabel(target.name)
                         b.branch(labelBlocks[target.name]!!)
                         terminated = true
                     }
@@ -378,22 +513,28 @@ class StmtEmitter(
             }
             is BreakStmt -> {
                 s.label?.let { name ->
+                    emitDefersUntilLabel(name)
                     b.branch(labelBlocks[name]!!)
                     terminated = true
                     return
                 }
-                val target = loops.lastOrNull() ?: throw error("break outside a loop")
-                b.branch(target.second)
+                if (loops.isEmpty()) throw error("break outside a loop")
+                val target = loops.last()
+                emitLoopDefers(target.depth)
+                b.branch(target.breakLabel)
                 terminated = true
             }
             is ContinueStmt -> {
                 s.label?.let { name ->
+                    emitDefersUntilLabel(name)
                     b.branch(labelBlocks[name]!!)
                     terminated = true
                     return
                 }
-                val target = loops.lastOrNull() ?: throw error("continue outside a loop")
-                b.branch(target.first)
+                if (loops.isEmpty()) throw error("continue outside a loop")
+                val target = loops.last()
+                emitLoopDefers(target.depth)
+                b.branch(target.continueLabel)
                 terminated = true
             }
             else -> throw error("Unknown statement ${s::class.simpleName}")
@@ -488,6 +629,46 @@ class StmtEmitter(
                 }
             }
             else -> {
+                if (d.isHeapBoxed) {
+                    val boxSlot = activeSlotFrame.heapBoxSlots[d]
+                        ?: throw error("Heap-boxed local ${d.name} has no box slot")
+                    val rt = heapClosureRuntime
+                        ?: throw error("Missing HeapClosureRuntime for heap-boxed local ${d.name}")
+                    val boxAllocFn = Mangler.functionSymbol(rt.boxAlloc.prefix.ifEmpty { activeModulePrefix() }, rt.boxAlloc.decl)
+                    val boxReleaseFn = Mangler.functionSymbol(rt.boxRelease.prefix.ifEmpty { activeModulePrefix() }, rt.boxRelease.decl)
+                    val payloadSize = pl.qus.wolin.sema.sizeOf(d.type)
+                    val initVal = d.init?.let { expr.emit(it) }
+                    val box16 = b.call(IrType.I16, boxAllocFn, listOf(IrValue(payloadSize.toString(), IrType.I16)))
+                    val boxPtr = b.instr(IrType.Ptr, "inttoptr i16 ${box16.name} to ptr")
+                    b.instr(IrType.Void, "store ptr ${boxPtr.name}, ptr ${boxSlot.name}")
+                    if (initVal != null) {
+                        val nonNull = b.instr(IrType.I1, "icmp ne i16 ${box16.name}, 0")
+                        val okL = reserveLabel("box.init")
+                        val endL = reserveLabel("box.end")
+                        conditionalBranch(nonNull, okL, endL)
+                        openReserved(okL)
+                        val valPtr = b.instr(IrType.Ptr, "getelementptr i8, ptr ${boxPtr.name}, i16 1")
+                        val ty = TypeMapper.ir(d.type)
+                        b.instr(IrType.Void, "store ${ty.llvmName()} ${initVal.name}, ptr ${valPtr.name}")
+                        unconditionalBranch(endL)
+                        openReserved(endL)
+                    }
+                    vars.declare(d.name, VarStorage.HeapBox(boxSlot))
+                    activeDefers.addLast(
+                        DeferScope(
+                            node = null,
+                            loopDepth = totalLoopDepth,
+                            varsSnapshot = vars.snapshot(),
+                            inlineLambdasSnapshot = HashMap(inlineLambdas),
+                            thisValue = thisValue,
+                            modulePrefix = currentModulePrefix,
+                            savedSlotFrame = activeSlotFrame,
+                            heapBoxCleanup = boxSlot to boxReleaseFn,
+                            scopeKey = d,
+                        ),
+                    )
+                    return
+                }
                 val ptr = localSlots[d] ?: throw error("Local ${d.name} has no slot")
                 val localStorage = VarStorage.Local(ptr, d.isVolatile)
                 if (d.type.kind == TypeKind.ARRAY) {
@@ -512,6 +693,11 @@ class StmtEmitter(
                 if (d.type.kind == TypeKind.TRAIT) {
                     vars.declare(d.name, localStorage)
                     d.init?.let { expr.storeTraitRef(ptr, d.type, it) }
+                    return
+                }
+                if (d.type.kind == TypeKind.FUNCTION) {
+                    vars.declare(d.name, localStorage)
+                    d.init?.let { expr.storeClosureCell(ptr, d.type, it) }
                     return
                 }
                 d.init?.let { init ->
@@ -541,7 +727,7 @@ class StmtEmitter(
         val element = type.elementType ?: throw error("Array $type has no element type")
         val elementType = when (element.kind) {
             TypeKind.STRUCT -> IrType.Array(IrType.I8, structOf(element).size)
-            TypeKind.TRAIT -> IrType.Array(IrType.I8, 4)
+            TypeKind.TRAIT, TypeKind.FUNCTION -> IrType.Array(IrType.I8, 4)
             else -> TypeMapper.ir(element)
         }
         return IrType.Array(elementType, arrayLength(type))
@@ -606,11 +792,11 @@ class StmtEmitter(
         val endL = reserveLabel("if.end")
         conditionalBranch(c, thenL, elseL ?: endL)
         openReserved(thenL)
-        s.then.forEach { emit(it) }
+        withDeferBlock { s.then.forEach { emit(it) } }
         ensureTerminatedOr(endL)
         if (elseL != null) {
             openReserved(elseL)
-            s.otherwise.forEach { emit(it) }
+            withDeferBlock { s.otherwise.forEach { emit(it) } }
             ensureTerminatedOr(endL)
         }
         openReserved(endL)
@@ -623,15 +809,17 @@ class StmtEmitter(
             val endL = reserveLabel("end")
             unconditionalBranch(loopL)
             openReserved(loopL)
-            loops.addLast(loopL to endL)
+            totalLoopDepth++
+            loops.addLast(LoopEntry(loopL, endL, totalLoopDepth))
             try {
                 conditionalBranch(expr.emit(s.cond), bodyL, endL)
                 openReserved(bodyL)
-                s.body.forEach { emit(it) }
+                withDeferBlock { s.body.forEach { emit(it) } }
                 ensureTerminatedOr(loopL)
                 openReserved(endL)
             } finally {
                 loops.removeLast()
+                totalLoopDepth--
             }
         } else {
             val bodyL = reserveLabel("body")
@@ -639,15 +827,17 @@ class StmtEmitter(
             val endL = reserveLabel("end")
             unconditionalBranch(bodyL)
             openReserved(bodyL)
-            loops.addLast(loopL to endL)
+            totalLoopDepth++
+            loops.addLast(LoopEntry(loopL, endL, totalLoopDepth))
             try {
-                s.body.forEach { emit(it) }
+                withDeferBlock { s.body.forEach { emit(it) } }
                 ensureTerminatedOr(loopL)
                 openReserved(loopL)
                 conditionalBranch(expr.emit(s.cond), bodyL, endL)
                 openReserved(endL)
             } finally {
                 loops.removeLast()
+                totalLoopDepth--
             }
         }
     }
@@ -696,12 +886,14 @@ class StmtEmitter(
         openReserved(bodyL)
         vars.push()
         vars.declare(s.varName, VarStorage.Local(varSlot, isVolatile = false))
-        loops.addLast(stepL to endL)
+        totalLoopDepth++
+        loops.addLast(LoopEntry(stepL, endL, totalLoopDepth))
         try {
-            s.body.forEach { emit(it) }
+            withDeferBlock { s.body.forEach { emit(it) } }
             ensureTerminatedOr(stepL)
         } finally {
             loops.removeLast()
+            totalLoopDepth--
             vars.pop()
         }
 
@@ -854,7 +1046,7 @@ class StmtEmitter(
     private fun emitWhenEntryBody(entry: WhenEntry, endL: String) {
         vars.push()
         try {
-            entry.body.forEach { emit(it) }
+            withDeferBlock { entry.body.forEach { emit(it) } }
         } finally {
             vars.pop()
         }
@@ -877,37 +1069,49 @@ class StmtEmitter(
         traitCell: Pair<IrValue, WolinType>? = null,
     ): IrValue? {
         if (stmts.isEmpty()) return null
-        stmts.dropLast(1).forEach { emit(it) }
-        // A terminator among the earlier statements makes the whole value
-        // position dead: the branch leaves through the jump, and nothing is
-        // emitted for the last expression. A trailing label still opens its
-        // block, though: a forward jump may target it.
-        if (terminated) {
-            (stmts.last() as? LabelStmt)?.let { emit(it) }
-            return null
-        }
-        return when (val last = stmts.last()) {
-            is ExprStmt -> {
-                if (traitCell == null) {
-                    expr.emit(last.expr)
-                } else {
-                    expr.storeTraitRef(traitCell.first, traitCell.second, last.expr)
-                    traitCell.first
+        val base = activeDefers.size
+        var produced: IrValue? = null
+        try {
+            stmts.dropLast(1).forEach { emit(it) }
+            // A terminator among the earlier statements makes the whole value
+            // position dead: the branch leaves through the jump, and nothing is
+            // emitted for the last expression. A trailing label still opens its
+            // block, though: a forward jump may target it.
+            if (terminated) {
+                (stmts.last() as? LabelStmt)?.let { emit(it) }
+                return null
+            }
+            produced = when (val last = stmts.last()) {
+                is ExprStmt -> {
+                    if (traitCell == null) {
+                        expr.emit(last.expr)
+                    } else {
+                        if (traitCell.second.kind == TypeKind.FUNCTION) {
+                            expr.storeClosureCell(traitCell.first, traitCell.second, last.expr)
+                        } else {
+                            expr.storeTraitRef(traitCell.first, traitCell.second, last.expr)
+                        }
+                        traitCell.first
+                    }
+                }
+                is BlockStmt -> {
+                    vars.push()
+                    try {
+                        emitValue(last.body, traitCell)
+                    } finally {
+                        vars.pop()
+                    }
+                }
+                else -> {
+                    emit(last)
+                    null
                 }
             }
-            is BlockStmt -> {
-                vars.push()
-                try {
-                    emitValue(last.body, traitCell)
-                } finally {
-                    vars.pop()
-                }
-            }
-            else -> {
-                emit(last)
-                null
-            }
+            if (!terminated) emitDefersDownTo(base)
+        } finally {
+            while (activeDefers.size > base) activeDefers.removeLast()
         }
+        return produced
     }
 
     // ---- block plumbing -----------------------------------------------------
@@ -917,21 +1121,11 @@ class StmtEmitter(
      * this function, the next free `bbN` when it is taken. The label can be
      * branched to before [openReserved] creates the block.
      */
-    fun reserveLabel(name: String): String {
-        if (name !in usedLabels) {
-            usedLabels += name
-            return name
-        }
-        while ("bb$nextLabel" in usedLabels) nextLabel++
-        val label = "bb$nextLabel"
-        nextLabel++
-        usedLabels += label
-        return label
-    }
+    fun reserveLabel(name: String): String = b.labelFor(name)
 
     /** Opens a previously reserved label as the next block. */
     fun openReserved(label: String) {
-        b.addBlock(label)
+        b.addBlockAt(label)
         terminated = false
     }
 
@@ -950,201 +1144,197 @@ class StmtEmitter(
         if (!terminated) unconditionalBranch(target)
     }
 
-    // ---- local pre-scan ------------------------------------------------------
+    // ---- entry-block slot allocation -----------------------------------------
 
-    /** Collects every [LocalDecl] in source order, so its `alloca` lands in `entry`. */
-    private fun collectLocalDecls(stmts: List<Stmt>, out: MutableList<LocalDecl>) {
-        for (s in stmts) {
-            when (s) {
-                is LocalDecl -> {
-                    out += s
-                    (s.location as? DynamicAddress)?.expr?.let { collectLocalDeclsInExpr(it, out) }
-                    s.init?.let { collectLocalDeclsInExpr(it, out) }
-                }
-                is BlockStmt -> collectLocalDecls(s.body, out)
-                is IfStmt -> {
-                    collectLocalDeclsInExpr(s.cond, out)
-                    collectLocalDecls(s.then, out)
-                    collectLocalDecls(s.otherwise, out)
-                }
-                is WhileStmt -> {
-                    collectLocalDeclsInExpr(s.cond, out)
-                    collectLocalDecls(s.body, out)
-                }
-                is ForStmt -> {
-                    collectLocalDeclsInExpr(s.start, out)
-                    collectLocalDeclsInExpr(s.end, out)
-                    s.step?.let { collectLocalDeclsInExpr(it, out) }
-                    collectLocalDecls(s.body, out)
-                }
-                is WhenStmt -> {
-                    s.subject?.let { collectLocalDeclsInExpr(it, out) }
-                    s.entries.forEach { entry ->
-                        entry.conditions.forEach { collectLocalDeclsInExpr(it, out) }
-                        collectLocalDecls(entry.body, out)
-                    }
-                }
-                is ExprStmt -> collectLocalDeclsInExpr(s.expr, out)
-                is ReturnStmt -> s.value?.let { collectLocalDeclsInExpr(it, out) }
-                else -> Unit
-            }
-        }
-    }
-
-    /** An `if` or `when` in expression position can nest statements anywhere an expression nests. */
-    private fun collectLocalDeclsInExpr(e: Expr, out: MutableList<LocalDecl>) {
-        when (e) {
-            is IfExpr -> {
-                collectLocalDeclsInExpr(e.cond, out)
-                collectLocalDecls(e.then, out)
-                collectLocalDecls(e.otherwise, out)
-            }
-            is WhenExpr -> {
-                e.subject?.let { collectLocalDeclsInExpr(it, out) }
-                e.entries.forEach { entry ->
-                    entry.conditions.forEach { collectLocalDeclsInExpr(it, out) }
-                    collectLocalDecls(entry.body, out)
-                }
-            }
-            is UnaryOp -> collectLocalDeclsInExpr(e.operand, out)
-            is BinaryOp -> {
-                collectLocalDeclsInExpr(e.left, out)
-                collectLocalDeclsInExpr(e.right, out)
-            }
-            is Call -> e.args.forEach { collectLocalDeclsInExpr(it, out) }
-            is Assign -> {
-                (e.target as? ArrayAccess)?.let { t ->
-                    collectLocalDeclsInExpr(t.array, out)
-                    collectLocalDeclsInExpr(t.index, out)
-                }
-                collectLocalDeclsInExpr(e.value, out)
-            }
-            is ArrayAccess -> {
-                collectLocalDeclsInExpr(e.array, out)
-                collectLocalDeclsInExpr(e.index, out)
-            }
-            is Convert -> collectLocalDeclsInExpr(e.value, out)
-            is AsmExpr -> e.args.forEach { collectLocalDeclsInExpr(it, out) }
-            is AddrOf -> collectLocalDeclsInExpr(e.target, out)
-            is SliceExpr -> {
-                collectLocalDeclsInExpr(e.array, out)
-                collectLocalDeclsInExpr(e.offset, out)
-            }
-            is RotateExpr -> {
-                collectLocalDeclsInExpr(e.value, out)
-                e.count?.let { collectLocalDeclsInExpr(it, out) }
-            }
-            is JoinWordsExpr -> {
-                collectLocalDeclsInExpr(e.hi, out)
-                collectLocalDeclsInExpr(e.lo, out)
-            }
-            is ArrayLiteral -> e.elements.forEach { collectLocalDeclsInExpr(it, out) }
-            is StringTemplate -> e.parts.forEach {
-                if (it is Ast.StringTemplate.Value) collectLocalDeclsInExpr(it.expr, out)
-            }
-            else -> Unit
-        }
-    }
-
-    private fun collectForStmts(stmts: List<Stmt>, out: MutableList<ForStmt>) {
-        for (s in stmts) {
-            when (s) {
-                is ForStmt -> {
-                    out += s
-                    collectForStmtsInExpr(s.start, out)
-                    collectForStmtsInExpr(s.end, out)
-                    s.step?.let { collectForStmtsInExpr(it, out) }
-                    collectForStmts(s.body, out)
-                }
-                is LocalDecl -> {
-                    (s.location as? DynamicAddress)?.expr?.let { collectForStmtsInExpr(it, out) }
-                    s.init?.let { collectForStmtsInExpr(it, out) }
-                }
-                is BlockStmt -> collectForStmts(s.body, out)
-                is IfStmt -> {
-                    collectForStmtsInExpr(s.cond, out)
-                    collectForStmts(s.then, out)
-                    collectForStmts(s.otherwise, out)
-                }
-                is WhileStmt -> {
-                    collectForStmtsInExpr(s.cond, out)
-                    collectForStmts(s.body, out)
-                }
-                is WhenStmt -> {
-                    s.subject?.let { collectForStmtsInExpr(it, out) }
-                    s.entries.forEach { entry ->
-                        entry.conditions.forEach { collectForStmtsInExpr(it, out) }
-                        collectForStmts(entry.body, out)
-                    }
-                }
-                is ExprStmt -> collectForStmtsInExpr(s.expr, out)
-                is ReturnStmt -> s.value?.let { collectForStmtsInExpr(it, out) }
-                else -> Unit
-            }
-        }
-    }
-
-    private fun collectForStmtsInExpr(e: Expr, out: MutableList<ForStmt>) {
-        when (e) {
-            is IfExpr -> {
-                collectForStmtsInExpr(e.cond, out)
-                collectForStmts(e.then, out)
-                collectForStmts(e.otherwise, out)
-            }
-            is WhenExpr -> {
-                e.subject?.let { collectForStmtsInExpr(it, out) }
-                e.entries.forEach { entry ->
-                    entry.conditions.forEach { collectForStmtsInExpr(it, out) }
-                    collectForStmts(entry.body, out)
-                }
-            }
-            is UnaryOp -> collectForStmtsInExpr(e.operand, out)
-            is BinaryOp -> {
-                collectForStmtsInExpr(e.left, out)
-                collectForStmtsInExpr(e.right, out)
-            }
-            is Call -> e.args.forEach { collectForStmtsInExpr(it, out) }
-            is Assign -> {
-                (e.target as? ArrayAccess)?.let { t ->
-                    collectForStmtsInExpr(t.array, out)
-                    collectForStmtsInExpr(t.index, out)
-                }
-                collectForStmtsInExpr(e.value, out)
-            }
-            is ArrayAccess -> {
-                collectForStmtsInExpr(e.array, out)
-                collectForStmtsInExpr(e.index, out)
-            }
-            is Convert -> collectForStmtsInExpr(e.value, out)
-            is AsmExpr -> e.args.forEach { collectForStmtsInExpr(it, out) }
-            is AddrOf -> collectForStmtsInExpr(e.target, out)
-            is SliceExpr -> {
-                collectForStmtsInExpr(e.array, out)
-                collectForStmtsInExpr(e.offset, out)
-            }
-            is RotateExpr -> {
-                collectForStmtsInExpr(e.value, out)
-                e.count?.let { collectForStmtsInExpr(it, out) }
-            }
-            is JoinWordsExpr -> {
-                collectForStmtsInExpr(e.hi, out)
-                collectForStmtsInExpr(e.lo, out)
-            }
-            is ArrayLiteral -> e.elements.forEach { collectForStmtsInExpr(it, out) }
-            is StringTemplate -> e.parts.forEach {
-                if (it is Ast.StringTemplate.Value) collectForStmtsInExpr(it.expr, out)
-            }
-            else -> Unit
-        }
-    }
-
-    // ---- trait-return call pre-scan ------------------------------------------
     /**
-     * The entry-block cell for a trait-returning call site.
-     *
-     * Null when the call site was not seen by the pre-scan, which would be
-     * a bug in the scan rather than in the program.
+     * Allocates every entry-block `alloca` slot for [stmts] into [frame] and
+     * recurses into each higher-order inline expansion with its own child
+     * [SlotFrame] so nested activations of the same `inline fun` never alias.
      */
+    private fun allocateFrameSlots(
+        stmts: List<Stmt>,
+        frame: SlotFrame,
+        activeInlines: MutableSet<FunDecl> = Collections.newSetFromMap(IdentityHashMap()),
+    ) {
+        fun cell() = b.alloca(IrType.Array(IrType.I8, 4))
+
+        fun allocLocal(s: LocalDecl) {
+            if (s.isConst) return
+            if (s.isHeapBoxed) {
+                if (s !in frame.heapBoxSlots) {
+                    frame.heapBoxSlots[s] = b.alloca(IrType.Ptr)
+                }
+                return
+            }
+            val validLoc = s.location !is FixedAddress && s.location !is FixedArray &&
+                (s.location !is CpuRegister || s.isVal) && s.location !is DynamicAddress
+            if (validLoc && s !in frame.localSlots) {
+                frame.localSlots[s] = when (s.type.kind) {
+                    TypeKind.STRUCT -> b.alloca(IrType.Array(IrType.I8, structOf(s.type).size))
+                    TypeKind.TRAIT, TypeKind.FUNCTION -> cell()
+                    TypeKind.ARRAY -> if (s.type.isSlice) b.alloca(IrType.Ptr) else b.alloca(arraySlotType(s.type))
+                    else -> b.alloca(TypeMapper.ir(s.type))
+                }
+            }
+        }
+
+        fun allocFor(s: ForStmt) {
+            if (s !in frame.forVarSlots) {
+                val ty = TypeMapper.ir(s.type)
+                frame.forVarSlots[s] = b.alloca(ty)
+                if (s.endConst == null) frame.forEndSlots[s] = b.alloca(ty)
+                if (s.step != null && s.stepConst == null) frame.forStepSlots[s] = b.alloca(ty)
+            }
+        }
+
+        fun walkExpr(e: Expr) {
+            when (e) {
+                is IfExpr -> {
+                    if ((e.type.kind == TypeKind.TRAIT || e.type.kind == TypeKind.FUNCTION) && e !in frame.traitBranchCells) {
+                        frame.traitBranchCells[e] = List(2) { cell() }
+                    }
+                    walkExpr(e.cond)
+                    allocateFrameSlots(e.then, frame, activeInlines)
+                    allocateFrameSlots(e.otherwise, frame, activeInlines)
+                }
+                is WhenExpr -> {
+                    if ((e.type.kind == TypeKind.TRAIT || e.type.kind == TypeKind.FUNCTION) && e !in frame.traitBranchCells) {
+                        frame.traitBranchCells[e] = List(e.entries.size) { cell() }
+                    }
+                    e.subject?.let(::walkExpr)
+                    e.entries.forEach { entry ->
+                        entry.conditions.forEach(::walkExpr)
+                        allocateFrameSlots(entry.body, frame, activeInlines)
+                    }
+                }
+                is UnaryOp -> walkExpr(e.operand)
+                is BinaryOp -> {
+                    walkExpr(e.left)
+                    walkExpr(e.right)
+                }
+                is Call -> {
+                    if ((e.type.kind == TypeKind.TRAIT || e.type.kind == TypeKind.FUNCTION) && e !in frame.traitCells) {
+                        frame.traitCells[e] = cell()
+                    }
+                    if (e.argTraitTargets.any { it != null } && e !in frame.traitArgCells) {
+                        frame.traitArgCells[e] = Array(e.argTraitTargets.size) { i ->
+                            if (e.argTraitTargets[i] != null) cell() else null
+                        }
+                    }
+                    if (e.inlinedCallee != null && e.type.kind != TypeKind.UNIT && e !in frame.inlineResultSlots) {
+                        frame.inlineResultSlots[e] = b.alloca(TypeMapper.irReturn(e.type))
+                    }
+                    if (e.callee !is VarRef || expr.resolved[e.callee] !is Symbol.FunSymbol) {
+                        walkExpr(e.callee)
+                    }
+                    e.args.forEach(::walkExpr)
+                    e.inlinedCallee?.let { inlined ->
+                        if (activeInlines.add(inlined)) {
+                            try {
+                                val child = frame.children.getOrPut(e) { SlotFrame() }
+                                allocateFrameSlots(inlined.body, child, activeInlines)
+                            } finally {
+                                activeInlines.remove(inlined)
+                            }
+                        }
+                    }
+                }
+                is FunctionLit -> {
+                    if (e.isInlined) {
+                        allocateFrameSlots(e.body, frame, activeInlines)
+                    } else {
+                        if (e !in frame.traitCells) frame.traitCells[e] = cell()
+                        if (e.captures.isNotEmpty() && !e.isInlineEnv && !e.isHeapEnv && e !in frame.envSlots) {
+                            val (envSize, _) = captureEnvLayout(e.captures)
+                            if (envSize > 0) {
+                                frame.envSlots[e] = b.alloca(IrType.Array(IrType.I8, envSize))
+                            }
+                        }
+                    }
+                }
+                is VarRef -> if (e.type.kind == TypeKind.FUNCTION && expr.resolved[e] is Symbol.FunSymbol && e !in frame.traitCells) {
+                    frame.traitCells[e] = cell()
+                }
+                is Assign -> {
+                    when (val t = e.target) {
+                        is ArrayAccess -> {
+                            walkExpr(t.array)
+                            walkExpr(t.index)
+                        }
+                        is MemberAccess -> walkExpr(t.receiver)
+                        else -> Unit
+                    }
+                    walkExpr(e.value)
+                }
+                is ArrayAccess -> {
+                    walkExpr(e.array)
+                    walkExpr(e.index)
+                }
+                is MemberAccess -> walkExpr(e.receiver)
+                is Convert -> walkExpr(e.value)
+                is AsmExpr -> e.args.forEach(::walkExpr)
+                is AddrOf -> walkExpr(e.target)
+                is SliceExpr -> {
+                    walkExpr(e.array)
+                    walkExpr(e.offset)
+                }
+                is RotateExpr -> {
+                    walkExpr(e.value)
+                    e.count?.let(::walkExpr)
+                }
+                is JoinWordsExpr -> {
+                    walkExpr(e.hi)
+                    walkExpr(e.lo)
+                }
+                is FreeClosureExpr -> walkExpr(e.target)
+                is ArrayLiteral -> e.elements.forEach(::walkExpr)
+                is StringTemplate -> e.parts.forEach {
+                    if (it is Ast.StringTemplate.Value) walkExpr(it.expr)
+                }
+                else -> Unit
+            }
+        }
+
+        fun walkStmt(s: Stmt) {
+            when (s) {
+                is LocalDecl -> {
+                    allocLocal(s)
+                    (s.location as? DynamicAddress)?.expr?.let(::walkExpr)
+                    s.init?.let(::walkExpr)
+                }
+                is DeferStmt -> allocateFrameSlots(s.body, frame, activeInlines)
+                is BlockStmt -> allocateFrameSlots(s.body, frame, activeInlines)
+                is IfStmt -> {
+                    walkExpr(s.cond)
+                    allocateFrameSlots(s.then, frame, activeInlines)
+                    allocateFrameSlots(s.otherwise, frame, activeInlines)
+                }
+                is WhileStmt -> {
+                    walkExpr(s.cond)
+                    allocateFrameSlots(s.body, frame, activeInlines)
+                }
+                is ForStmt -> {
+                    allocFor(s)
+                    walkExpr(s.start)
+                    walkExpr(s.end)
+                    s.step?.let(::walkExpr)
+                    allocateFrameSlots(s.body, frame, activeInlines)
+                }
+                is WhenStmt -> {
+                    s.subject?.let(::walkExpr)
+                    s.entries.forEach { entry ->
+                        entry.conditions.forEach(::walkExpr)
+                        allocateFrameSlots(entry.body, frame, activeInlines)
+                    }
+                }
+                is ExprStmt -> walkExpr(s.expr)
+                is ReturnStmt -> s.value?.let(::walkExpr)
+                else -> Unit
+            }
+        }
+        stmts.forEach(::walkStmt)
+    }
+
     fun traitCellFor(call: Expr): IrValue? = traitCells[call]
 
     /** The entry-block cells for a trait-typed if/when expression's branches. */
@@ -1152,128 +1342,6 @@ class StmtEmitter(
 
     /** The entry-block temporary trait cell for argument [index] of [call]. */
     fun traitArgCellFor(call: Call, index: Int): IrValue? = traitArgCells[call]?.getOrNull(index)
-
-    /**
-     * Every position in the body that needs trait cells, in source order: a
-     * call whose result is a trait value (one cell), and a trait-typed
-     * if/when expression (one cell per branch).
-     *
-     * Every cell is allocated in the entry block, so the sites have to be
-     * known before the body is emitted.
-     */
-    private fun collectTraitCells(stmts: List<Stmt>): List<Expr> {
-        val out = mutableListOf<Expr>()
-        collectTraitCellsIn(stmts, out)
-        return out
-    }
-
-    private fun collectTraitCellsIn(stmts: List<Stmt>, out: MutableList<Expr>) {
-        for (s in stmts) {
-            when (s) {
-                is LocalDecl -> {
-                    (s.location as? DynamicAddress)?.expr?.let { collectTraitCellsInExpr(it, out) }
-                    s.init?.let { collectTraitCellsInExpr(it, out) }
-                }
-                is BlockStmt -> collectTraitCellsIn(s.body, out)
-                is IfStmt -> {
-                    collectTraitCellsInExpr(s.cond, out)
-                    collectTraitCellsIn(s.then, out)
-                    collectTraitCellsIn(s.otherwise, out)
-                }
-                is WhileStmt -> {
-                    collectTraitCellsInExpr(s.cond, out)
-                    collectTraitCellsIn(s.body, out)
-                }
-                is ForStmt -> {
-                    collectTraitCellsInExpr(s.start, out)
-                    collectTraitCellsInExpr(s.end, out)
-                    s.step?.let { collectTraitCellsInExpr(it, out) }
-                    collectTraitCellsIn(s.body, out)
-                }
-                is WhenStmt -> {
-                    s.subject?.let { collectTraitCellsInExpr(it, out) }
-                    s.entries.forEach { entry ->
-                        entry.conditions.forEach { collectTraitCellsInExpr(it, out) }
-                        collectTraitCellsIn(entry.body, out)
-                    }
-                }
-                is ExprStmt -> collectTraitCellsInExpr(s.expr, out)
-                is ReturnStmt -> s.value?.let { collectTraitCellsInExpr(it, out) }
-                else -> Unit
-            }
-        }
-    }
-
-    private fun collectTraitCellsInExpr(e: Expr, out: MutableList<Expr>) {
-        when (e) {
-            is Call -> {
-                if (e.type.kind == TypeKind.TRAIT || e.argTraitTargets.any { it != null }) out += e
-                // The callee may be a member access on a call:
-                // `pick().held()`.
-                collectTraitCellsInExpr(e.callee, out)
-                e.args.forEach { collectTraitCellsInExpr(it, out) }
-            }
-            is IfExpr -> {
-                // A trait-typed if-expression gives each branch a cell.
-                if (e.type.kind == TypeKind.TRAIT) out += e
-                collectTraitCellsInExpr(e.cond, out)
-                collectTraitCellsIn(e.then, out)
-                collectTraitCellsIn(e.otherwise, out)
-            }
-            is WhenExpr -> {
-                if (e.type.kind == TypeKind.TRAIT) out += e
-                e.subject?.let { collectTraitCellsInExpr(it, out) }
-                e.entries.forEach { entry ->
-                    entry.conditions.forEach { collectTraitCellsInExpr(it, out) }
-                    collectTraitCellsIn(entry.body, out)
-                }
-            }
-            is UnaryOp -> collectTraitCellsInExpr(e.operand, out)
-            is BinaryOp -> {
-                collectTraitCellsInExpr(e.left, out)
-                collectTraitCellsInExpr(e.right, out)
-            }
-            is Assign -> {
-                // The target may be a member access on a call:
-                // `pick().field = x`, or an indexed access on one.
-                when (val t = e.target) {
-                    is ArrayAccess -> {
-                        collectTraitCellsInExpr(t.array, out)
-                        collectTraitCellsInExpr(t.index, out)
-                    }
-                    is MemberAccess -> collectTraitCellsInExpr(t.receiver, out)
-                    else -> Unit
-                }
-                collectTraitCellsInExpr(e.value, out)
-            }
-            is ArrayAccess -> {
-                collectTraitCellsInExpr(e.array, out)
-                collectTraitCellsInExpr(e.index, out)
-            }
-            // A member access's receiver can be a call: `pick().held()`.
-            is MemberAccess -> collectTraitCellsInExpr(e.receiver, out)
-            is Convert -> collectTraitCellsInExpr(e.value, out)
-            is AsmExpr -> e.args.forEach { collectTraitCellsInExpr(it, out) }
-            is AddrOf -> collectTraitCellsInExpr(e.target, out)
-            is SliceExpr -> {
-                collectTraitCellsInExpr(e.array, out)
-                collectTraitCellsInExpr(e.offset, out)
-            }
-            is RotateExpr -> {
-                collectTraitCellsInExpr(e.value, out)
-                e.count?.let { collectTraitCellsInExpr(it, out) }
-            }
-            is JoinWordsExpr -> {
-                collectTraitCellsInExpr(e.hi, out)
-                collectTraitCellsInExpr(e.lo, out)
-            }
-            is ArrayLiteral -> e.elements.forEach { collectTraitCellsInExpr(it, out) }
-            is StringTemplate -> e.parts.forEach {
-                if (it is Ast.StringTemplate.Value) collectTraitCellsInExpr(it.expr, out)
-            }
-            else -> Unit
-        }
-    }
 
     // ---- label pre-scan ------------------------------------------------------
 
@@ -1292,6 +1360,7 @@ class StmtEmitter(
                     (s.location as? DynamicAddress)?.expr?.let { collectLabelNamesInExpr(it, out) }
                     s.init?.let { collectLabelNamesInExpr(it, out) }
                 }
+                is DeferStmt -> collectLabelNamesIn(s.body, out)
                 is BlockStmt -> collectLabelNamesIn(s.body, out)
                 is IfStmt -> {
                     collectLabelNamesInExpr(s.cond, out)
@@ -1363,10 +1432,423 @@ class StmtEmitter(
                 collectLabelNamesInExpr(e.hi, out)
                 collectLabelNamesInExpr(e.lo, out)
             }
+            is FreeClosureExpr -> collectLabelNamesInExpr(e.target, out)
             is StringTemplate -> e.parts.forEach {
                 if (it is Ast.StringTemplate.Value) collectLabelNamesInExpr(it.expr, out)
             }
             else -> Unit
         }
     }
+
+    private inline fun withDeferBlock(block: () -> Unit) {
+        val base = activeDefers.size
+        try {
+            block()
+            if (!terminated) emitDefersDownTo(base)
+        } finally {
+            while (activeDefers.size > base) activeDefers.removeLast()
+        }
+    }
+
+    private fun emitDeferBody(scope: DeferScope) {
+        val savedVars = vars.snapshot()
+        val savedLambdas = HashMap(inlineLambdas)
+        val savedThis = thisValue
+        val savedPrefix = currentModulePrefix
+        val savedSlotFrame = activeSlotFrame
+        val savedTerminated = terminated
+        vars.restore(scope.varsSnapshot)
+        inlineLambdas = HashMap(scope.inlineLambdasSnapshot)
+        thisValue = scope.thisValue
+        currentModulePrefix = scope.modulePrefix
+        activeSlotFrame = scope.slotFrame()
+        terminated = false
+        try {
+            val boxCleanup = scope.heapBoxCleanup
+            if (boxCleanup != null) {
+                val (boxSlot, releaseFn) = boxCleanup
+                val boxPtr = b.instr(IrType.Ptr, "load ptr, ptr ${boxSlot.name}")
+                val box16 = b.instr(IrType.I16, "ptrtoint ptr ${boxPtr.name} to i16")
+                b.instr(IrType.Void, "call void @\"$releaseFn\"(i16 ${box16.name})")
+            } else {
+                scope.node?.body?.forEach { emit(it) }
+            }
+        } finally {
+            terminated = savedTerminated
+            activeSlotFrame = savedSlotFrame
+            currentModulePrefix = savedPrefix
+            thisValue = savedThis
+            inlineLambdas = savedLambdas
+            vars.restore(savedVars)
+        }
+    }
+
+    private fun emitDefersDownTo(base: Int) {
+        while (activeDefers.size > base) {
+            val scope = activeDefers.removeLast()
+            if (!terminated) emitDeferBody(scope)
+        }
+    }
+
+    private fun emitDefersDownToNonDestructive(base: Int) {
+        var idx = activeDefers.size - 1
+        while (idx >= base) {
+            emitDeferBody(activeDefers[idx])
+            idx--
+        }
+    }
+
+    private fun emitAllDefers() {
+        for (scope in activeDefers.reversed()) {
+            emitDeferBody(scope)
+        }
+    }
+
+    private fun emitLoopDefers(targetLoopDepth: Int) {
+        for (scope in activeDefers.reversed()) {
+            if (scope.loopDepth < targetLoopDepth) break
+            emitDeferBody(scope)
+        }
+    }
+
+    private fun emitDefersUntilLabel(labelName: String) {
+        val targetScopes = labelDeferScopes[labelName] ?: emptySet()
+        for (scope in activeDefers.reversed()) {
+            if (scope.scopeKey != null && scope.scopeKey in targetScopes) break
+            emitDeferBody(scope)
+        }
+    }
+
+    // ---- higher-order inline splicing ----------------------------------------
+
+    private inline fun withScopedLocalLabels(stmts: List<Stmt>, block: () -> Unit) {
+        val localLabels = collectLabelNames(stmts)
+        val savedBlocks = HashMap<String, String?>(localLabels.size)
+        val savedDeferScopes = HashMap<String, Set<Any>?>(localLabels.size)
+        localLabels.forEach { name ->
+            savedBlocks[name] = labelBlocks[name]
+            savedDeferScopes[name] = labelDeferScopes[name]
+            labelBlocks[name] = reserveLabel(name)
+        }
+        val baseDefers = activeDefers.mapNotNullTo(mutableSetOf()) { it.scopeKey }
+        collectLabelDeferScopes(stmts, baseDefers)
+        try {
+            block()
+        } finally {
+            localLabels.forEach { name ->
+                val prevB = savedBlocks[name]
+                if (prevB != null) labelBlocks[name] = prevB else labelBlocks.remove(name)
+                val prevD = savedDeferScopes[name]
+                if (prevD != null) labelDeferScopes[name] = prevD else labelDeferScopes.remove(name)
+            }
+        }
+    }
+
+    private fun deadPlaceholder(ty: IrType): IrValue = when (ty) {
+        IrType.Void -> IrValue("", IrType.Void)
+        IrType.I1 -> IrValue("false", IrType.I1)
+        IrType.I8, IrType.I16, IrType.I32 -> IrValue("0", ty)
+        IrType.Float -> IrValue("0.0", IrType.Float)
+        IrType.Ptr -> IrValue("null", IrType.Ptr)
+        else -> IrValue("undef", ty)
+    }
+
+    internal fun emitInlinedCall(
+        call: Call,
+        fn: FunDecl,
+        valueArgs: Map<Int, IrValue>,
+        lambdaArgs: Map<Int, FunctionLit>,
+        forwardedLambdas: Map<Int, BoundInlinedLambda> = emptyMap(),
+    ): IrValue {
+        val callerVars = vars.snapshot()
+        val callerLambdas = HashMap(inlineLambdas)
+        val callerThis = thisValue
+        val callerPrefix = currentModulePrefix
+        val callerSlotFrame = activeSlotFrame
+        val callerLoops = ArrayList(loops)
+
+        val boundLambdas = mutableMapOf<String, BoundInlinedLambda>()
+        for ((idx, lit) in lambdaArgs) {
+            val param = fn.params[idx]
+            boundLambdas[param.name] = BoundInlinedLambda(
+                lit, callerVars, callerLambdas, callerThis, callerPrefix, callerSlotFrame, callerLoops,
+                paramModes = param.type.paramModes,
+            )
+        }
+        for ((idx, fwd) in forwardedLambdas) {
+            val param = fn.params[idx]
+            boundLambdas[param.name] = fwd
+        }
+        val paramBindings = mutableMapOf<String, VarStorage>()
+        for ((idx, value) in valueArgs) {
+            val param = fn.params[idx]
+            paramBindings[param.name] = if (param.isOut) VarStorage.Local(value, isVolatile = false) else VarStorage.Param(value)
+        }
+
+        val endL = reserveLabel("inline.end")
+        val retType = fn.retType ?: Types.unit
+        val resultSlot = callerSlotFrame.inlineResultSlots[call]
+        val childSlotFrame = callerSlotFrame.children.getValue(call)
+        val frame = InlineFrame(endL, resultSlot, retType, activeDefers.size)
+
+        vars.resetToGlobalsAndPush(paramBindings)
+        inlineLambdas = boundLambdas
+        thisValue = null
+        currentModulePrefix = call.inlinedCalleePrefix.ifEmpty { callerPrefix }
+        activeSlotFrame = childSlotFrame
+        loops.clear()
+
+        inlineFrames.addLast(frame)
+        inlineKinds.addLast(ActiveInlineKind.FN_BODY)
+        try {
+            withScopedLocalLabels(fn.body) {
+                withDeferBlock {
+                    fn.body.forEach { emit(it) }
+                }
+            }
+            if (!terminated) {
+                frame.reachedReturnLabel = true
+                unconditionalBranch(endL)
+            }
+        } finally {
+            inlineKinds.removeLast()
+            inlineFrames.removeLast()
+            loops.clear()
+            loops.addAll(callerLoops)
+            activeSlotFrame = callerSlotFrame
+            currentModulePrefix = callerPrefix
+            thisValue = callerThis
+            inlineLambdas = callerLambdas
+            vars.restore(callerVars)
+        }
+
+        if (!frame.reachedReturnLabel) {
+            val fallbackTy = if (call.type.kind == TypeKind.TRAIT || call.type.kind == TypeKind.FUNCTION) IrType.Ptr else TypeMapper.ir(call.type)
+            return deadPlaceholder(fallbackTy)
+        }
+        openReserved(endL)
+        if (retType.kind == TypeKind.UNIT) {
+            return IrValue("", IrType.Void)
+        }
+        val slotTy = TypeMapper.irReturn(retType)
+        val loaded = b.instr(slotTy, "load ${slotTy.llvmName()}, ptr ${resultSlot!!.name}")
+        if (call.type.kind == TypeKind.TRAIT || call.type.kind == TypeKind.FUNCTION) {
+            val cell = traitCellFor(call) ?: error("No cell for inline call returning ${call.type}")
+            expr.unpackTraitCell(loaded, cell)
+            return cell
+        }
+        return loaded
+    }
+
+    internal fun emitInlinedLambdaCall(call: Call, bound: BoundInlinedLambda, argVals: List<IrValue>): IrValue {
+        val savedVars = vars.snapshot()
+        val savedLambdas = HashMap(inlineLambdas)
+        val savedThis = thisValue
+        val savedPrefix = currentModulePrefix
+        val savedSlotFrame = activeSlotFrame
+        val savedLoops = ArrayList(loops)
+
+        vars.restore(bound.lexicalVars)
+        vars.push()
+        val newLambdas = HashMap(bound.lexicalLambdas)
+        bound.lit.params.forEachIndexed { idx, paramName ->
+            newLambdas.remove(paramName)
+            val mode = bound.paramModes.getOrNull(idx)
+            argVals.getOrNull(idx)?.let { value ->
+                val storage = if (mode?.isView == true) VarStorage.Dynamic(value) else VarStorage.Param(value)
+                vars.declare(paramName, storage)
+            }
+        }
+        inlineLambdas = newLambdas
+        thisValue = bound.outerThisValue
+        currentModulePrefix = bound.ownerPrefix
+        activeSlotFrame = bound.slotFrame()
+        loops.clear()
+        loops.addAll(bound.lexicalLoops)
+
+        inlineKinds.addLast(ActiveInlineKind.LAMBDA_BODY)
+        var result: IrValue? = null
+        val expectedType = call.type
+        try {
+            withScopedLocalLabels(bound.lit.body) {
+                val base = activeDefers.size
+                try {
+                    val last = bound.lit.body.lastOrNull()
+                    val head = if (last is ExprStmt) bound.lit.body.dropLast(1) else bound.lit.body
+                    head.forEach { emit(it) }
+                    if (!terminated && last is ExprStmt) {
+                        result = if (expectedType.kind == TypeKind.UNIT) {
+                            expr.emit(last.expr)
+                            IrValue("", IrType.Void)
+                        } else if (last.expr.type.kind == TypeKind.STRUCT && expectedType.kind == TypeKind.TRAIT) {
+                            val packed = expr.packStructAsTrait(last.expr, expectedType.traitName!!)
+                            val cell = savedSlotFrame.traitCells[call] ?: error("No cell for struct-to-trait inlined lambda result")
+                            expr.unpackTraitCell(packed, cell)
+                            cell
+                        } else {
+                            expr.emit(last.expr)
+                        }
+                    }
+                    if (!terminated) emitDefersDownTo(base)
+                } finally {
+                    while (activeDefers.size > base) activeDefers.removeLast()
+                }
+            }
+        } finally {
+            inlineKinds.removeLast()
+            loops.clear()
+            loops.addAll(savedLoops)
+            activeSlotFrame = savedSlotFrame
+            currentModulePrefix = savedPrefix
+            thisValue = savedThis
+            inlineLambdas = savedLambdas
+            vars.restore(savedVars)
+        }
+        return result ?: deadPlaceholder(TypeMapper.ir(expectedType))
+    }
+
+    private fun collectLabelDeferScopes(stmts: List<Stmt>, enclosing: Set<Any>) {
+        val cur = enclosing.toMutableSet()
+        for (s in stmts) {
+            when (s) {
+                is LabelStmt -> labelDeferScopes[s.name] = cur.toSet()
+                is DeferStmt -> {
+                    collectLabelDeferScopes(s.body, cur)
+                    cur += s
+                }
+                is LocalDecl -> {
+                    (s.location as? DynamicAddress)?.expr?.let { collectLabelDeferScopesInExpr(it, cur) }
+                    s.init?.let { collectLabelDeferScopesInExpr(it, cur) }
+                    if (s.isHeapBoxed) cur += s
+                }
+                is BlockStmt -> collectLabelDeferScopes(s.body, cur)
+                is IfStmt -> {
+                    collectLabelDeferScopesInExpr(s.cond, cur)
+                    collectLabelDeferScopes(s.then, cur)
+                    collectLabelDeferScopes(s.otherwise, cur)
+                }
+                is WhileStmt -> {
+                    collectLabelDeferScopesInExpr(s.cond, cur)
+                    collectLabelDeferScopes(s.body, cur)
+                }
+                is ForStmt -> {
+                    collectLabelDeferScopesInExpr(s.start, cur)
+                    collectLabelDeferScopesInExpr(s.end, cur)
+                    s.step?.let { collectLabelDeferScopesInExpr(it, cur) }
+                    collectLabelDeferScopes(s.body, cur)
+                }
+                is WhenStmt -> {
+                    s.subject?.let { collectLabelDeferScopesInExpr(it, cur) }
+                    s.entries.forEach { entry ->
+                        entry.conditions.forEach { collectLabelDeferScopesInExpr(it, cur) }
+                        collectLabelDeferScopes(entry.body, cur)
+                    }
+                }
+                is ExprStmt -> collectLabelDeferScopesInExpr(s.expr, cur)
+                is ReturnStmt -> s.value?.let { collectLabelDeferScopesInExpr(it, cur) }
+                else -> Unit
+            }
+        }
+    }
+
+    private fun collectLabelDeferScopesInExpr(e: Expr, enclosing: Set<Any>) {
+        when (e) {
+            is IfExpr -> {
+                collectLabelDeferScopesInExpr(e.cond, enclosing)
+                collectLabelDeferScopes(e.then, enclosing)
+                collectLabelDeferScopes(e.otherwise, enclosing)
+            }
+            is WhenExpr -> {
+                e.subject?.let { collectLabelDeferScopesInExpr(it, enclosing) }
+                e.entries.forEach { entry ->
+                    entry.conditions.forEach { collectLabelDeferScopesInExpr(it, enclosing) }
+                    collectLabelDeferScopes(entry.body, enclosing)
+                }
+            }
+            is UnaryOp -> collectLabelDeferScopesInExpr(e.operand, enclosing)
+            is BinaryOp -> {
+                collectLabelDeferScopesInExpr(e.left, enclosing)
+                collectLabelDeferScopesInExpr(e.right, enclosing)
+            }
+            is Call -> {
+                collectLabelDeferScopesInExpr(e.callee, enclosing)
+                e.args.forEach { collectLabelDeferScopesInExpr(it, enclosing) }
+            }
+            is Assign -> {
+                (e.target as? ArrayAccess)?.let { t ->
+                    collectLabelDeferScopesInExpr(t.array, enclosing)
+                    collectLabelDeferScopesInExpr(t.index, enclosing)
+                }
+                collectLabelDeferScopesInExpr(e.value, enclosing)
+            }
+            is ArrayAccess -> {
+                collectLabelDeferScopesInExpr(e.array, enclosing)
+                collectLabelDeferScopesInExpr(e.index, enclosing)
+            }
+            is MemberAccess -> collectLabelDeferScopesInExpr(e.receiver, enclosing)
+            is Convert -> collectLabelDeferScopesInExpr(e.value, enclosing)
+            is AsmExpr -> e.args.forEach { collectLabelDeferScopesInExpr(it, enclosing) }
+            is AddrOf -> collectLabelDeferScopesInExpr(e.target, enclosing)
+            is SliceExpr -> {
+                collectLabelDeferScopesInExpr(e.array, enclosing)
+                collectLabelDeferScopesInExpr(e.offset, enclosing)
+            }
+            is RotateExpr -> {
+                collectLabelDeferScopesInExpr(e.value, enclosing)
+                e.count?.let { collectLabelDeferScopesInExpr(it, enclosing) }
+            }
+            is JoinWordsExpr -> {
+                collectLabelDeferScopesInExpr(e.hi, enclosing)
+                collectLabelDeferScopesInExpr(e.lo, enclosing)
+            }
+            is FreeClosureExpr -> collectLabelDeferScopesInExpr(e.target, enclosing)
+            is ArrayLiteral -> e.elements.forEach { collectLabelDeferScopesInExpr(it, enclosing) }
+            is StringTemplate -> e.parts.forEach {
+                if (it is Ast.StringTemplate.Value) collectLabelDeferScopesInExpr(it.expr, enclosing)
+            }
+            else -> Unit
+        }
+    }
+
+}
+
+/** Computes total packed size and byte offsets for a lambda's [captures]. */
+internal fun captureEnvLayout(captures: List<CaptureInfo>): Pair<Int, List<Int>> {
+    var offset = 0
+    val offsets = ArrayList<Int>(captures.size)
+    for (cap in captures) {
+        offsets += offset
+        offset += if (cap.isHeapBoxed || cap.mode == CaptureMode.BY_REF) 2 else sizeOf(cap.type)
+    }
+    return offset to offsets
+}
+
+internal data class HeapEnvLayout(
+    val totalBytes: Int,
+    val boxCount: Int,
+    val offsets: List<Int>,
+)
+
+/**
+ * Layout for a Phase 2B heap-allocated closure environment:
+ *   `[boxCount: ubyte][boxPtr_0: uword, ..., boxPtr_{k-1}: uword][byValueCaptures...]`
+ */
+internal fun heapEnvLayout(captures: List<CaptureInfo>): HeapEnvLayout {
+    var offset = 1
+    val offsets = IntArray(captures.size)
+    var boxCount = 0
+    captures.forEachIndexed { idx, cap ->
+        if (cap.isHeapBoxed) {
+            offsets[idx] = offset
+            offset += 2
+            boxCount++
+        }
+    }
+    captures.forEachIndexed { idx, cap ->
+        if (!cap.isHeapBoxed) {
+            offsets[idx] = offset
+            offset += if (cap.mode == CaptureMode.BY_REF) 2 else sizeOf(cap.type)
+        }
+    }
+    return HeapEnvLayout(offset, boxCount, offsets.toList())
 }

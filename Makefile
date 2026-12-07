@@ -18,7 +18,7 @@ COMPILER_SRC := $(wildcard build.gradle.kts settings.gradle.kts gradle.propertie
                 $(shell find src/main -type f 2>/dev/null)
 SOURCES := $(wildcard examples/*.wtk)
 PROGRAMS := $(SOURCES:.wtk=.prg)
-REGULAR_PROGRAMS := $(filter-out examples/hires.prg,$(PROGRAMS))
+REGULAR_PROGRAMS := $(filter-out examples/hires.prg examples/reu_heap.prg,$(PROGRAMS))
 
 .DEFAULT_GOAL := all
 .PHONY: all clean
@@ -36,6 +36,11 @@ $(REGULAR_PROGRAMS): examples/%.prg: examples/%.wtk $(STDLIB) $(COMPILER_SRC)
 examples/hires.prg: examples/hires.wtk $(HIRES_STDLIB) $(COMPILER_SRC)
 	$(GRADLE) -q compileKotlin
 	java -cp "$$($(GRADLE) -q printClasspath)" $(MAIN) --hires $(HIRES_STDLIB) $< -o $@
+
+REU_HEAP_STDLIB := $(STDLIB) stdlib/c64/reu.wtk stdlib/wolin/reu_heap.wtk
+examples/reu_heap.prg: examples/reu_heap.wtk $(REU_HEAP_STDLIB) $(COMPILER_SRC)
+	$(GRADLE) -q compileKotlin
+	java -cp "$$($(GRADLE) -q printClasspath)" $(MAIN) $(REU_HEAP_STDLIB) $< -o $@
 
 # Float engine disabled (was: ... stdlib/wolin/math_float.wtk)
 PINBALL_STDLIB := $(STDLIB) stdlib/c64/sid.wtk stdlib/c64/ultimate.wtk stdlib/c64/reu.wtk stdlib/wolin/math_int.wtk

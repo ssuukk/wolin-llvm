@@ -13,6 +13,7 @@ import pl.qus.wolin.ast.MemberAccess
 import pl.qus.wolin.ast.NullLit
 import pl.qus.wolin.ast.RealLit
 import pl.qus.wolin.ast.RotateExpr
+import pl.qus.wolin.ast.SizeOfExpr
 import pl.qus.wolin.ast.StringLit
 import pl.qus.wolin.ast.UnaryOp
 import pl.qus.wolin.ast.VarRef
@@ -78,6 +79,7 @@ object ConstFolder {
             val lo = fold(expr.lo, constSoFar, functionNames) ?: return null
             ConstOps.evalJoinWords(hi, lo, expr.type)
         }
+        is SizeOfExpr -> ConstValue.IntValue(expr.byteSize.toLong(), Types.uword)
         is ArrayAccess -> foldArrayAccess(expr, constSoFar, functionNames)
         is ArrayLiteral -> foldArray(expr, constSoFar, functionNames)
         else -> null

@@ -1,26 +1,25 @@
 package pl.qus.wolin.ir
 
+import pl.qus.wolin.ast.ForeignGlobal
 import pl.qus.wolin.ast.FunctionLit
 import pl.qus.wolin.ast.GlobalDecl
 import pl.qus.wolin.ast.Param
+import pl.qus.wolin.sema.TypeKind
 import pl.qus.wolin.sema.Types
 
 /**
  * Emits a function literal as a module-level function and returns a pointer
  * to it.
  *
- * The literal becomes its own function, named `lambda_function_<n>`; the
- * value of the literal in the enclosing code is that function's address, so
- * it can be stored in a function-pointer variable and called through it like
- * any other function.
- *
- * The literal is non-capturing: it may not refer to a variable of the
- * enclosing function, so it needs no closure.
+ * Each literal receives `ptr %__env` as a hidden first parameter.
+ * Non-capturing literals receive `null`; capturing literals unpack their
+ * captured values/pointers from `%__env` before executing the body.
  *
  * A module holds one function open at a time, so the literal's function
  * cannot be emitted while the enclosing one is open: [emit] collects the
  * literal and [emitCollected] writes the functions out once the enclosing
- * function is closed.
+ * function is closed (including any nested literals discovered while emitting
+ * outer literals).
  */
 class LambdaEmitter(
     private val b: IrBuilder,
@@ -31,28 +30,41 @@ class LambdaEmitter(
     private val collected = mutableListOf<Pair<String, FunctionLit>>()
 
     /**
-     * The address of [lit]'s function, which is emitted with the module.
+     * Registers [lit] for emission and returns its `@name` function pointer.
      */
     fun emit(lit: FunctionLit, globals: List<GlobalDecl>): IrValue {
         val name = "${prefix}.lambda_function_$counter"
         counter++
         collected += name to lit
-        return b.instr(IrType.Ptr, "ptrtoint i8* @$name to i64")
+        return IrValue("@\"$name\"", IrType.Ptr)
     }
 
-    /** Emits the functions of the literals collected by [emit]. */
-    fun emitCollected(globals: List<GlobalDecl>) {
-        for ((name, lit) in collected) {
-            emitFunction(name, lit, globals)
+    /** Emits the functions of the literals collected by [emit] (including nested lambdas). */
+    fun emitCollected(
+        globals: List<GlobalDecl>,
+        foreignGlobals: List<ForeignGlobal> = emptyList(),
+    ) {
+        var idx = 0
+        while (idx < collected.size) {
+            val (name, lit) = collected[idx]
+            emitFunction(name, lit, globals, foreignGlobals)
+            idx++
         }
     }
 
-    /** Emits one literal's function under [name]. */
-    private fun emitFunction(name: String, lit: FunctionLit, globals: List<GlobalDecl>) {
+    /** Emits one literal's function under [name] with hidden `ptr %__env` first. */
+    private fun emitFunction(
+        name: String,
+        lit: FunctionLit,
+        globals: List<GlobalDecl>,
+        foreignGlobals: List<ForeignGlobal>,
+    ) {
         val paramTypes = lit.paramTypes
-        val params = lit.params.mapIndexed { index, param ->
+        val envParam = IrValue("%__env", IrType.Ptr)
+        val userParams = lit.params.mapIndexed { index, param ->
             IrValue("%$param", TypeMapper.irParam(paramTypes.getOrElse(index) { Types.unit }))
         }
+        val params = listOf(envParam) + userParams
         val retType = lit.type.retType ?: Types.unit
         b.startFunction(name, TypeMapper.irReturn(retType), params)
         val fn = pl.qus.wolin.ast.FunDecl(
@@ -66,8 +78,18 @@ class LambdaEmitter(
             fixedAddress = null,
             returnAt = emptyList(),
         )
-        stmt.returnsLastExpression = true
-        stmt.startFunction(prefix, params, globals, fn)
+        stmt.returnsLastExpression = (retType.kind != TypeKind.UNIT)
+        stmt.startFunction(
+            prefix = prefix,
+            params = userParams,
+            globals = globals,
+            fn = fn,
+            foreignGlobals = foreignGlobals,
+            captures = lit.captures,
+            envParam = envParam,
+            isInlineEnv = lit.isInlineEnv,
+            isHeapEnv = lit.isHeapEnv,
+        )
         stmt.returnsLastExpression = false
         b.endFunction()
     }

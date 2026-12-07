@@ -77,6 +77,7 @@ class IrBuilder {
         val fn = Function(name, retType, params, linkage, attributes)
         fn.blocks += Block("entry")
         fn.usedLabels += "entry"
+        params.forEach { fn.usedLabels += it.name.removePrefix("%") }
         functions += fn
         open = fn
     }

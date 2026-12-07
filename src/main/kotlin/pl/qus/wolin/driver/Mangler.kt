@@ -42,6 +42,10 @@ object Mangler {
             val name = type.traitName ?: ""
             "T${name.length}_$name"
         }
+        TypeKind.TYPE_PARAM -> {
+            val name = type.typeParamName ?: ""
+            "P${name.length}_$name"
+        }
         TypeKind.ARRAY -> {
             val elem = type.elementType?.let { typeTag(it) } ?: "unit"
             if (type.isSlice) {
@@ -68,8 +72,11 @@ object Mangler {
 
     /** Base symbol name (without file prefix) for free function [decl]. */
     fun functionBase(decl: FunDecl): String =
-        if (decl.isExternal || (decl.name == "main" && decl.params.isEmpty())) {
+        if (decl.isExternal || (decl.name == "main" && decl.params.isEmpty() && decl.monomorphizedTypeArgs.isEmpty())) {
             decl.name
+        } else if (decl.monomorphizedTypeArgs.isNotEmpty()) {
+            val gTag = decl.monomorphizedTypeArgs.joinToString("_", transform = ::typeTag)
+            "${decl.name}\$G_$gTag\$${signatureTag(decl)}"
         } else {
             "${decl.name}\$${signatureTag(decl)}"
         }
