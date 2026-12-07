@@ -1299,11 +1299,11 @@ fun main() {
 
 ## Standard library
 
-Sixteen files ship in `stdlib/`; pass the ones you use on the command
+Seventeen files ship in `stdlib/`; pass the ones you use on the command
 line before your own files:
 
 ```
-wolinc stdlib/c64/kernal.wtk stdlib/c64/petscii.wtk stdlib/c64/vic.wtk stdlib/c64/sid.wtk stdlib/c64/cia.wtk stdlib/c64/ultimate.wtk stdlib/wolin/mem.wtk stdlib/wolin/screen.wtk stdlib/wolin/input.wtk stdlib/wolin/string.wtk stdlib/wolin/io.wtk stdlib/wolin/meatloaf.wtk stdlib/wolin/math_int.wtk stdlib/wolin/math_float.wtk myprog.wtk -o myprog.prg
+wolinc stdlib/c64/kernal.wtk stdlib/c64/petscii.wtk stdlib/c64/vic.wtk stdlib/c64/sid.wtk stdlib/c64/cia.wtk stdlib/c64/ultimate.wtk stdlib/c64/reu.wtk stdlib/wolin/mem.wtk stdlib/wolin/screen.wtk stdlib/wolin/input.wtk stdlib/wolin/string.wtk stdlib/wolin/io.wtk stdlib/wolin/meatloaf.wtk stdlib/wolin/math_int.wtk stdlib/wolin/math_float.wtk myprog.wtk -o myprog.prg
 ```
 
 - `wolin/mem.wtk` (`package wolin`) — runtime memory access helpers built as
@@ -1460,6 +1460,20 @@ wolinc stdlib/c64/kernal.wtk stdlib/c64/petscii.wtk stdlib/c64/vic.wtk stdlib/c6
   differ above 4 MHz), `TurboEnableWrite` (the $d030 write values) and
   `TurboEnableRead` (its read values). `setTurbo(speed, badline)` writes
   the speed index and the badline bit in one store to $d031.
+- `c64/reu.wtk` (`package c64.reu`) — the RAM Expansion Unit controller
+  registers ($df00-$df0a) and DMA helpers for the 1700, 1764, 1750 and
+  compatible units. `swapIn(c64Addr, reuAddr, length)` copies REU → C64,
+  `swapOut` copies C64 → REU, `fill(c64Addr, length, value)` fills through
+  a fixed REU byte, and `copy(dest, src, length)` stages a block in the REU,
+  which makes it fast and safe for overlapping ranges. `transfer(...)` runs
+  any `ReuCommand` (`STASH`, `FETCH`, `SWAP`, `COMPARE`), and
+  `setReuAddress(...)` loads the three REU address registers. `length` is
+  the hardware transfer length: 0 means 65536 bytes, and a range may wrap
+  at the end of C64 RAM or the REU. `fill` and `copy` use `reuScratch`, a
+  writable REU address (bank 0 by default); set it to an unused area before
+  the first call, and leave `length` bytes free for `copy`. `ReuAddressControl`
+  names the fixed-address modes; the helpers restore the counting mode when
+  they finish.
 - `c64/hires.wtk` (`package c64.hires`) and `c64/hires_tables.wtk` — the
   bitmap library and its lookup tables. They require `--hires`: code lives
   in `$0801-$BFFF`, the stack in `$C000-$CFFF`, I/O stays at

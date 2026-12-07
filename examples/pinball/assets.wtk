@@ -133,7 +133,7 @@ const val HUD_GLYPH_SP: ubyte = 17
 ]
 
 // Static 40x80 table initialization spans (terminated by count = 0)
-@section(".rodata") const val TABLE_SPANS: ubyte[uword, 757] = incbin("table_spans.bin")
+@section(".rodata") const val TABLE_SPANS: ubyte[uword, 838] = incbin("table_spans.bin")
 
 @section(".rodata") const val CLAMP_SCALE_INT: ubyte[64] = [
     64, 64, 63, 62, 61, 61, 60, 59, 59, 58, 57, 57, 56, 56, 55, 55,

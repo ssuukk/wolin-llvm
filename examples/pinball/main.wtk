@@ -5,19 +5,20 @@ import c64.cia.*
 import c64.ultimate.*
 import wolin.poke
 import wolin.seedRandomInt
-import wolin.seedRandomFloat
+// import wolin.seedRandomFloat // float engine commented out
 
 var gameOver: bool = false
 
-fun switchEngineMode() {
-    if (!useFloatEngine) {
-        syncIntToFloat()
-        useFloatEngine = true
-    } else {
-        syncFloatToInt()
-        useFloatEngine = false
-    }
-}
+// Float engine disabled to save soft-float code & RAM
+// fun switchEngineMode() {
+//     if (!useFloatEngine) {
+//         syncIntToFloat()
+//         useFloatEngine = true
+//     } else {
+//         syncFloatToInt()
+//         useFloatEngine = false
+//     }
+// }
 
 fun startNewGame() {
     gameOver = false
@@ -31,7 +32,7 @@ fun startNewGame() {
     resetRollovers()
     initFlippers()
     resetBallInt()
-    resetBallFloat()
+    // resetBallFloat() // float engine commented out
     snapCameraToBall(ballX_px, ballY_px)
     updateHudSprites()
 }
@@ -46,7 +47,7 @@ fun serveNextBall() {
     resetRollovers()
     initFlippers()
     resetBallInt()
-    resetBallFloat()
+    // resetBallFloat() // float engine commented out
     snapCameraToBall(ballX_px, ballY_px)
 }
 
@@ -56,16 +57,16 @@ fun stepPinballFrame() {
     if (mutePressed) {
         toggleSfxMute()
     }
-    if (toggleEnginePressed) {
-        switchEngineMode()
-    }
+    // if (toggleEnginePressed) {
+    //     switchEngineMode()
+    // }
 
     if (gameOver) {
         stepShake()
         if (startPressed) {
             startNewGame()
         }
-        updateCameraAndScroll(ballX_px, ballY_px)
+        prepareCameraAndScroll(ballX_px, ballY_px)
         updateHudSprites()
         stepSidSfx()
         return
@@ -91,14 +92,15 @@ fun stepPinballFrame() {
         }
     } else {
         stepSensorsAndTimers()
-        if (useFloatEngine) {
-            stepPhysicsFloat(collidedLatch)
-        } else {
-            stepPhysicsInt(collidedLatch)
-        }
+        stepPhysicsInt(collidedLatch)
+        // if (useFloatEngine) {
+        //     stepPhysicsFloat(collidedLatch)
+        // } else {
+        //     stepPhysicsInt(collidedLatch)
+        // }
     }
 
-    updateCameraAndScroll(ballX_px, ballY_px)
+    prepareCameraAndScroll(ballX_px, ballY_px)
     updateHudSprites()
     stepSidSfx()
 }
@@ -120,11 +122,12 @@ fun main() {
     initInput()
     initTableData()
     initScrollSystem()
+    initReuPlayfield()
     initHudSprites()
 
     val bootSeed: udword = (cia1TimerALow.toUdword() shl 16) | (rasterCounter.toUdword() shl 8) | 0x9e370001
     seedRandomInt(bootSeed)
-    seedRandomFloat(bootSeed xor 0x517cc1b7)
+    // seedRandomFloat(bootSeed xor 0x517cc1b7) // float engine commented out
 
     useFloatEngine = false
     startNewGame()
@@ -133,7 +136,12 @@ fun main() {
     while (true) {
         if (frameTick) {
             frameTick = false
+            // Commit & copy pending scroll/screen while raster is inside bottom border/vblank (line 249+)
+            commitPendingScrollAndCopy()
+            // Run physics & stage next frame while VIC displays the stable frame
             stepPinballFrame()
+            // Never start a commit mid-screen if a coarse copy spilled past the previous line 249
+            frameTick = false
         }
     }
 }

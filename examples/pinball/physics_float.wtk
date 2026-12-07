@@ -1,5 +1,6 @@
 package demo.pinball
 
+/* Float engine commented out to save memory and soft-float overhead.
 import wolin.randomFloat
 
 const val GRAVITY_FLT: float = .0117
@@ -30,7 +31,7 @@ var colRandFlt: float = .0
 ]
 
 fun floatToPxUword(f: float): uword {
-    return floatToUwordFP(f) shr 6
+    return f.toUword()
 }
 
 var convIntArr: uword[4]
@@ -258,3 +259,4 @@ fun stepPhysicsFloat(hwCollided: bool) {
     colRandFlt = .0 - colRandFlt
     stepPhysicsFloatSubstep(false)
 }
+*/

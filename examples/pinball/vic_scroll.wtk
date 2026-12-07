@@ -2,7 +2,15 @@ package demo.pinball
 
 import c64.vic.*
 import c64.cia.*
+import c64.reu.*
 import wolin.poke
+
+const val REU_SCR_BASE: udword = 0x001000
+const val REU_META_BASE: udword = 0x002000
+const val REU_PROBE_ADDR: udword = 0x003000
+
+var reuAvailable: bool = false
+volatile var reuProbeWord: uword = 0
 
 const val MAX_SCROLL_Y: word = 456
 const val MAX_SCROLL_STEP: word = 9
@@ -40,6 +48,16 @@ var cpuIrqMask: bool^CPU.I
 @zeropage volatile var forceScreenCopy: bool = true
 @zeropage volatile var frameTick: bool = false
 @zeropage volatile var irqReady: bool = false
+
+// Staged next-frame camera/scroll values computed during active display,
+// then committed & copied immediately at bottom-border opening (line 249).
+var pendingScrollY: word = 456
+var pendingCoarseRow: ubyte = 57
+var pendingFineY: ubyte = 7
+var pendingFineX: ubyte = 2
+var pendingBallScreenX: uword = 316
+var pendingBallScreenY: ubyte = 180
+var pendingCopyNeeded: bool = true
 
 // HUD sprite mirror buffers (populated by hud_sprites.wtk, applied in IRQ line 249)
 @zeropage volatile var hudSpritePtrs: ubyte[8]
@@ -89,8 +107,28 @@ fun initScrollSystem() {
     controlRegister1 = 0x17
 }
 
+fun initReuPlayfield() {
+    reuProbeWord = 0x5aa5
+    swapOut(addrOf(reuProbeWord), REU_PROBE_ADDR, 2)
+    reuProbeWord = 0x0000
+    swapIn(addrOf(reuProbeWord), REU_PROBE_ADDR, 2)
+    reuAvailable = (reuProbeWord == 0x5aa5)
+    if (reuAvailable) {
+        // Stash full 40x80 screen ($E000) & meta/color ($EC80) tables into REU Bank 0
+        swapOut(0xe000, REU_SCR_BASE, 3200)
+        swapOut(0xec80, REU_META_BASE, 3200)
+    }
+}
+
 fun copyPlayfieldWindow(coarseRow: ubyte) {
     val off: uword = coarseRow.toUword() * TABLE_COLS
+    if (reuAvailable) {
+        // 1-cycle/byte REU DMA: 920+920 bytes = ~29 scanlines, finishes cleanly inside bottom border
+        val reuOff: udword = off.toUdword()
+        swapIn(0xb000, REU_SCR_BASE + reuOff, SCREEN_WINDOW_BYTES)
+        swapIn(0xd800, REU_META_BASE + reuOff, SCREEN_WINDOW_BYTES)
+        return
+    }
     val sAddr: uword = 0xe000 + off
     val mAddr: uword = 0xec80 + off
     // Free C64 user ZP pointers $FB/$FC (screen src) and $FD/$FE (meta/color src)
@@ -98,7 +136,13 @@ fun copyPlayfieldWindow(coarseRow: ubyte) {
     poke(0xfc, sAddr.hi)
     poke(0xfd, mAddr.lo)
     poke(0xfe, mAddr.hi)
-    asm("lda $fb\nsta 1f+1\nlda $fc\nsta 1f+2\nclc\nlda $fb\nadc #$e6\nsta 2f+1\nlda $fc\nadc #$00\nsta 2f+2\nclc\nlda $fb\nadc #$cc\nsta 3f+1\nlda $fc\nadc #$01\nsta 3f+2\nclc\nlda $fb\nadc #$b2\nsta 4f+1\nlda $fc\nadc #$02\nsta 4f+2\nlda $fd\nsta 5f+1\nlda $fe\nsta 5f+2\nclc\nlda $fd\nadc #$e6\nsta 6f+1\nlda $fe\nadc #$00\nsta 6f+2\nclc\nlda $fd\nadc #$cc\nsta 7f+1\nlda $fe\nadc #$01\nsta 7f+2\nclc\nlda $fd\nadc #$b2\nsta 8f+1\nlda $fe\nadc #$02\nsta 8f+2\nldx #$e5\n9:\n1:\nlda $e000,x\nsta $b000,x\n2:\nlda $e000,x\nsta $b0e6,x\n3:\nlda $e000,x\nsta $b1cc,x\n4:\nlda $e000,x\nsta $b2b2,x\n5:\nlda $ec80,x\nsta $d800,x\n6:\nlda $ec80,x\nsta $d8e6,x\n7:\nlda $ec80,x\nsta $d9cc,x\n8:\nlda $ec80,x\nsta $dab2,x\ndex\ncpx #$ff\nbne 9b")
+    // 3-stage top-to-bottom 115-byte chunk copy (dex; bpl saves cpx #$ff & keeps top rows ahead of raster beam)
+    // Stage 1: bytes 0..229 (rows 0..5)
+    asm("lda $fb\nsta 1f+1\nlda $fc\nsta 1f+2\nclc\nlda $fb\nadc #$73\nsta 2f+1\nlda $fc\nadc #$00\nsta 2f+2\nlda $fd\nsta 3f+1\nlda $fe\nsta 3f+2\nclc\nlda $fd\nadc #$73\nsta 4f+1\nlda $fe\nadc #$00\nsta 4f+2\nldx #$72\n9:\n1:\nlda $e000,x\nsta $b000,x\n2:\nlda $e000,x\nsta $b073,x\n3:\nlda $ec80,x\nsta $d800,x\n4:\nlda $ec80,x\nsta $d873,x\ndex\nbpl 9b")
+    // Stage 2: bytes 230..459 (rows 6..11)
+    asm("clc\nlda $fb\nadc #$e6\nsta 1f+1\nlda $fc\nadc #$00\nsta 1f+2\nclc\nlda $fb\nadc #$59\nsta 2f+1\nlda $fc\nadc #$01\nsta 2f+2\nclc\nlda $fd\nadc #$e6\nsta 3f+1\nlda $fe\nadc #$00\nsta 3f+2\nclc\nlda $fd\nadc #$59\nsta 4f+1\nlda $fe\nadc #$01\nsta 4f+2\nldx #$72\n9:\n1:\nlda $e000,x\nsta $b0e6,x\n2:\nlda $e000,x\nsta $b159,x\n3:\nlda $ec80,x\nsta $d8e6,x\n4:\nlda $ec80,x\nsta $d959,x\ndex\nbpl 9b")
+    // Stage 3: bytes 460..919 (rows 12..22)
+    asm("clc\nlda $fb\nadc #$cc\nsta 1f+1\nlda $fc\nadc #$01\nsta 1f+2\nclc\nlda $fb\nadc #$3f\nsta 2f+1\nlda $fc\nadc #$02\nsta 2f+2\nclc\nlda $fb\nadc #$b2\nsta 3f+1\nlda $fc\nadc #$02\nsta 3f+2\nclc\nlda $fb\nadc #$25\nsta 4f+1\nlda $fc\nadc #$03\nsta 4f+2\nclc\nlda $fd\nadc #$cc\nsta 5f+1\nlda $fe\nadc #$01\nsta 5f+2\nclc\nlda $fd\nadc #$3f\nsta 6f+1\nlda $fe\nadc #$02\nsta 6f+2\nclc\nlda $fd\nadc #$b2\nsta 7f+1\nlda $fe\nadc #$02\nsta 7f+2\nclc\nlda $fd\nadc #$25\nsta 8f+1\nlda $fe\nadc #$03\nsta 8f+2\nldx #$72\n9:\n1:\nlda $e000,x\nsta $b1cc,x\n2:\nlda $e000,x\nsta $b23f,x\n3:\nlda $e000,x\nsta $b2b2,x\n4:\nlda $e000,x\nsta $b325,x\n5:\nlda $ec80,x\nsta $d9cc,x\n6:\nlda $ec80,x\nsta $da3f,x\n7:\nlda $ec80,x\nsta $dab2,x\n8:\nlda $ec80,x\nsta $db25,x\ndex\nbpl 9b")
 }
 
 fun triggerNudgeShake() {
@@ -136,10 +180,13 @@ fun snapCameraToBall(ballX_px: uword, ballY_px: uword) {
     if (cam > MAX_SCROLL_Y) cam = MAX_SCROLL_Y
     scrollY = cam
     forceScreenCopy = true
-    updateCameraAndScroll(ballX_px, ballY_px)
+    prepareCameraAndScroll(ballX_px, ballY_px)
+    if (!irqReady) {
+        commitPendingScrollAndCopy()
+    }
 }
 
-fun updateCameraAndScroll(ballX_px: uword, ballY_px: uword) {
+fun prepareCameraAndScroll(ballX_px: uword, ballY_px: uword) {
     val by: word = ballY_px.toWord()
     var target: word = by - 92
     if (target < 0) target = 0
@@ -181,20 +228,34 @@ fun updateCameraAndScroll(ballX_px: uword, ballY_px: uword) {
     if (sy > 232) sy = 232
     val nextBallY: ubyte = sy.toUbyte()
 
-    if (forceScreenCopy || coarse != prevCoarseRow) {
-        copyPlayfieldWindow(coarse)
-    }
+    pendingScrollY = cam
+    pendingCoarseRow = coarse
+    pendingFineY = nextFineY
+    pendingFineX = nextFineX
+    pendingBallScreenX = nextBallX
+    pendingBallScreenY = nextBallY
+    pendingCopyNeeded = (forceScreenCopy || coarse != prevCoarseRow)
+}
 
-    // Atomically publish camera, scroll & sprite coordinates AFTER screen RAM finishes copying
+fun commitPendingScrollAndCopy() {
+    // Publish fine scroll & ball sprite coords FIRST so irqTopPlayfield (line 40)
+    // stays 100% matched to the incoming top-to-bottom playfield copy.
     cpuIrqMask = true
-    scrollY = cam
-    fineY = nextFineY
-    fineX = nextFineX
-    ballScreenX = nextBallX
-    ballScreenY = nextBallY
-    prevCoarseRow = coarse
+    scrollY = pendingScrollY
+    fineY = pendingFineY
+    fineX = pendingFineX
+    ballScreenX = pendingBallScreenX
+    ballScreenY = pendingBallScreenY
+    val doCopy: bool = pendingCopyNeeded
+    val nextCoarse: ubyte = pendingCoarseRow
+    prevCoarseRow = nextCoarse
     forceScreenCopy = false
+    pendingCopyNeeded = false
     if (irqReady) cpuIrqMask = false
+
+    if (doCopy) {
+        copyPlayfieldWindow(nextCoarse)
+    }
 }
 
 inline fun applyBallSpriteToVic() {

@@ -16,6 +16,7 @@ const val FLIPPER_KICK_FP: word = 280    // 4.375 * 64 max at tip
 @zeropage var intVelX: word = 0
 @zeropage var intVelY: word = 0
 var gravSubTick: ubyte = 0
+var stallSubTicks: ubyte = 0
 var colRandWord: uword = 0
 
 fun mulFP(a: word, b: word): word {
@@ -28,6 +29,7 @@ fun resetBallInt() {
     intVelX = 0
     intVelY = 0
     gravSubTick = 0
+    stallSubTicks = 0
     ballX_px = START_BALL_X
     ballY_px = START_BALL_Y
 }
@@ -38,9 +40,10 @@ fun clampSpeedInt() {
     if (intVelY > MAX_SPEED_FP) intVelY = MAX_SPEED_FP
     if (intVelY < -MAX_SPEED_FP) intVelY = -MAX_SPEED_FP
 
-    // Magnitude clamp in 1/16 px units (ax = |vel| >> 2; 4.4 * 16 = 70.4 -> 4956)
+    // Magnitude clamp in 1/16 px units (ax = |vel| >> 2; 49^2 + 49^2 = 4802 < 4956)
     val ax: uword = ((if (intVelX < 0) -intVelX else intVelX) shr 2).toUword()
     val ay: uword = ((if (intVelY < 0) -intVelY else intVelY) shr 2).toUword()
+    if (ax <= 49 && ay <= 49) return
     val d2: uword = ax * ax + ay * ay
     if (d2 > 4956) {
         var lutIdx: uword = (d2 - 4864) shr 7
@@ -63,11 +66,6 @@ fun reflectInt(nx: word, ny: word, dot: word, onePlusE: word) {
         val scale: word = mulFP(onePlusE, dot)
         intVelX = intVelX - mulFP(scale, nx)
         intVelY = intVelY - mulFP(scale, ny)
-        // Tiny realistic micro-deflection on genuine impacts (skip on resting contacts)
-        if (dot < -16) {
-            intVelX = intVelX + (colRandWord.lo & 7).toWord() - 3
-            intVelY = intVelY + (colRandWord.hi & 7).toWord() - 3
-        }
     }
     pushOutInt(nx, ny)
 }
@@ -79,16 +77,16 @@ fun applyFlipperKickInt(isR: bool) {
     val fny: word = COS_INT[(fNorm - 16) & 63].toWord()
     val kick: word = mulFP(FLIPPER_KICK_FP, ARM_FACTOR_INT[armIdx].toWord())
     pushOutInt(fnx, fny)
-    intVelX = mulFP(fnx, kick)
-    intVelY = mulFP(fny, kick)
+    intVelX = mulFP(fnx, kick) + (colRandWord.lo & 7).toWord() - 3
+    intVelY = mulFP(fny, kick) + (colRandWord.hi & 7).toWord() - 3
 }
 
-fun resolveCollisionCellInt(cellIdx: uword) {
+fun resolveCollisionCellInt(cellIdx: uword, prevX: uword, prevY: uword) {
     val kind: ubyte = getCellKind(cellIdx)
     val normIdx: ubyte = tileNormal[cellIdx] & 63
-    val nx: word = COS_INT[normIdx].toWord()
-    val ny: word = COS_INT[(normIdx - 16) & 63].toWord()
-    val dot: word = mulFP(intVelX, nx) + mulFP(intVelY, ny)
+    var nx: word = COS_INT[normIdx].toWord()
+    var ny: word = COS_INT[(normIdx - 16) & 63].toWord()
+    var dot: word = mulFP(intVelX, nx) + mulFP(intVelY, ny)
 
     if (kind == TILE_BUMPER) {
         pushOutInt(nx, ny)
@@ -123,6 +121,33 @@ fun resolveCollisionCellInt(cellIdx: uword) {
         return
     }
 
+    if (kind == TILE_WALL) {
+        val relX: word = prevX.toWord() - probeHitCx
+        val relY: word = prevY.toWord() - probeHitCy
+        if (playfieldScreen[cellIdx] == CH_POST) {
+            val ax: word = if (relX < 0) -relX else relX
+            val ay: word = if (relY < 0) -relY else relY
+            if (ax >= (ay shl 1)) {
+                nx = if (relX >= 0) 64 else -64
+                ny = 0
+            } else if (ay >= (ax shl 1)) {
+                // Never use a flat nx=0 normal on round pins so the ball cannot balance on top
+                if (relX > 0) nx = 24
+                else nx = -24
+                ny = if (relY >= 0) 59 else -59
+            } else {
+                nx = if (relX >= 0) 45 else -45
+                ny = if (relY >= 0) 45 else -45
+            }
+            dot = mulFP(intVelX, nx) + mulFP(intVelY, ny)
+        } else if ((relX * nx + relY * ny) < 0) {
+            // Double-sided thin walls/dividers face the side the ball approached from
+            nx = -nx
+            ny = -ny
+            dot = mulFP(intVelX, nx) + mulFP(intVelY, ny)
+        }
+    }
+
     reflectInt(nx, ny, dot, ONE_PLUS_E_WALL_FP)
 }
 
@@ -155,20 +180,24 @@ fun stepPhysicsIntSubstep(useHardwareLatch: bool) {
         applyFlipperKickInt(sweptSide == 2)
     }
 
-    // Integrate signed velocity into unsigned 10.6 position
+    // Save pre-step pixel coordinates so wall normals face the side the ball approached from
+    val prevX_px: uword = intPosX shr 6
+    val prevY_px: uword = intPosY shr 6
+
+    // Integrate signed velocity into unsigned 10.6 position (bounded inside visible rails cols 1..38)
     var nxPos: word = intPosX.toWord() + intVelX
-    if (nxPos < 1024) {
-        nxPos = 1024
+    if (nxPos < 1152) { // 18 px (just inside col 1 right face)
+        nxPos = 1152
         if (intVelX < 0) intVelX = -(intVelX shr 1)
-    } else if (nxPos > 19456) {
-        nxPos = 19456
+    } else if (nxPos > 19264) { // 301 px (just inside col 38 left face)
+        nxPos = 19264
         if (intVelX > 0) intVelX = -(intVelX shr 1)
     }
     intPosX = nxPos.toUword()
 
     var nyPos: uword = (intPosY.toDword() + intVelY.toDword()).toUword()
-    if (nyPos < 640) {
-        nyPos = 640
+    if (nyPos < 832) { // 13 px (just below row 0 bottom face)
+        nyPos = 832
         if (intVelY < 0) intVelY = -(intVelY shr 1)
     } else if (nyPos > 40064) {
         nyPos = 40064
@@ -189,18 +218,26 @@ fun stepPhysicsIntSubstep(useHardwareLatch: bool) {
     ballX_px = intPosX shr 6
     ballY_px = intPosY shr 6
 
-    val centerCell: uword = cellIndex((ballY_px shr 3).toUbyte(), (ballX_px shr 3).toUbyte())
-    val centerKind: ubyte = getCellKind(centerCell)
-    val solidUnderBall: bool = (centerKind != TILE_EMPTY && centerKind != TILE_ROLLOVER && centerKind != TILE_SPINNER && centerKind != TILE_DRAIN && centerKind != TILE_GATE)
+    // Exact symmetric pixel-vs-charset probe on every substep (no 1-frame $D01F lag or edge asymmetry)
+    val hitIdx: uword = probeCollisionCell(ballX_px, ballY_px)
+    if (hitIdx != 0xffff) {
+        resolveCollisionCellInt(hitIdx, prevX_px, prevY_px)
+        clampSpeedInt()
+        ballX_px = intPosX shr 6
+        ballY_px = intPosY shr 6
+    }
 
-    if (useHardwareLatch || solidUnderBall) {
-        val hitIdx: uword = probeCollisionCell(ballX_px, ballY_px)
-        if (hitIdx != 0xffff) {
-            resolveCollisionCellInt(hitIdx)
-            clampSpeedInt()
-            ballX_px = intPosX shr 6
-            ballY_px = intPosY shr 6
+    // Anti-stall safety net on playfield (skip shooter chute and held flipper cradles)
+    val onHeldFlipper: bool = ((leftFlipperState == 2 || rightFlipperState == 2) && ballY_px >= 520)
+    if (intPosX < 18176 && !onHeldFlipper && intVelX > -8 && intVelX < 8 && intVelY > -16 && intVelY < 16) {
+        stallSubTicks = stallSubTicks + 1
+        if (stallSubTicks >= 24) {
+            stallSubTicks = 0
+            intVelX = if ((colRandWord.lo & 1) == 0) 28 else -28
+            intVelY = -20
         }
+    } else {
+        stallSubTicks = 0
     }
 }
 

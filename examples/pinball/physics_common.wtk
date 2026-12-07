@@ -1,6 +1,7 @@
 package demo.pinball
 
 import c64.vic.Color
+import c64.reu.*
 
 const val WORLD_W: uword = 320
 const val WORLD_H: uword = 640
@@ -34,16 +35,8 @@ var pendingNudgeDir: byte = 0 // 0=none, -1/1 alternating impulse
 var drainPending: bool = false
 var drainTimer: ubyte = 0
 
-// 16-step binary power tables for exact 10.6 fixed-point <-> float conversion (512.0 down to 1/64)
-@section(".rodata") const val POW2_FP: uword[16] = [
-    32768, 16384, 8192, 4096, 2048, 1024, 512, 256,
-    128, 64, 32, 16, 8, 4, 2, 1
-]
-
-@section(".rodata") const val POW2_FLT: float[16] = [
-    512.0, 256.0, 128.0, 64.0, 32.0, 16.0, 8.0, 4.0,
-    2.0, 1.0, .5, .25, .125, .0625, .03125, .015625
-]
+// 10.6 fixed point: 64 subpixel units per pixel.
+// const val FP_SCALE: float = 64.0 // float engine commented out
 
 fun nextRng(): ubyte {
     return (plungerHoldTick + rasterLatchSeed())
@@ -57,65 +50,34 @@ fun rasterLatchSeed(): ubyte {
     return rngMix
 }
 
-volatile var loopBound16: ubyte = 16
 volatile var syncR0: ubyte = 0
 volatile var syncC0: ubyte = 0
 volatile var syncW: ubyte = 0
 volatile var syncH: ubyte = 0
 
+/* Float engine commented out
 fun uwordToFloatFP(v: uword): float {
-    var rem: uword = v
-    var acc: float = .0
-    var i: ubyte = 0
-    val n: ubyte = loopBound16
-    while (i < n) {
-        val w: uword = POW2_FP[i]
-        if (rem >= w) {
-            rem = rem - w
-            acc = acc + POW2_FLT[i]
-        }
-        i = i + 1
-    }
-    return acc
+    return v.toFloat() / FP_SCALE
 }
 
 fun wordToFloatFP(v: word): float {
-    var neg: bool = false
-    var mag: uword = 0
     if (v < 0) {
-        neg = true
-        mag = (-v).toUword()
-    } else {
-        mag = v.toUword()
+        return .0 - uwordToFloatFP((-v).toUword())
     }
-    val f: float = uwordToFloatFP(mag)
-    if (neg) return .0 - f
-    return f
+    return uwordToFloatFP(v.toUword())
 }
 
 fun floatToUwordFP(f: float): uword {
-    if (f <= .0) return 0
-    var rem: float = f
-    var acc: uword = 0
-    var i: ubyte = 0
-    val n: ubyte = loopBound16
-    while (i < n) {
-        val w: float = POW2_FLT[i]
-        if (rem >= w) {
-            rem = rem - w
-            acc = acc + POW2_FP[i]
-        }
-        i = i + 1
-    }
-    return acc
+    return (f * FP_SCALE).toUword()
 }
 
 fun floatToWordFP(f: float): word {
     if (f < .0) {
-        return -(floatToUwordFP(.0 - f).toWord())
+        return -(((.0 - f) * FP_SCALE).toUword().toWord())
     }
-    return floatToUwordFP(f).toWord()
+    return ((f * FP_SCALE).toUword()).toWord()
 }
+*/
 
 fun initTableRuntime() {
     bumperFlash[0] = 0
@@ -129,10 +91,12 @@ fun initTableRuntime() {
     spinnerAnimFrame = 0
     gateLocked = false
     setGateLocked(false)
+    syncGateToScreen()
     plungerPower = 0
     plungerHoldTick = 0
     pendingLaunchPow = 0
     drawPlungerGraphic(0)
+    syncPlungerToScreen()
     tiltHeat = 0
     tiltDecayTick = 0
     nudgeCooldown = 0
@@ -143,7 +107,6 @@ fun initTableRuntime() {
 }
 
 fun doSyncRegion() {
-    if (prevCoarseRow == 255) return
     val h: ubyte = syncH
     val w: ubyte = syncW
     val r0: ubyte = syncR0
@@ -151,7 +114,13 @@ fun doSyncRegion() {
     var r: ubyte = 0
     while (r < h) {
         val row: ubyte = r0 + r
-        if (row >= prevCoarseRow) {
+        if (reuAvailable) {
+            val rowOff: uword = cellIndex(row, c0)
+            val reuOff: udword = rowOff.toUdword()
+            swapOut(0xe000 + rowOff, REU_SCR_BASE + reuOff, w.toUword())
+            swapOut(0xec80 + rowOff, REU_META_BASE + reuOff, w.toUword())
+        }
+        if (prevCoarseRow != 255 && row >= prevCoarseRow) {
             val relRow: ubyte = row - prevCoarseRow
             if (relRow < 23) {
                 var srcIdx: uword = cellIndex(row, c0)
@@ -210,40 +179,81 @@ fun resetRollovers() {
     syncRegionToScreen(ROLLOVER_ROW, ROLLOVER_A_COL, 9, 1)
 }
 
-// Search 3x3 cells around (cx, cy) using fast 8-bit Manhattan pixel distance
+// RAM view of active VIC Bank 2 Hires Charset ($B800-$BFFF) for exact pixel-level collision checks
+var charsetRam: ubyte[uword, 2048]^0xb800
+
+@section(".rodata") const val MASK_LEFT_8: ubyte[8] = [0xff, 0x7f, 0x3f, 0x1f, 0x0f, 0x07, 0x03, 0x01]
+@section(".rodata") const val MASK_RIGHT_8: ubyte[8] = [0x80, 0xc0, 0xe0, 0xf0, 0xf8, 0xfc, 0xfe, 0xff]
+
+var probeHitCx: word = 0
+var probeHitCy: word = 0
+
+// Exact pixel-vs-charset collision probe over the 12x12 ball sprite box [bx-6..bx+5, by-6..by+5].
+// Matches rendered sprite pixels (ballScreenX = 18 + ballX_px + fineX) symmetrically on both sides.
 fun probeCollisionCell(cx: uword, cy: uword): uword {
-    val cRow: word = (cy shr 3).toWord()
-    val cCol: word = (cx shr 3).toWord()
+    val x0: word = cx.toWord() - 6
+    val x1: word = cx.toWord() + 5
+    val y0: word = cy.toWord() - 6
+    val y1: word = cy.toWord() + 5
+
+    var rStart: word = y0 shr 3
+    if (rStart < 0) rStart = 0
+    var rEnd: word = y1 shr 3
+    if (rEnd >= TABLE_ROWS.toWord()) rEnd = TABLE_ROWS.toWord() - 1
+
+    var cStart: word = x0 shr 3
+    if (cStart < 0) cStart = 0
+    var cEnd: word = x1 shr 3
+    if (cEnd >= TABLE_COLS.toWord()) cEnd = TABLE_COLS.toWord() - 1
 
     var bestSolidIdx: uword = 0xffff
     var bestSolidDist: word = 32767
 
-    var rStart: word = cRow - probeDelta
-    if (rStart < 0) rStart = 0
-    var rEnd: word = cRow + probeDelta
-    if (rEnd >= TABLE_ROWS.toWord()) rEnd = TABLE_ROWS.toWord() - 1
-
-    var cStart: word = cCol - probeDelta
-    if (cStart < 0) cStart = 0
-    var cEnd: word = cCol + probeDelta
-    if (cEnd >= TABLE_COLS.toWord()) cEnd = TABLE_COLS.toWord() - 1
-
     var rr: word = rStart
     var rowOff: uword = rr.toUword() * TABLE_COLS
     while (rr <= rEnd) {
+        val cellY0: word = rr shl 3
+        var ly0: word = y0 - cellY0
+        if (ly0 < 0) ly0 = 0
+        var ly1: word = y1 - cellY0
+        if (ly1 > 7) ly1 = 7
+
         var cc: word = cStart
         while (cc <= cEnd) {
             val idx: uword = rowOff + cc.toUword()
             val k: ubyte = getCellKind(idx)
             if (k != TILE_EMPTY && k != TILE_ROLLOVER && k != TILE_SPINNER && k != TILE_DRAIN && k != TILE_GATE) {
-                var dx: word = cx.toWord() - ((cc shl 3) + 4)
-                if (dx < 0) dx = -dx
-                var dy: word = cy.toWord() - ((rr shl 3) + 4)
-                if (dy < 0) dy = -dy
-                val d: word = dx + dy
-                if (d < bestSolidDist) {
-                    bestSolidDist = d
-                    bestSolidIdx = idx
+                val cellX0: word = cc shl 3
+                var lx0: word = x0 - cellX0
+                if (lx0 < 0) lx0 = 0
+                var lx1: word = x1 - cellX0
+                if (lx1 > 7) lx1 = 7
+
+                val xMask: ubyte = MASK_LEFT_8[lx0.toUbyte()] & MASK_RIGHT_8[lx1.toUbyte()]
+                val chBase: uword = playfieldScreen[idx].toUword() shl 3
+                var pixelHit: bool = false
+                var ly: uword = ly0.toUword()
+                val lyEndU: uword = ly1.toUword()
+                while (ly <= lyEndU) {
+                    if ((charsetRam[chBase + ly] & xMask) != 0) {
+                        pixelHit = true
+                        break
+                    }
+                    ly = ly + 1
+                }
+
+                if (pixelHit) {
+                    var dx: word = cx.toWord() - (cellX0 + 4)
+                    if (dx < 0) dx = -dx
+                    var dy: word = cy.toWord() - (cellY0 + 4)
+                    if (dy < 0) dy = -dy
+                    val d: word = dx + dy
+                    if (d < bestSolidDist) {
+                        bestSolidDist = d
+                        bestSolidIdx = idx
+                        probeHitCx = cellX0 + 4
+                        probeHitCy = cellY0 + 4
+                    }
                 }
             }
             cc = cc + 1
