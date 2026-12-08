@@ -797,7 +797,8 @@ fun pick(which: ubyte): Shape {   // a trait return
   alignment header.
 - Fixed-address structs work: the data pointer is the hardware address, and
   field access through `this` stays volatile.
-- There is no heap or ownership: a trait value is a reference, not a `Box`.
+- Trait values do not own their storage: a trait value is a non-owning
+  reference, and `own T` cannot be converted to a trait value in v1.
 
 ## Fixed addresses and hardware
 
@@ -1164,15 +1165,18 @@ noinline fun heavy(x: ubyte): ubyte { return x * 3 }
   instantiation is monomorphised, including across files. Type parameters are
   unbounded — bounded parameters (`fun <T : Shape>`) and generic traits are
   rejected.
-- Borrowed view parameters use the function-type syntax
-  `(val view: T^) -> R` / `(var view: T^) -> R`, allowed only inside the
-  function type of an `inline fun` parameter. `T^` is not a first-class type:
-  no variable, field, or return value may have it. A call passes an lvalue
-  (local, field, array element, or `^expr` view), which the body sees as
-  storage of the instantiated type — no copy is made. Elements seen through
-  `val T^` are read-only; `var T^` requires a writable argument, so a `val`
-  root or a read-only view is rejected
-  (`Cannot pass val ... to mutable var view parameter`).
+- Borrowed view parameters use the same type syntax as function-type
+  parameters: `(val view: T^) -> R` / `(var view: T^) -> R` inside an
+  `inline fun` parameter type, and `fun peek(e: T^)` /
+  `fun damage(var e: T^)` on ordinary functions and methods. `T^` is not a
+  first-class type: no local, field, global, or return value may have it.
+  A call passes an lvalue (local, field, array element, `^expr` view, or
+  `own T`), which the body sees as storage of the instantiated type — no copy
+  is made. Elements seen through `val T^` are read-only; `var T^` requires a
+  writable argument, so a `val` root or a read-only view is rejected
+  (`Cannot pass val ... to mutable var view parameter`). See
+  *Owning pointers (`own T`), borrows (`T^`), and `Drop`* for auto-borrow
+  rules.
 - A capturing closure that captures a `T^` view cannot escape its borrow
   scope, and `this` cannot be captured by a non-inlined escaping closure.
 - `sizeOf<T>()` and `sizeOf(expr)` yield a compile-time `uword` byte size
@@ -1258,6 +1262,143 @@ fun main() {
     var r: ubyte = suma(2, 3)
 }
 ```
+
+## Owning pointers (`own T`), borrows (`T^`), and `Drop`
+
+`own T` is a 2-byte owning pointer to a heap-allocated struct. It has a single
+owner, moves instead of copying, and is released automatically at scope exit.
+
+```kotlin
+package app
+import wolin.*
+
+struct Entity {
+    var id: ubyte
+    var hp: ubyte
+}
+
+impl Entity : Drop {
+    fun drop() {
+        print("drop")
+    }
+}
+
+fun make(): own Entity {
+    return heapNew<Entity> { e ->
+        e.id = 1
+        e.hp = 90
+    }
+}
+
+fun main() {
+    val e: own Entity = make()
+    e.hp = 80              // fields stay writable through a val handle
+    // main returns: drop(e) runs, then the block is freed
+}
+```
+
+**Declaration and use:**
+
+- `own T` is a scalar type stored in a 2-byte slot. `T` must be a struct with
+  a visible `impl T : Drop`; scalars, arrays, traits, slices, type parameters,
+  nested `own own T`, `own T?`, and an explicit `^addr` are rejected.
+- An `own` local requires an initializer; there is no uninitialized form.
+  `own` is allowed on local declarations, parameters, and return types only.
+- `val e: own T` makes the handle binding immutable, not the object:
+  `e.field = ...` is allowed. `var e: own T` may be reassigned: the
+  right-hand side is evaluated first, then the old object is dropped, then
+  the new handle is stored.
+- `e.field`, nested field access, and `e.method()` load the owned pointer as
+  the receiver address. The handle itself is not a value: it cannot be
+  printed, compared, stored, or passed to a `uword` parameter, and there is
+  no implicit conversion between `own T` and `uword`.
+- `heapNew<T> { v -> ... }` returns `own T`. `__ownFromUword<T>(addr)` is the
+  package-private bridge from a raw address to an owner; it is callable only
+  from package `wolin`.
+
+**Moves:**
+
+- Moving copies the 2-byte handle and writes `0` into the source. Moves happen
+  on initialization from an `own` expression, assignment, `return`, and
+  passing to an `own T` parameter.
+- Passing to a `T^` or `var T^` parameter borrows instead of moving.
+- An owner must be bound to a local declaration or consumed by one of those
+  moves. A temporary (`make().hp`), a statement-position call, a branch or
+  loop tail, and a composed `if`/`when` owner selection are rejected
+  (`own T must be bound to a local variable`, `own T must come from a call or
+  a variable move`).
+- The checker tracks each owner's state: `OWNED`, `MOVED`, `MAYBE_MOVED`.
+  Using an owner after a move (`use of moved value e`) or after a branch join
+  or loop back edge (`e may have been moved`) is a compile error. The check is
+  best-effort; runtime correctness never depends on it, because every drop
+  tests the null handle. Dereferencing a zeroed handle is a fault, as with any
+  unsafe pointer.
+
+**`Drop` and exit order:**
+
+- `impl T : Drop { fun drop() { ... } }` is required. `Drop` is declared in
+  `stdlib/wolin/heap.wtk`. The compiler resolves the concrete impl statically
+  and emits a direct call to `T.drop`, never a vtable call.
+- At every scope exit the compiler emits a null test, then `drop()`, then
+  `heapFree(handle)`. Exits include fallthrough, `return`, `break`,
+  `continue`, labelled jumps, and a non-local `return` through an inlined
+  lambda or higher-order `inline fun`.
+- Drop uses the same LIFO stack as `defer`, interleaved by declaration order.
+  The return expression is evaluated before any cleanup runs. In the sequence
+  `own a`, `defer { d1 }`, `own b`, exit runs `drop(b)`, `d1`, `drop(a)`.
+- A moved-from handle is zeroed, so its drop is a no-op and a block cannot be
+  freed twice. The `drop` body runs while the fields are still live, must not
+  free the block itself, and must not allocate; the compiler frees the block
+  after `drop` returns.
+
+**Borrows (`T^`, `var T^`):**
+
+- A parameter declared `T^` (read-only) or `var T^` (mutable) borrows caller
+  storage for the duration of the call:
+
+```kotlin
+fun hpOf(e: Entity^): ubyte { return e.hp }
+fun damage(var e: Entity^, n: ubyte) { e.hp -= n }
+
+fun main() {
+    val e: own Entity = make()
+    damage(e, 10)          // auto-borrow: e is not moved
+    val hp: ubyte = hpOf(e)
+}
+```
+
+- Auto-borrow works from an `own T`, a struct lvalue, a field, an array
+  element, and a dynamic view. `var T^` requires a writable root; a `val`
+  root or a read-only view is rejected (`Cannot pass val ... to mutable var
+  view parameter`). Non-lvalues and temporary owners are rejected.
+- A borrow cannot escape the call. `T^` cannot be a local, field, global, or
+  return type, and a closure capturing a borrow cannot escape its borrow
+  scope. Inlined lambdas may use a borrow parameter.
+- The parameter syntax is the prefix form (`var e: Entity^`, not
+  `e: var Entity^`).
+
+**Restrictions:**
+
+- `own` is not allowed in struct fields, arrays, globals, trait values,
+  `const`, non-inlined closures, non-inlined function types, or interrupt
+  handlers. Locals and moves inside an inlined lambda are allowed; the body is
+  spliced into the caller and shares its ownership state and drop stack.
+- An `interrupt fun` cannot declare, receive, or return `own`, and any direct
+  or transitive call that reaches heap allocation, heap free, an owner drop,
+  or a closure-environment allocation is rejected with
+  `heap allocation is not allowed in an interrupt handler`. External
+  functions are assumed safe because their bodies are not visible.
+
+**Allocation failure:**
+
+- `own T` cannot be null in the type system. If `heapNew` cannot allocate, it
+  returns an owner whose handle is `0`. v1 treats this as unrecoverable:
+  dereferencing the handle faults, while leaving scope is harmless because the
+  drop's null test skips both the `drop` call and `heapFree`. Recoverable OOM
+  would require a future `own T?`.
+
+See `examples/own.wtk` for early-return and loop-break cleanup, a mutable
+borrow, moves, reassignment, and the final `heapBytesUsed() == 0` check.
 
 ## External functions
 
@@ -1578,9 +1719,15 @@ wolinc stdlib/c64/kernal.wtk stdlib/c64/petscii.wtk stdlib/c64/vic.wtk stdlib/c6
   `heapBytesUsed()`, and `heapLargestFreeBlock()`. Generic helpers
   `heapAllocFor<T>()`, `heapNew<T> { v -> ... }`, `heapRead<T>(addr) { v -> ... }`,
   and `heapWrite<T>(addr) { v -> ... }` are `inline fun`s with no call
-  overhead. The same file provides the compiler's heap-closure ABI
-  (`__closureAllocEnv`, `__closureFreeEnv`, `__closureBoxAlloc`,
-  `__closureBoxRetain`, `__closureBoxRelease`) used by `freeClosure`.
+  overhead. `heapNew<T>` returns `own T` and is the owning allocation entry
+  point; an allocation failure returns a zero owner whose drop is a no-op.
+  `heapAllocFor<T>()` returns a raw `uword` for collection/array-backed
+  storage, and `heapRead`/`heapWrite` expose typed `T^` views over a raw
+  address. The file also declares the `Drop` trait and the package-private
+  `__ownFromUword<T>` bridge used by `heapNew`. It provides the compiler's
+  heap-closure ABI (`__closureAllocEnv`, `__closureFreeEnv`,
+  `__closureBoxAlloc`, `__closureBoxRetain`, `__closureBoxRelease`) used by
+  `freeClosure`.
 - `c64/hires.wtk` (`package c64.hires`) and `c64/hires_tables.wtk` — the
   bitmap library and its lookup tables. They require `--hires`: code lives
   in `$0801-$BFFF`, the stack in `$C000-$CFFF`, I/O stays at
@@ -1766,6 +1913,18 @@ Errors are `SemaException`s with a message that names the problem:
 | `Read-only CPU register binding X cannot have an initialiser` / `Invalid CPU register binding X` | `val x: T^CPU.*` with `= ...` or mismatched type/register |
 | `For loop variable must have an integer type, not X` / `For loop variable cannot have a fixed address` | non-integer, nullable, or `^addr` type on a `for` loop variable |
 | `For loop step must be positive` | constant `step <= 0` in a `for` loop |
+| `own T requires an initializer` | an `own` local declaration without `= ...` |
+| `own T must be bound to a local variable` | an owner used as a temporary: member access on a call, statement position, an `if`/loop body tail, or a `when` subject |
+| `own T must come from a call or a variable move` | a composed `if`/`when` owner value, a block tail, or another non-call, non-variable move source |
+| `own T has no Drop impl` | `own T` where `T` has no visible `impl T : Drop` |
+| `use of moved value X` / `X may have been moved` | an owner used after a move, or after a branch join or loop back edge that may have moved it |
+| `own T is not allowed in struct fields` / `own T is not allowed in arrays` / `own T is not allowed in globals` / `own T is not allowed in non-inlined closures` / `own T is not allowed in non-inlined function types` / `own T is not allowed in an interrupt handler` | an `own` in a v1-unsupported position |
+| `Nested own type is not allowed` / `own T cannot be nullable` / `own T cannot have an explicit address` | invalid owner type form |
+| `own T requires wolin.heapFree` | an `own T` program whose scope does not see the heap module's `heapFree` |
+| `ownFromUword is only available in package wolin` | user code calling the owner bridge |
+| `heap allocation is not allowed in an interrupt handler` | direct or transitive heap allocation, heap free, owner drop, or closure-environment allocation from an `interrupt fun` |
+| `Borrow argument must be an owned variable, not a temporary owner` / `Borrow argument must be a variable, field, or array element` | a temporary owner or non-lvalue passed to a `T^` parameter |
+| `Cannot pass val ... to mutable var view parameter` | a `val` root or read-only view passed to `var T^` |
 
 ## Semantics notes — where v1 differs from the old Wolin
 

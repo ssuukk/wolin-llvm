@@ -8,7 +8,26 @@ Sources: spec §3 (v1 non-goals), §12 (out of scope), the diagnostic
 catalogue in `UnsupportedTest`, and a code audit of 2026-11-15.
 
 
+## Implemented this cycle
+
+- [x] **Owning pointers (`own T`), borrows (`T^`, `var T^`), and `Drop`** —
+      heap-allocated struct owners with move semantics, best-effort move
+      checking, automatic `Drop` at every scope exit, auto-borrowed view
+      parameters, and OOM/interrupt guards. `heapNew<T>` returns `own T`.
+      Implemented 2026-12-08; see `REFERENCE.md` and `examples/own.wtk`.
+
 ## This cycle — open
+
+- [ ] **Reference counting (`Rc<T>`)** — shared ownership as a separate
+      library/type for the cases a single owner cannot express. Cycles and
+      the refcount header cost are out of scope for `own T`.
+- [ ] **`own T` in struct fields and arrays** — move-only outer structs,
+      including drop recursion for nested owners. `own` is local/parameter/
+      return-only in v1.
+- [ ] **REU-backed owners (`reuOwn T`)** — ownership for `stdlib/wolin/reu_heap.wtk`
+      objects, with pin/unpin on borrow. `reuAlloc` still returns `udword`.
+- [ ] **Nullable owners (`own T?`)** — recoverable OOM. v1 treats a zero
+      owner from `heapNew` as unrecoverable, with a fault on dereference.
 
 - [ ] **Downcasting** — `as` / `is` on trait values. The grammar already
       parses both; the analyser rejects them. Needs a runtime type identity;

@@ -1,6 +1,6 @@
 # Owning Pointers (`own T`), Borrows (`T^`), and `Drop` — Design
 
-**Status:** approved 2026-12-08; plan: `docs/superpowers/plans/2026-12-08-owning-pointers-and-drop.md`.
+**Status:** implemented 2026-12-08; plan: `docs/superpowers/plans/2026-12-08-owning-pointers-and-drop.md`.
 **Date:** 2026-12-08.
 **Predecessors:**
 - `docs/superpowers/specs/2026-12-07-capturing-lambdas-design.md`
@@ -108,8 +108,8 @@ structs are rejected and struct values cannot be returned.
 
 ### 5.3 Borrows (`T^`, `var T^`)
 
-- Reuse the existing bare view type: `fun damage(e: var Entity^, n: ubyte)`
-  and `fun peek(e: val Entity^): ubyte`. Today `AstBuilder` rejects these
+- Reuse the existing bare view type: `fun damage(var e: Entity^, n: ubyte)`
+  and `fun peek(e: Entity^): ubyte`. Today `AstBuilder` rejects these
   with `Borrowed view type T^ is only allowed as a lambda parameter type`
   (three sites); parameter declarations are relaxed, globals/locals stay
   rejected.
