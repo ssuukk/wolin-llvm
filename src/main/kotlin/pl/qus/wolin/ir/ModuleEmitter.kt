@@ -183,6 +183,19 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
         initFnName = GlobalInitEmitter(b, stmt.expr, structs).emitFile(program, mangledPrefix)
         stmt.expr.emitFnWrappers(b)
 
+        // A drop calls the `T.drop` impl and `heapFree` directly. When either
+        // lives in another module, this one declares it; `heapFree` is never
+        // reached through a VarRef, so the foreign-declaration scan misses it.
+        fun localSymbol(symbol: String): Boolean =
+            if (mangledPrefix.isEmpty()) !symbol.contains('.')
+            else symbol.startsWith("$mangledPrefix.")
+        stmt.dropMethodSymbols.filterNot(::localSymbol).forEach { symbol ->
+            constants += "declare void @\"$symbol\"(ptr)"
+        }
+        stmt.dropFreeSymbols.filterNot(::localSymbol).forEach { symbol ->
+            constants += "declare void @\"$symbol\"(i16)"
+        }
+
         usedInterpHelpers = stmt.expr.usedInterpHelpers.toSet()
         usesFloatInterpolation = stmt.expr.usesFloatInterpolation
         externalSymbols = program.functions
@@ -395,6 +408,8 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
         val refs = collectProgramVarRefs(program)
         for ((ref, refOwnerPrefix) in refs) {
             val symbol = program.resolved[ref] as? Symbol.FunSymbol ?: continue
+            // The owner bridge is emitted as a pointer conversion, not a call.
+            if (symbol.decl.isExternal && symbol.decl.name == "__ownFromUword") continue
             val effectivePrefix = symbol.prefix.ifEmpty { refOwnerPrefix }
             if (effectivePrefix == prefix || effectivePrefix.isEmpty()) continue
             foreign[Mangler.functionSymbol(effectivePrefix, symbol.decl)] = symbol.decl

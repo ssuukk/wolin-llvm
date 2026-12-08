@@ -68,6 +68,12 @@ sealed interface VarStorage {
     /** A local variable: the entry-block [ptr] of its `alloca`. */
     data class Local(val ptr: IrValue, val isVolatile: Boolean = false) : VarStorage
 
+    /**
+     * An `own T`: the 2-byte handle lives in [slot] (an `alloca ptr`), and
+     * every load of the handle is the object's address.
+     */
+    data class Owned(val slot: IrValue, val isVolatile: Boolean = false) : VarStorage
+
     /** A runtime-computed address view (`var x: T^expr`): [ptr] from `inttoptr`. */
     data class Dynamic(val ptr: IrValue) : VarStorage
 
@@ -270,6 +276,7 @@ class ExprEmitter(
                 when (val s = resolveVarStorage(t)) {
                     is VarStorage.Global -> IrValue("@${s.name}", IrType.Ptr)
                     is VarStorage.Local -> s.ptr
+                    is VarStorage.Owned -> s.slot
                     is VarStorage.Fixed -> fixedPtr(s.address, IrType.I8)
                     is VarStorage.Dynamic -> s.ptr
                     is VarStorage.HeapBox -> heapBoxValuePtr(s.boxSlot)
@@ -667,6 +674,7 @@ class ExprEmitter(
                 addressed -> s.ptr
                 else -> loadVar(s, ty)
             }
+            is VarStorage.Owned -> loadVar(s, ty)
             is VarStorage.Dynamic -> when {
                 e.type.kind == TypeKind.STRING -> loadVar(s, IrType.Ptr)
                 addressed -> s.ptr
@@ -685,6 +693,19 @@ class ExprEmitter(
         }
     }
 
+    /** Moves [e] out of an `own` lvalue: loads the handle and nulls the source. */
+    fun emitMove(e: Expr): IrValue {
+        if (e.type.kind == TypeKind.OWN && e is VarRef) {
+            val storage = resolveVarStorage(e)
+            if (storage is VarStorage.Owned) {
+                val handle = loadVar(storage, IrType.Ptr)
+                storeVar(storage, IrValue("null", IrType.Ptr), IrType.Ptr)
+                return handle
+            }
+        }
+        return emit(e)
+    }
+
     private fun heapBoxValuePtr(boxSlot: IrValue): IrValue {
         val boxPtr = b.instr(IrType.Ptr, "load ptr, ptr ${boxSlot.name}")
         return b.instr(IrType.Ptr, "getelementptr i8, ptr ${boxPtr.name}, i16 1")
@@ -699,6 +720,10 @@ class ExprEmitter(
         is VarStorage.Local -> {
             val vol = if (s.isVolatile) "volatile " else ""
             b.instr(ty, "load $vol${ty.llvmName()}, ptr ${s.ptr.name}")
+        }
+        is VarStorage.Owned -> {
+            val vol = if (s.isVolatile) "volatile " else ""
+            b.instr(ty, "load $vol${ty.llvmName()}, ptr ${s.slot.name}")
         }
         // A hardware register can change between reads; the raster wait
         // loop depends on seeing every new value.
@@ -718,6 +743,10 @@ class ExprEmitter(
             is VarStorage.Local -> {
                 val vol = if (s.isVolatile) "volatile " else ""
                 b.instr(IrType.Void, "store $vol${ty.llvmName()} ${v.name}, ptr ${s.ptr.name}")
+            }
+            is VarStorage.Owned -> {
+                val vol = if (s.isVolatile) "volatile " else ""
+                b.instr(IrType.Void, "store $vol${ty.llvmName()} ${v.name}, ptr ${s.slot.name}")
             }
             // A plain store to a hardware register would be optimised away.
             is VarStorage.Fixed ->
@@ -981,6 +1010,21 @@ class ExprEmitter(
                 }
                 val s = resolveVarStorage(target)
                 require(s !is VarStorage.Param) { "Cannot assign to parameter ${target.name}" }
+                if (a.type.kind == TypeKind.OWN) {
+                    check(a.op == "=") { "compound assignment is not defined for ${a.type}" }
+                    val slot = (s as? VarStorage.Owned)?.slot
+                        ?: error("Owner ${target.name} has no handle slot")
+                    // The RHS is evaluated before the old object is dropped,
+                    // so an RHS that reads the old object is well-defined.
+                    val handle = emitMove(a.value)
+                    val cleanup = (resolved[target] as? Symbol.DataSymbol)?.ownCleanup
+                        ?: error("Owner ${target.name} has no Drop cleanup")
+                    val freeSymbol = cleanup.freeSymbol
+                        ?: error("own T requires wolin.heapFree")
+                    stmt.emitDropHandle(slot, cleanup.dropSymbol, freeSymbol)
+                    storeVar(s, handle, IrType.Ptr)
+                    return handle
+                }
                 val ty = TypeMapper.ir(a.type)
                 val v = fitTargetWidth(emit(a.value), a)
                 if (a.op == "=") {
@@ -1157,6 +1201,7 @@ class ExprEmitter(
             when (val storage = resolveVarStorage(expr)) {
                 is VarStorage.Global -> IrValue("@${storage.name}", IrType.Ptr)
                 is VarStorage.Local -> storage.ptr
+                is VarStorage.Owned -> loadVar(storage, IrType.Ptr)
                 is VarStorage.Fixed -> fixedPtr(storage.address, IrType.I8)
                 is VarStorage.Dynamic -> storage.ptr
                 is VarStorage.Param -> storage.value
@@ -1533,6 +1578,7 @@ class ExprEmitter(
                 is VarStorage.Fixed, is VarStorage.Dynamic -> true
                 is VarStorage.Global -> s.isVolatile
                 is VarStorage.Local -> s.isVolatile
+                is VarStorage.Owned -> false
                 is VarStorage.Param -> expr.type.kind == TypeKind.ARRAY
                 else -> false
             } || isVolatileStructType(expr.type)
@@ -1802,6 +1848,7 @@ class ExprEmitter(
         return when {
             isOut -> lvaluePtr(arg)
             arg.type.kind == TypeKind.STRUCT -> structBase(arg)
+            arg.type.kind == TypeKind.OWN -> emitMove(arg)
             else -> emit(arg)
         }
     }
@@ -1878,6 +1925,14 @@ class ExprEmitter(
                 emitCallArg(e, index, arg, isOut = isView)
             }
             return stmt.emitInlinedLambdaCall(e, bound, argVals)
+        }
+        if (symbol is Symbol.FunSymbol && symbol.decl.isExternal &&
+            symbol.decl.name == "__ownFromUword"
+        ) {
+            // The owner bridge: a raw address becomes an owner handle. It is
+            // compiler-recognised, so no symbol is emitted for the call.
+            val addr = emit(e.args.single())
+            return b.instr(IrType.Ptr, "inttoptr i16 ${addr.name} to ptr")
         }
         val funParams = (symbol as? Symbol.FunSymbol)?.decl?.params
         val args = e.args.mapIndexed { index, arg ->

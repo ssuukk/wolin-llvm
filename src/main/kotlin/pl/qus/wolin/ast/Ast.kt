@@ -283,7 +283,17 @@ sealed interface Ast {
         val location: Location?,
         val isOut: Boolean = false,
         val isVar: Boolean = false,
-    ) : Ast
+    ) : Ast {
+        /** The cleanup of an `own T` parameter, resolved by the checker. */
+        var ownCleanup: OwnCleanup? = null
+    }
+
+    /**
+     * The two direct calls that release an `own T`: the mangled `T.drop` impl
+     * and the mangled `heapFree`. [freeSymbol] is null only before the checker
+     * has seen a `heapFree` declaration in the program.
+     */
+    data class OwnCleanup(val dropSymbol: String, val freeSymbol: String?)
     data class ReturnAt(val address: Int) : Ast
 
     sealed class Location : Ast
@@ -400,6 +410,8 @@ sealed interface Ast {
     ) : Stmt {
         /** True when this local `var` is captured by an escaping closure and allocated in a heap box. */
         var isHeapBoxed: Boolean = false
+        /** The cleanup of an `own T` local, resolved by the checker. */
+        var ownCleanup: OwnCleanup? = null
     }
     data class ExprStmt(val expr: Expr) : Stmt
     data class IfStmt(val cond: Expr, val then: List<Stmt>, val otherwise: List<Stmt>) : Stmt
@@ -574,6 +586,7 @@ typealias ImportDecl = Ast.ImportDecl
 typealias GlobalDecl = Ast.GlobalDecl
 typealias FunDecl = Ast.FunDecl
 typealias Param = Ast.Param
+typealias OwnCleanup = Ast.OwnCleanup
 typealias ReturnAt = Ast.ReturnAt
 typealias Location = Ast.Location
 typealias FixedAddress = Ast.FixedAddress

@@ -30,10 +30,12 @@ fun main() {
     printAt(2, 0, "FREE: ${heapBytesFree()} USED: ${heapBytesUsed()}", Color.LIGHT_GREEN)
     printAt(3, 0, "LARGEST FREE: ${heapLargestFreeBlock()}", Color.CYAN)
 
-    // Typed allocation: heapNew allocates sizeOf<Entity>() and runs the body
-    // with a mutable view over the new block.
+    // `own` is not storable in arrays in v1, so collection-backed sites use
+    // the untyped allocator plus a typed mutable view over the block.
     for (i: ubyte in 0 until 4) {
-        entities[i] = heapNew<Entity> { e ->
+        val addr: uword = heapAlloc(sizeOf<Entity>())
+        entities[i] = addr
+        heapWrite<Entity>(addr) { e ->
             e.id = i + 1
             e.x = i.toUword() * 100 + 10
             e.y = 50

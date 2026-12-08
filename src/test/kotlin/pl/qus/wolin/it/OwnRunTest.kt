@@ -1,0 +1,83 @@
+package pl.qus.wolin.it
+
+import org.junit.jupiter.api.Test
+import pl.qus.wolin.driver.SdkLocator
+import pl.qus.wolin.driver.compileToPrgFile
+import pl.qus.wolin.test.ViceRunner
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlin.io.path.writeText
+import kotlin.test.assertEquals
+
+/**
+ * `own T` on the 6502: field access, method calls, and move-through-return
+ * load the handle as the receiver address, and function exit drops the object
+ * and frees its heap block.
+ */
+class OwnRunTest {
+
+    private fun runProgram(source: String, settleMillis: Long = 5_000L): ByteArray {
+        val dir = Files.createTempDirectory("wolinc-own-it")
+        val main = dir.resolve("main.wtk")
+        main.writeText(source)
+        val stdlib = Path.of("stdlib")
+        val output = dir.resolve("out.prg").toAbsolutePath()
+        val sdk = SdkLocator.locate(
+            env = System.getenv(),
+            globRoots = listOf(Path.of(System.getProperty("user.home"), ".local/share/rust-mos")),
+        )
+        val workDir = Files.createTempDirectory("wolinc-own-it-ir")
+        try {
+            compileToPrgFile(
+                listOf(
+                    stdlib.resolve("wolin/heap.wtk"),
+                    main,
+                ),
+                output,
+                sdk,
+                workDir,
+            ) ?: error("wolinc failed to compile OwnRunTest")
+            return ViceRunner().run(output, 0x0400, 0x041F, settleMillis)
+        } finally {
+            workDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test fun `owner field access, method call, move through return, drop and free run on 6502`() {
+        val mem = runProgram("""
+            package app
+            import wolin.*
+
+            var out: ubyte[16]^0x0400
+            var drops: ubyte = 0
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() { drops++ } }
+            impl E { fun hit(n: ubyte): ubyte { this.hp -= n; return this.hp } }
+
+            fun make(): own E { return heapNew<E> { v -> v.hp = 90 } }
+
+            fun scoped(): ubyte {
+                val e: own E = make()
+                val a: ubyte = e.hp
+                e.hit(5)
+                return e.hp + a
+            }
+
+            fun main() {
+                out[0] = scoped()
+                out[1] = drops
+                out[2] = heapBytesUsed().lo
+                out[3] = heapBytesUsed().hi
+                out[4] = 0x77
+                while (true) {}
+            }
+        """.trimIndent())
+
+        val bytes = mem.take(8).map { it.toInt() and 0xff }
+        assertEquals(0x77, bytes[4], "mem=$bytes")
+        assertEquals(175, bytes[0], "e.hp (85) + a (90)")
+        assertEquals(1, bytes[1], "drop count")
+        assertEquals(0, bytes[2] or (bytes[3] shl 8), "heap bytes used after drop")
+    }
+}

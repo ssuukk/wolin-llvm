@@ -39,6 +39,7 @@ import pl.qus.wolin.ast.JoinWordsExpr
 import pl.qus.wolin.ast.LabelStmt
 import pl.qus.wolin.ast.LocalDecl
 import pl.qus.wolin.ast.MemberAccess
+import pl.qus.wolin.ast.OwnCleanup
 import pl.qus.wolin.ast.Param
 import pl.qus.wolin.ast.ReturnAtAddress
 import pl.qus.wolin.ast.ReturnAtLabel
@@ -170,22 +171,43 @@ class StmtEmitter(
     /** Whether the current function is a `naked interrupt fun`. */
     private var isNaked: Boolean = false
 
+    /** What one active cleanup does when it leaves scope. */
+    private sealed interface CleanupKind {
+        /** A `defer {}` statement body. */
+        data class Statement(val node: DeferStmt) : CleanupKind
+
+        /** The release of a heap-boxed captured local. */
+        data class HeapBox(val slot: IrValue, val releaseSymbol: String) : CleanupKind
+
+        /** The release of an `own T`: `T.drop` then `heapFree`. */
+        data class Drop(
+            val handleSlot: IrValue,
+            val dropSymbol: String,
+            val freeSymbol: String,
+        ) : CleanupKind
+    }
+
     private data class DeferScope(
-        val node: DeferStmt?,
+        val kind: CleanupKind,
         val loopDepth: Int,
         val varsSnapshot: List<MutableMap<String, VarStorage>>,
         val inlineLambdasSnapshot: Map<String, BoundInlinedLambda>,
         val thisValue: IrValue?,
         val modulePrefix: String,
         private val savedSlotFrame: SlotFrame,
-        val heapBoxCleanup: Pair<IrValue, String>? = null,
-        val scopeKey: Any? = node,
+        val scopeKey: Any?,
     ) {
         fun slotFrame(): SlotFrame = savedSlotFrame
     }
 
     /** Active `defer` cleanups (outermost first, innermost last). */
     private val activeDefers = ArrayDeque<DeferScope>()
+
+    /** Mangled `T.drop` impls the module calls; declared when defined in another file. */
+    internal val dropMethodSymbols = LinkedHashSet<String>()
+
+    /** Mangled `heapFree` symbols the module calls; declared when defined in another file. */
+    internal val dropFreeSymbols = LinkedHashSet<String>()
     /** Enclosing/preceding `DeferStmt` / heap-boxed `LocalDecl` nodes at each label's definition point. */
     private val labelDeferScopes = mutableMapOf<String, Set<Any>>()
 
@@ -297,7 +319,9 @@ class StmtEmitter(
         // One block per label, in source order, reserved before the body
         // emits so a forward jump can name its target.
         collectLabelNames(fn.body).forEach { name -> labelBlocks[name] = reserveLabel(name) }
-        collectLabelDeferScopes(fn.body, emptySet())
+        // An own parameter's cleanup is outermost, but it is still active at
+        // every label: a jump within the function must not drop it.
+        collectLabelDeferScopes(fn.body, fn.params.filter { it.type.kind == TypeKind.OWN }.toSet())
 
         if (captures.isNotEmpty() && envParam != null) {
             if (isInlineEnv) {
@@ -353,6 +377,7 @@ class StmtEmitter(
         }
 
         withDeferBlock {
+            spillOwnParameters(fn, params)
             if (returnsLastExpression) {
                 // A function literal's value is its last expression: the
                 // expression is emitted once, and its value is returned.
@@ -393,6 +418,9 @@ class StmtEmitter(
     private fun emitReturnValue(value: Expr): IrValue = emitCoercedReturnValue(value, currentReturnTrait)
 
     private fun emitCoercedReturnValue(value: Expr, targetTrait: String?): IrValue = when {
+        value.type.kind == TypeKind.OWN ->
+            // A return moves the handle: the callee must not drop it.
+            expr.emitMove(value)
         value.type.kind == TypeKind.STRUCT && targetTrait != null ->
             expr.packStructAsTrait(value, targetTrait)
         value.type.kind == TypeKind.TRAIT ->
@@ -400,6 +428,38 @@ class StmtEmitter(
         value.type.kind == TypeKind.FUNCTION ->
             expr.packClosureValue(value)
         else -> expr.emit(value)
+    }
+
+    /**
+     * Spills every `own T` parameter into an entry `alloca` and registers its
+     * drop at function scope. The parameter arrives as a handle; the slot is
+     * the same storage a local uses, so moving it out nulls the slot and the
+     * exit drop becomes a no-op.
+     */
+    private fun spillOwnParameters(fn: FunDecl, params: List<IrValue>) {
+        fn.params.forEach { param ->
+            if (param.type.kind != TypeKind.OWN) return@forEach
+            val cleanup = param.ownCleanup
+                ?: error("own parameter ${param.name} has no Drop cleanup")
+            val slot = b.alloca(IrType.Ptr)
+            // A method's parameter list starts with the hidden receiver.
+            val value = params.firstOrNull { it.name.removePrefix("%") == param.name }
+                ?: error("own parameter ${param.name} has no IR value")
+            b.instr(IrType.Void, "store ptr ${value.name}, ptr ${slot.name}")
+            vars.declare(param.name, VarStorage.Owned(slot))
+            activeDefers.addLast(
+                DeferScope(
+                    kind = dropKind(slot, cleanup),
+                    loopDepth = 0,
+                    varsSnapshot = vars.snapshot(),
+                    inlineLambdasSnapshot = HashMap(inlineLambdas),
+                    thisValue = thisValue,
+                    modulePrefix = currentModulePrefix,
+                    savedSlotFrame = activeSlotFrame,
+                    scopeKey = param,
+                ),
+            )
+        }
     }
 
     /**
@@ -430,13 +490,14 @@ class StmtEmitter(
             is DeferStmt -> {
                 activeDefers.addLast(
                     DeferScope(
-                        node = s,
+                        kind = CleanupKind.Statement(s),
                         loopDepth = totalLoopDepth,
                         varsSnapshot = vars.snapshot(),
                         inlineLambdasSnapshot = HashMap(inlineLambdas),
                         thisValue = thisValue,
                         modulePrefix = currentModulePrefix,
                         savedSlotFrame = activeSlotFrame,
+                        scopeKey = s,
                     )
                 )
             }
@@ -656,14 +717,37 @@ class StmtEmitter(
                     vars.declare(d.name, VarStorage.HeapBox(boxSlot))
                     activeDefers.addLast(
                         DeferScope(
-                            node = null,
+                            kind = CleanupKind.HeapBox(boxSlot, boxReleaseFn),
                             loopDepth = totalLoopDepth,
                             varsSnapshot = vars.snapshot(),
                             inlineLambdasSnapshot = HashMap(inlineLambdas),
                             thisValue = thisValue,
                             modulePrefix = currentModulePrefix,
                             savedSlotFrame = activeSlotFrame,
-                            heapBoxCleanup = boxSlot to boxReleaseFn,
+                            scopeKey = d,
+                        ),
+                    )
+                    return
+                }
+                if (d.type.kind == TypeKind.OWN) {
+                    val ptr = localSlots[d]
+                        ?: throw error("Owner local ${d.name} has no slot")
+                    val init = d.init
+                        ?: error("Owner local ${d.name} has no initializer")
+                    val cleanup = d.ownCleanup
+                        ?: error("Owner local ${d.name} has no Drop cleanup")
+                    val handle = expr.emitMove(init)
+                    b.instr(IrType.Void, "store ptr ${handle.name}, ptr ${ptr.name}")
+                    vars.declare(d.name, VarStorage.Owned(ptr))
+                    activeDefers.addLast(
+                        DeferScope(
+                            kind = dropKind(ptr, cleanup),
+                            loopDepth = totalLoopDepth,
+                            varsSnapshot = vars.snapshot(),
+                            inlineLambdasSnapshot = HashMap(inlineLambdas),
+                            thisValue = thisValue,
+                            modulePrefix = currentModulePrefix,
+                            savedSlotFrame = activeSlotFrame,
                             scopeKey = d,
                         ),
                     )
@@ -1450,6 +1534,35 @@ class StmtEmitter(
         }
     }
 
+    /** Builds the cleanup kind for an owner, requiring the library's `heapFree`. */
+    private fun dropKind(handleSlot: IrValue, cleanup: OwnCleanup): CleanupKind.Drop =
+        CleanupKind.Drop(
+            handleSlot,
+            cleanup.dropSymbol,
+            cleanup.freeSymbol ?: error("own T requires wolin.heapFree"),
+        )
+
+    /**
+     * Emits the release of one `own T` handle: a null test on the 2-byte
+     * handle, `drop()` on the object while its fields are still live, then
+     * `heapFree`. A zero handle (moved-from or OOM) skips the whole cleanup.
+     */
+    internal fun emitDropHandle(handleSlot: IrValue, dropSymbol: String, freeSymbol: String) {
+        dropMethodSymbols += dropSymbol
+        dropFreeSymbols += freeSymbol
+        val handle = b.instr(IrType.Ptr, "load ptr, ptr ${handleSlot.name}")
+        val handle16 = b.instr(IrType.I16, "ptrtoint ptr ${handle.name} to i16")
+        val nonNull = b.instr(IrType.I1, "icmp ne i16 ${handle16.name}, 0")
+        val dropL = reserveLabel("own.drop")
+        val afterL = reserveLabel("own.after")
+        conditionalBranch(nonNull, dropL, afterL)
+        openReserved(dropL)
+        b.instr(IrType.Void, "call void @\"$dropSymbol\"(ptr ${handle.name})")
+        b.instr(IrType.Void, "call void @\"$freeSymbol\"(i16 ${handle16.name})")
+        unconditionalBranch(afterL)
+        openReserved(afterL)
+    }
+
     private fun emitDeferBody(scope: DeferScope) {
         val savedVars = vars.snapshot()
         val savedLambdas = HashMap(inlineLambdas)
@@ -1464,14 +1577,15 @@ class StmtEmitter(
         activeSlotFrame = scope.slotFrame()
         terminated = false
         try {
-            val boxCleanup = scope.heapBoxCleanup
-            if (boxCleanup != null) {
-                val (boxSlot, releaseFn) = boxCleanup
-                val boxPtr = b.instr(IrType.Ptr, "load ptr, ptr ${boxSlot.name}")
-                val box16 = b.instr(IrType.I16, "ptrtoint ptr ${boxPtr.name} to i16")
-                b.instr(IrType.Void, "call void @\"$releaseFn\"(i16 ${box16.name})")
-            } else {
-                scope.node?.body?.forEach { emit(it) }
+            when (val kind = scope.kind) {
+                is CleanupKind.Drop ->
+                    emitDropHandle(kind.handleSlot, kind.dropSymbol, kind.freeSymbol)
+                is CleanupKind.HeapBox -> {
+                    val boxPtr = b.instr(IrType.Ptr, "load ptr, ptr ${kind.slot.name}")
+                    val box16 = b.instr(IrType.I16, "ptrtoint ptr ${boxPtr.name} to i16")
+                    b.instr(IrType.Void, "call void @\"${kind.releaseSymbol}\"(i16 ${box16.name})")
+                }
+                is CleanupKind.Statement -> kind.node.body.forEach { emit(it) }
             }
         } finally {
             terminated = savedTerminated
@@ -1719,7 +1833,7 @@ class StmtEmitter(
                 is LocalDecl -> {
                     (s.location as? DynamicAddress)?.expr?.let { collectLabelDeferScopesInExpr(it, cur) }
                     s.init?.let { collectLabelDeferScopesInExpr(it, cur) }
-                    if (s.isHeapBoxed) cur += s
+                    if (s.isHeapBoxed || s.type.kind == TypeKind.OWN) cur += s
                 }
                 is BlockStmt -> collectLabelDeferScopes(s.body, cur)
                 is IfStmt -> {

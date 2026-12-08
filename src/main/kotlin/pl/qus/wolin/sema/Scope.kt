@@ -4,6 +4,7 @@ import pl.qus.wolin.ast.EnumDecl
 import pl.qus.wolin.ast.Expr
 import pl.qus.wolin.ast.FunDecl
 import pl.qus.wolin.ast.Location
+import pl.qus.wolin.ast.OwnCleanup
 import pl.qus.wolin.ast.StructDecl
 
 /**
@@ -44,6 +45,8 @@ sealed class Symbol {
         val borrowDepth: Int = 0,
         /** True when captured by an escaping closure and allocated in a heap upvalue box. */
         var isHeapBoxed: Boolean = false,
+        /** The cleanup of an `own T` variable, resolved by the checker. */
+        var ownCleanup: OwnCleanup? = null,
     ) : Symbol()
 
     /**

@@ -111,6 +111,9 @@ class TypeChecker {
     private val taintedLitsByLocal = IdentityHashMap<Symbol.DataSymbol, MutableSet<FunctionLit>>()
     private var heapClosureRuntime: HeapClosureRuntime? = null
 
+    /** The program's `heapFree`, resolved once for `own T` cleanups. */
+    private var ownHeapFree: Symbol.FunSymbol? = null
+
     fun check(file: Ast.Program): Ast.Program {
         resolved = IdentityHashMap()
         program = file
@@ -149,6 +152,7 @@ class TypeChecker {
         localDeclBySymbol.clear()
         taintedLitsByLocal.clear()
         heapClosureRuntime = null
+        ownHeapFree = null
         // The whole-program view: each file is checked in its own scope, so
         // a name from another package is visible only through an import.
         val scopes = file.files.ifEmpty { listOf(singleFileScope(file)) }
@@ -1532,8 +1536,16 @@ class TypeChecker {
             TypeKind.OWN -> {
                 val element = type.elementType
                     ?: throw SemaException("own type has no element type", line)
+                if (type.nullable) {
+                    throw SemaException("own T cannot be nullable", line)
+                }
                 if (element.kind == TypeKind.OWN) {
                     throw SemaException("Nested own type is not allowed", line)
+                }
+                if (element.kind == TypeKind.TYPE_PARAM) {
+                    // `own T` in a generic inline template is checked after
+                    // monomorphisation substitutes the concrete struct.
+                    return
                 }
                 resolveType(element, line, false)
                 if (element.kind != TypeKind.STRUCT) {
@@ -1565,6 +1577,17 @@ class TypeChecker {
         val name = type.structName ?: throw SemaException("Struct type has no name")
         return structTypes[name] ?: throw SemaException("Unknown struct $name")
     }
+
+    /**
+     * The struct whose fields and methods an `own T` receiver exposes. An
+     * owner is addressed like a struct; its element type supplies the layout.
+     */
+    private fun receiverStructDecl(type: WolinType): StructDecl? =
+        if (type.kind == TypeKind.OWN) {
+            structDeclOf(type.elementType ?: Types.unit)
+        } else {
+            structDeclOf(type)
+        }
 
     private fun registerFunction(targetScope: Scope, fn: FunDecl, prefix: String) {
         val existing = when (val sym = targetScope.lookupLocal(fn.name)) {
@@ -1957,7 +1980,11 @@ class TypeChecker {
     }
 
     private fun validateGenericTemplate(fn: FunDecl) {
-        if (fn.isExternal || fn.isInterrupt || fn.isNaked || fn.fixedAddress != null) {
+        // The compiler-recognised owner bridge is declared `external` because
+        // its body is the pointer conversion, not Wolin code.
+        if (fn.isExternal && fn.name != "__ownFromUword" ||
+            fn.isInterrupt || fn.isNaked || fn.fixedAddress != null
+        ) {
             throw SemaException("Generic type parameters are not supported on external, interrupt, naked, or fixed-address functions: ${fn.name}")
         }
         fn.params.forEach { param ->
@@ -2029,7 +2056,7 @@ class TypeChecker {
             currentBorrowDepth = 0
             activeLambdas.clear()
             checkFunction(mono, ownerGlobals)
-            if (!isHigherOrderInlineFun(mono) && ownerScope != null) {
+            if (!isHigherOrderInlineFun(mono) && ownerScope != null && !mono.isExternal) {
                 ownerScope.monomorphizedFunctions += mono
             }
         } finally {
@@ -2094,9 +2121,13 @@ class TypeChecker {
             if (param.location is DynamicAddress) {
                 throw SemaException("Dynamic address is only allowed on local declarations")
             }
+            if (param.type.kind == TypeKind.OWN) {
+                param.ownCleanup = ownCleanupFor(param.type, null)
+            }
         }
         fn.retType?.let { ret ->
             resolveType(ret)
+            if (ret.kind == TypeKind.OWN) ownCleanupFor(ret, null)
             if (ret.isSlice) {
                 throw SemaException("Unsized array type $ret can only be a parameter or local view")
             }
@@ -2130,10 +2161,11 @@ class TypeChecker {
             currentLabels = collectLabels(fn.body)
             fn.params.forEach { param ->
                 val isVal = !(param.type.kind == TypeKind.STRUCT && (param.isVar || param.isOut))
-                functionScope.declare(
-                    param.name,
-                    Symbol.DataSymbol(param.type, param.location, null, isVal = isVal, isParam = true, lambdaDepth = 1),
+                val symbol = Symbol.DataSymbol(
+                    param.type, param.location, null, isVal = isVal, isParam = true, lambdaDepth = 1,
                 )
+                symbol.ownCleanup = param.ownCleanup
+                functionScope.declare(param.name, symbol)
             }
             fn.body.forEach { checkStmt(it) }
         } finally {
@@ -2548,6 +2580,15 @@ class TypeChecker {
                     ?: throw SemaException("Variable ${stmt.name} has no type!")
                 stmt.type = type
                 resolveType(type, stmt.line)
+                if (type.kind == TypeKind.OWN) {
+                    if (stmt.init == null) {
+                        throw SemaException("An own local declaration requires an initializer", stmt.line)
+                    }
+                    if (stmt.location != null) {
+                        throw SemaException("own T cannot have an explicit address", stmt.line)
+                    }
+                    stmt.ownCleanup = ownCleanupFor(type, stmt.line)
+                }
                 if (stmt.location is DynamicAddress || stmt.location is FixedAddress || stmt.location is FixedArray) {
                     when (type.kind) {
                         TypeKind.UNIT -> throw SemaException("View ${stmt.name} cannot have unit type", stmt.line)
@@ -2593,6 +2634,7 @@ class TypeChecker {
                     borrowDepth = currentBorrowDepth,
                 )
                 scope.declare(stmt.name, localSym)
+                localSym.ownCleanup = stmt.ownCleanup
                 localDeclBySymbol[localSym] = stmt
                 if (init != null) {
                     val lits = collectExprLits(init)
@@ -3565,7 +3607,7 @@ class TypeChecker {
                 valFieldOf(target.receiver)?.let { roField ->
                     throw SemaException("Cannot assign to val field ${roField.name}")
                 }
-                val owner = structDeclOf(receiverType)
+                val owner = receiverStructDecl(receiverType)
                     ?: throw SemaException("Cannot access member ${target.name} of $receiverType")
                 val field = owner.fields.firstOrNull { it.name == target.name }
                     ?: throw SemaException("Unknown field ${target.name} in ${owner.name}")
@@ -3659,7 +3701,9 @@ class TypeChecker {
         }
         is VarRef -> {
             val symbol = lookup(receiver.name) as? Symbol.DataSymbol
-            receiver.name.takeIf { symbol?.isVal == true }
+            // An owner's binding is `val`, but its object's fields stay
+            // writable through the handle.
+            receiver.name.takeIf { symbol?.isVal == true && symbol.type.kind != TypeKind.OWN }
         }
         else -> null
     }
@@ -3822,7 +3866,7 @@ class TypeChecker {
                 expr.type = chosen.value.retType ?: Types.unit
                 return expr.type
             }
-            val owner = structDeclOf(receiverType)
+            val owner = receiverStructDecl(receiverType)
                 ?: throw SemaException("Unsupported construct: member call ${callee.name}")
             val candidates = methodsByStruct[owner]?.get(callee.name)
             if (candidates.isNullOrEmpty()) {
@@ -4604,6 +4648,49 @@ class TypeChecker {
         return HeapClosureRuntime(allocEnv, freeEnv, boxAlloc, boxRetain, boxRelease)
     }
 
+    /**
+     * Resolves the direct calls that release an `own T`: the `Drop` impl's
+     * `drop` method and `heapFree`. Null only when [type] is not an owner, or
+     * is still the type parameter of a generic template.
+     */
+    private fun ownCleanupFor(type: WolinType, line: Int?): OwnCleanup? {
+        if (type.kind != TypeKind.OWN) return null
+        val element = type.elementType ?: return null
+        if (element.kind == TypeKind.TYPE_PARAM) return null
+        val struct = structDeclOf(element)
+            ?: throw SemaException("own requires a struct type, not $element", line)
+        val binding = methodsByStruct[struct]?.get("drop")?.firstOrNull { binding ->
+            "Drop" in binding.traitNames && binding.decl.params.isEmpty()
+        } ?: throw SemaException("own $element has no Drop impl", line)
+        val free = ownHeapFreeOrNull()
+        return OwnCleanup(
+            dropSymbol = Mangler.methodSymbol(binding.prefix, binding.decl),
+            freeSymbol = free?.let { Mangler.functionSymbol(it.prefix, it.decl) },
+        )
+    }
+
+    /** The program's `heapFree(uword)`, whether or not the file imports it. */
+    private fun ownHeapFreeOrNull(): Symbol.FunSymbol? {
+        ownHeapFree?.let { return it }
+        fun matches(fn: FunDecl): Boolean =
+            fn.name == "heapFree" && fn.params.size == 1 &&
+                sameType(fn.params[0].type, Types.uword) &&
+                sameType(fn.retType ?: Types.unit, Types.unit)
+        val fromScope = when (val sym = lookup("heapFree")) {
+            is Symbol.FunSymbol -> sym.takeIf { matches(it.decl) }
+            is Symbol.FunOverloadSet -> sym.candidates.firstOrNull { matches(it.decl) }
+            else -> null
+        }
+        val resolved = fromScope ?: program?.files?.asSequence()
+            ?.filter { it.packageName == "wolin" }
+            ?.mapNotNull { file ->
+                file.functions.firstOrNull(::matches)?.let { Symbol.FunSymbol(it, file.mangledPrefix) }
+            }
+            ?.firstOrNull()
+        ownHeapFree = resolved
+        return resolved
+    }
+
     private fun collectExprLits(expr: Expr, visitedSyms: MutableSet<Symbol.DataSymbol> = java.util.Collections.newSetFromMap(IdentityHashMap())): List<FunctionLit> = when (expr) {
         is FunctionLit -> listOf(expr)
         is VarRef -> {
@@ -4789,7 +4876,7 @@ class TypeChecker {
                 return partType
             }
         }
-        val owner = structDeclOf(receiverType)
+        val owner = receiverStructDecl(receiverType)
             ?: throw SemaException("Cannot access member ${expr.name} of $receiverType")
         val field = owner.fields.firstOrNull { it.name == expr.name }
             ?: throw SemaException("Unknown field ${expr.name} in ${owner.name}")

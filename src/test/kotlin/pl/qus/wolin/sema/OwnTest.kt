@@ -23,7 +23,9 @@ class OwnTest {
 
     @Test fun `own struct parameter and return types are accepted`() {
         check("""
+            trait Drop { fun drop() {} }
             struct E { var hp: ubyte }
+            impl E : Drop {}
             fun f(e: own E) {}
             external fun g(): own E
         """.trimIndent())
@@ -32,6 +34,56 @@ class OwnTest {
     @Test fun `own rejects non-struct elements and is distinct from the element`() {
         rejects("fun main() { var e: own ubyte; while (true) {} }", "own")
         rejects("struct E { var v: own ubyte }\nfun main() {}", "own")
-        rejects("struct E { var hp: ubyte }\nfun main() { var e: own E; var u: uword = e; while (true) {} }", "Attempt reassign")
+        rejects("""
+            trait Drop { fun drop() {} }
+            struct E { var hp: ubyte }
+            impl E : Drop {}
+            external fun mk(): own E
+            fun main() { var e: own E = mk(); var u: uword = e; while (true) {} }
+        """.trimIndent(), "Attempt reassign")
+    }
+
+    @Test fun `nested own is rejected`() {
+        rejects("""
+            struct E { var hp: ubyte }
+            fun main() { var e: own own E; while (true) {} }
+        """.trimIndent(), "Nested own")
+    }
+
+    @Test fun `nullable own is rejected`() {
+        rejects("""
+            struct E { var hp: ubyte }
+            fun f(e: own E?) {}
+        """.trimIndent(), "nullable")
+    }
+
+    @Test fun `own without a Drop impl is rejected`() {
+        rejects("""
+            struct E { var hp: ubyte }
+            fun f(e: own E) {}
+        """.trimIndent(), "has no Drop impl")
+    }
+
+    @Test fun `own local requires an initializer`() {
+        rejects("""
+            trait Drop { fun drop() {} }
+            struct E { var hp: ubyte }
+            impl E : Drop {}
+            fun main() { var e: own E; while (true) {} }
+        """.trimIndent(), "initializer")
+    }
+
+    @Test fun `own val binding still allows writing the object's fields`() {
+        check("""
+            trait Drop { fun drop() {} }
+            struct E { var hp: ubyte }
+            impl E : Drop {}
+            external fun mk(): own E
+            fun main() {
+                val e: own E = mk()
+                e.hp = 7
+                while (true) {}
+            }
+        """.trimIndent())
     }
 }

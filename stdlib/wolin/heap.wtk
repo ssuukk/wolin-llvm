@@ -12,6 +12,22 @@ package wolin
 
 const val HEAP_STACK_RESERVE: uword = 4096
 
+/**
+ * The trait an `own T` element must implement. The compiler calls the
+ * concrete `impl T : Drop` method when the owner leaves its scope, then frees
+ * the block with [heapFree].
+ */
+trait Drop {
+    fun drop()
+}
+
+/**
+ * The compiler-recognised bridge from a raw heap address to an owner handle.
+ * Only library code calls it; user code cannot construct an owner from an
+ * arbitrary address.
+ */
+external fun <T> __ownFromUword(addr: uword): own T
+
 external fun __heapStart(): uword
 external fun __stackBase(): uword
 
@@ -230,14 +246,14 @@ inline fun <T> heapAllocFor(): uword {
     return heapAlloc(sizeOf<T>())
 }
 
-inline fun <T> heapNew(body: (var view: T^) -> unit): uword {
+inline fun <T> heapNew(body: (var view: T^) -> unit): own T {
     val addr: uword = heapAlloc(sizeOf<T>())
     if (addr == 0) {
-        return 0
+        return __ownFromUword<T>(0)
     }
     var view: T^addr
     body(view)
-    return addr
+    return __ownFromUword<T>(addr)
 }
 
 inline fun <T> heapRead(addr: uword, body: (val view: T^) -> unit): bool {

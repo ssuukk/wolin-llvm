@@ -38,7 +38,7 @@ class C64HeapItTest {
         }
     }
 
-    @Test fun `heapInit, alloc, free coalescing, OOM, and generic heapNew or heapWrite or heapRead work on 6502`() {
+    @Test fun `heapInit, alloc, free coalescing, OOM, and generic heapAlloc with heapWrite or heapRead work on 6502`() {
         val mem = runHeapProgram("""
             package app
             import wolin.*
@@ -74,7 +74,8 @@ class C64HeapItTest {
             }
 
             noinline fun testTyped() {
-                val nPtr: uword = heapNew<Node> { n ->
+                val nPtr: uword = heapAlloc(sizeOf<Node>())
+                heapWrite<Node>(nPtr) { n ->
                     n.tag = 42
                     n.next = 0x1234
                     n.payload = 0xdeadbeef
