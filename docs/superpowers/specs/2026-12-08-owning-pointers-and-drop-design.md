@@ -1,6 +1,6 @@
 # Owning Pointers (`own T`), Borrows (`T^`), and `Drop` — Design
 
-**Status:** proposed.
+**Status:** approved 2026-12-08; plan: `docs/superpowers/plans/2026-12-08-owning-pointers-and-drop.md`.
 **Date:** 2026-12-08.
 **Predecessors:**
 - `docs/superpowers/specs/2026-12-07-capturing-lambdas-design.md`
@@ -72,11 +72,12 @@ structs are rejected and struct values cannot be returned.
   or nullable form.
 - `val e: own T` — the handle binding is immutable; the object's fields are
   still writable through `e`.
-- `var e: own T` — reassignment first drops the old object, then stores the
-  new pointer.
-- Field access `e.hp` and nested access load the owned pointer as the base
-  address. `e` itself is not a value that can be stored, printed, compared,
-  or passed to a `uword` parameter.
+- `var e: own T` — reassignment evaluates the right-hand side first, then
+  drops the old object, then stores the new pointer (so an RHS that reads the
+  old object is well-defined).
+- Field access `e.hp`, nested access, and method calls `e.hit()` load the
+  owned pointer as the receiver/`this` address. `e` itself is not a value
+  that can be stored, printed, compared, or passed to a `uword` parameter.
 - No implicit conversion between `own T` and `uword`. Only allocation and
   the library bridge (5.5) produce owners.
 
@@ -86,6 +87,11 @@ structs are rejected and struct values cannot be returned.
 - The following move: initialization from an `own` expression, assignment,
   `return`, and passing to an `own T` parameter.
 - Passing to a `T^`/`var T^` parameter borrows; it does not move.
+- An `own` value must be consumed by one of those moves or bound to a local
+  declaration. Any other use — statement position, receiver of a member
+  access, borrow argument — is a compile error
+  (`own T must be bound to a local variable`). v1 has no temporary-owner
+  cleanup stack.
 - A moved-from handle is zeroed. Drop tests the pointer: `if (p != 0) …`,
   so a runtime double drop is a no-op.
 - The checker tracks each `own` local's state: `OWNED`, `MOVED`,
@@ -126,8 +132,8 @@ structs are rejected and struct values cannot be returned.
   a direct call to `Entity.drop`, not a vtable call.
 - Registered at the declaration site in the same LIFO stack as `defer`.
   On exit it emits:
-  1. `drop()` on the object (fields still live),
-  2. null test on the handle,
+  1. a null test on the handle, jumping past the cleanup when zero,
+  2. `drop()` on the object (fields still live),
   3. `heapFree(handle)`.
 - The `drop` body must not free the block itself and must not allocate; the
   block is freed by the compiler after `drop` returns. Nested `own` fields
@@ -139,8 +145,13 @@ structs are rejected and struct values cannot be returned.
 
 ### 5.5 Allocation and construction
 
-- `heapNew<T> { e -> ... }` in `stdlib/wolin/heap.wtk` changes its return
-  type from `uword` to `own T`. Existing call sites are updated. A new
+- `heapNew<T> { e -> ... }` in `stdlib/wolin/heap.wtk` returns `own T`
+  instead of `uword`. This is a clean cutover: no parallel `heapNewOwned`,
+  no compatibility shim. Existing call sites are updated:
+  - single-object sites become owners (`val e: own Entity = heapNew<Entity> { ... }`),
+  - collection/array-backed sites use the untyped allocator plus typed views
+    (`heapAlloc` + `heapWrite<T>`/`heapRead<T>`), since `own` is not
+    storable in arrays in v1.
   `heapNewArray<T>(count)` is out of scope in v1.
 - The library needs one bridge from a raw address to an owner. Add
   `__ownFromUword<T>(addr: uword): own T`, usable only from the `wolin`
@@ -150,10 +161,11 @@ structs are rejected and struct values cannot be returned.
   code cannot free an owned block behind the compiler's back.
 - Allocation failure reaches the caller as a zero handle. Because `own T`
   cannot be null in the type system, v1 defines allocation failure as an
-  unrecoverable runtime state for `own`: `heapNew` returns an owner whose
-  pointer may be 0 only on OOM, and dereferencing it is a fault. If
-  recoverable OOM is required later, add `own T?` (nullable) rather than
-  silent zero. Document this in REFERENCE.
+  unrecoverable runtime state for `own`: `heapNew` returns an owner
+  whose pointer may be 0 only on OOM, dereferencing it is a fault, and the
+  automatic drop's null test makes leaving the scope harmless. If recoverable
+  OOM is required later, add `own T?` (nullable) rather than silent zero.
+  Document this in REFERENCE.
 
 ### 5.6 Exit ordering
 
@@ -161,8 +173,8 @@ For a block:
 
 ```kotlin
 val a: own Entity = heapNew<Entity> { ... }   // registers drop(a)
-defer { print("d1") }                          // registers d1
-val b: own Entity = heapNew<Entity> { ... }    // registers drop(b)
+defer { print("d1") }                         // registers d1
+val b: own Entity = heapNew<Entity> { ... }   // registers drop(b)
 ```
 
 exit order is `drop(b)`, `d1`, `drop(a)`. The return expression is
@@ -176,10 +188,17 @@ kind: statement-defer or drop-handle.
 ### 5.7 Restrictions
 
 - `own` only on local declarations, parameters, and return types.
-- Rejected: `own` in struct fields, arrays, globals, trait values, closures
-  (capture by move or by reference), `const`, interrupt handlers.
+- Rejected: `own` in struct fields, arrays, globals, trait values, and
+  **non-inlined** closures (capture by move or by reference), `const`, and
+  interrupt handlers. Locals and moves inside an **inlined** lambda are
+  allowed: the body is spliced into the enclosing function, so ownership
+  state and the drop stack are the caller's. The checker predicate is the
+  inlining/splice context, not `lambdaDepth`.
 - `own` in an `interrupt fun` (declaration, parameter, or return) is a
-  compile error, as is any heap allocate/free there.
+  compile error. Direct heap allocate/free/drop is rejected there, and so is
+  a call to any non-external function that transitively reaches heap
+  allocation, heap free, or an owner drop. External functions are assumed
+  safe (their bodies are not visible).
 - REU is not integrated: `reuAlloc` returns `udword`, not an owner.
 
 ## 6. Implementation sketch
@@ -193,15 +212,17 @@ kind: statement-defer or drop-handle.
 | `TypeChecker` | resolve own types; ownership state per local and branch merge; move/borrow checks; Drop impl lookup; interrupt/heap bans; `__ownFromUword` package check |
 | `Scope.kt` | `VarStorage.Owned(slot)` or an `isOwned` flag so expression emission loads the base pointer |
 | `ExprEmitter` | base address for `own` receiver; move lowering (copy + zero) for assignment/return/argument |
-| `StmtEmitter` | `DeferScope` gains a drop kind; emit drop + null test + `heapFree`; register at declaration |
-| `stdlib/wolin/heap.wtk` | `heapNew<T>` returns `own T`; add `__ownFromUword<T>` and the `Drop` trait location (stdlib file chosen during planning) |
+| `StmtEmitter` | `DeferScope` gains a drop kind; emit null test, `drop()`, `heapFree`; register at declaration |
+| `stdlib/wolin/heap.wtk` | `heapNew<T>` returns `own T`; add `__ownFromUword<T>`; `Drop` trait file chosen during planning; update `examples/heap.wtk`, `C64HeapItTest`, `HeapClosureRunTest` call sites |
 | `REFERENCE.md` | new owning-pointer section, diagnostics, OOM note |
 
 ## 7. Diagnostics (new)
 
 - `own T requires an initializer`
-- `own T is not allowed in <struct fields|arrays|globals|closures>`
+- `own T must be bound to a local variable` (temporary/statement use)
+- `own T is not allowed in <struct fields|arrays|globals|non-inlined closures>`
 - `own T is not allowed in an interrupt handler`
+- `heap allocation is not allowed in an interrupt handler` (direct or transitive)
 - `own T has no Drop impl`
 - `use of moved value e`
 - `e may have been moved`
@@ -212,24 +233,33 @@ kind: statement-defer or drop-handle.
 ## 8. Testing
 
 - Sema: move on init/assign/return/argument; use-after-move; branch join;
-  loop back edge; missing Drop; interrupt ban; borrow mutability; escaping
-  borrow capture rejected; `own` fields/arrays/globals rejected.
-- IR: drop call + null test + `heapFree` at fallthrough, `return`, `break`,
+  loop back edge; temporaries rejected; method calls on an owner; missing
+  Drop; interrupt ban (direct and through a helper); borrow mutability;
+  escaping borrow capture rejected; `own` fields/arrays/globals/non-inlined
+  closures rejected; inlined-lambda locals and moves allowed.
+- IR: null test + drop call + `heapFree` at fallthrough, `return`, `break`,
   `continue`, labelled jumps, and non-local return through `inline fun`;
-  LIFO interleaving with `defer`; zeroing on move.
+  LIFO interleaving with `defer`; RHS-before-drop on reassignment; zeroing
+  on move; method receiver loaded from the owned handle.
 - VICE 6502: allocate two owners, move one, drop on early return; verify
   `heapBytesUsed() == 0` after scope exit and exactly-once drop markers;
-  borrow read/write through `T^`; double drop impossible (second handle
-  zeroed) via a missed checker case driven through raw `__ownFromUword`
-  used inside package `wolin` tests.
+  borrow read/write through `T^`; method call on an owner; inlined lambda
+  moving an outer owner; double drop impossible (second handle zeroed) via a
+  missed checker case driven through raw `__ownFromUword` used inside
+  package `wolin` tests.
 - `make` builds a new example once the feature lands.
 
 ## 9. Builder calls (decided here, not by the user)
 
-- Reuse `T^` rather than adding a `borrow` keyword.
+- Reuse `T^` rather than adding a `borrow` keyword; auto-borrow on calls.
 - Require `impl Drop`; the compiler frees the block after `drop`.
-- Change `heapNew`'s return type instead of adding a parallel API.
-- Reject `own` inside struct fields/arrays/globals/closures in v1.
+- Change `heapNew` to return `own T`; no parallel API or compatibility shim.
+- No migration concerns: update all existing call sites/examples/tests.
+- Reject temporary owners in v1 (no temporary cleanup stack).
+- Allow field access and method calls on an `own T` receiver (implicit borrow).
+- Inlined lambdas share the caller's ownership scope; non-inlined lambdas
+  reject `own` captures in v1.
+- Interrupt heap ban includes transitive calls to non-external functions.
 - Allocation failure is an unrecoverable zero owner; nullable owners are a
   later extension.
 
