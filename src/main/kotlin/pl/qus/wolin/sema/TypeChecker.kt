@@ -4640,11 +4640,16 @@ class TypeChecker {
     }
 
     /**
-     * Exact overload match for [param]: an `own T` argument also matches a
-     * `T^` parameter by auto-borrow.
+     * Exact overload match for [param]. Only an `own T` argument gets the
+     * auto-borrow element comparison; every other argument keeps the strict
+     * [sameType] rule so a fixed array never exact-matches a slice view.
      */
     private fun exactParamMatch(argumentType: WolinType, param: Param): Boolean =
-        if (param.isView) viewArgMatches(argumentType, param.type) else sameType(argumentType, param.type)
+        if (param.isView && argumentType.kind == TypeKind.OWN) {
+            viewArgMatches(argumentType, param.type)
+        } else {
+            sameType(argumentType, param.type)
+        }
 
     /** Contextual overload match, with `own T` auto-borrow for view parameters. */
     private fun contextualParamMatch(argumentType: WolinType, param: Param): Boolean =

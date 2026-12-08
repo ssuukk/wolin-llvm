@@ -559,6 +559,17 @@ class OwnTest {
         """))
     }
 
+    @Test fun `a fixed array does not exact-match a slice-element view overload`() {
+        check("""
+            fun f(x: ubyte[4]): ubyte { return x[0] }
+            fun f(x: ubyte[]^): ubyte { return x[1] }
+            fun main() {
+                var a: ubyte[4] = [1, 2, 3, 4]
+                val v: ubyte = f(a)
+            }
+        """.trimIndent())
+    }
+
     @Test fun `impl methods accept borrow parameters`() {
         check("""
             struct S { var n: ubyte }
