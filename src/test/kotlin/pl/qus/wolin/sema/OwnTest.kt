@@ -308,4 +308,105 @@ class OwnTest {
             fun main() { var x: own E[2]; while (true) {} }
         """.trimIndent(), "own T is not allowed in arrays")
     }
+
+    @Test fun `nested value-if branches merge ownership instead of checking sequentially`() {
+        check(program("""
+            fun main() {
+                val a: own E = mk()
+                var c: ubyte = 0
+                var d: ubyte = 0
+                val x: ubyte = if (c == 0) {
+                    if (d == 0) { f(a); 1 } else { f(a); 2 }
+                } else { 3 }
+            }
+        """))
+    }
+
+    @Test fun `a branch that re-owns an owner still joins as maybe moved`() {
+        rejects(
+            program("""
+                fun main() {
+                    var a: own E = mk()
+                    var c: ubyte = 0
+                    if (c == 0) { f(a) } else { a = mk() }
+                    f(a)
+                }
+            """),
+            "a may have been moved",
+        )
+    }
+
+    @Test fun `an own if-branch tail is rejected`() {
+        rejects(
+            program("""
+                fun main() {
+                    var c: ubyte = 0
+                    if (c == 0) { mk() }
+                }
+            """),
+            "own T must be bound to a local variable",
+        )
+    }
+
+    @Test fun `an own loop body tail is rejected`() {
+        rejects(
+            program("""
+                fun main() {
+                    var c: ubyte = 0
+                    while (c == 0) { mk() }
+                }
+            """),
+            "own T must be bound to a local variable",
+        )
+    }
+
+    @Test fun `an own when subject is rejected`() {
+        rejects(
+            program("""
+                fun main() {
+                    when (mk()) { else -> {} }
+                }
+            """),
+            "own T must be bound to a local variable",
+        )
+    }
+
+    @Test fun `a composed own initializer is rejected`() {
+        rejects(
+            program("""
+                fun main() {
+                    val a: own E = mk()
+                    var c: ubyte = 0
+                    val b: own E = if (c == 0) a else a
+                }
+            """),
+            "own T must come from a call or a variable move",
+        )
+    }
+
+    @Test fun `a composed own argument is rejected`() {
+        rejects(
+            program("""
+                fun main() {
+                    val a: own E = mk()
+                    var c: ubyte = 0
+                    f(if (c == 0) a else a)
+                }
+            """),
+            "own T must come from a call or a variable move",
+        )
+    }
+
+    @Test fun `direct calls and variable moves remain valid own sources`() {
+        check(program("""
+            fun take(): own E {
+                return mk()
+            }
+            fun main() {
+                val a: own E = mk()
+                val b: own E = a
+                f(b)
+            }
+        """))
+    }
 }

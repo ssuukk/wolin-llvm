@@ -2624,6 +2624,7 @@ class TypeChecker {
                     if (stmt.init == null) {
                         throw SemaException("An own local declaration requires an initializer", stmt.line)
                     }
+                    validateOwnMoveSource(stmt.init!!)
                     if (stmt.location != null) {
                         throw SemaException("own T cannot have an explicit address", stmt.line)
                     }
@@ -2695,7 +2696,10 @@ class TypeChecker {
 
             is ExprStmt -> {
                 val type = checkExpr(stmt.expr, null)
-                if (type.kind == TypeKind.OWN) {
+                // An assignment's value is the stored owner, not a temporary:
+                // the target now owns it. Any other own value in statement
+                // position would need temporary cleanup, which v1 lacks.
+                if (type.kind == TypeKind.OWN && stmt.expr !is Assign) {
                     throw SemaException("own T must be bound to a local variable")
                 }
             }
@@ -2766,7 +2770,10 @@ class TypeChecker {
                     } else if (!sameType(valueType, expected)) {
                         throw SemaException("Attempt reassign $expected $valueType")
                     }
-                    if (expected.kind == TypeKind.OWN) moveOwnValue(value)
+                    if (expected.kind == TypeKind.OWN) {
+                        validateOwnMoveSource(value)
+                        moveOwnValue(value)
+                    }
                     tryPromoteEscapingClosures(value, "escape via return")
                     if (exprCapturingBorrowDepth(value) != null) {
                         throw SemaException("Capturing lambda cannot escape via return")
@@ -3026,7 +3033,7 @@ class TypeChecker {
 
     private fun checkWhenExpr(expr: WhenExpr, expected: WolinType?): WolinType {
         val branchTypes = checkWhenEntries(expr.subject, expr.entries) { entry ->
-            checkBranch(entry.body, expected)
+            checkBranch(entry.body, expected, asValue = true)
         }
         if (expr.entries.none { it.isElse }) {
             throw SemaException("this when expression may not match any branch")
@@ -3047,6 +3054,9 @@ class TypeChecker {
         checkBranch: (WhenEntry) -> WolinType,
     ): List<WolinType> {
         val subjectType = subject?.let { checkExpr(it, null) }
+        if (subjectType?.kind == TypeKind.OWN) {
+            throw SemaException("own T must be bound to a local variable")
+        }
         if (subjectType != null && (subjectType.kind == TypeKind.UNIT || subjectType.kind == TypeKind.STRING)) {
             throw SemaException("when subject must be comparable, not $subjectType")
         }
@@ -3090,7 +3100,7 @@ class TypeChecker {
      * produce — the type of the last expression, or `unit` when the branch
      * does not end in an expression.
      */
-    private fun checkBranch(stmts: List<Stmt>, expected: WolinType?): WolinType {
+    private fun checkBranch(stmts: List<Stmt>, expected: WolinType?, asValue: Boolean = false): WolinType {
         if (stmts.isEmpty()) return Types.unit
         stmts.dropLast(1).forEach { checkStmt(it) }
         return when (val last = stmts.last()) {
@@ -3099,6 +3109,14 @@ class TypeChecker {
                 // the branch's type unifies to the expected trait type.
                 val traitExpected = expected?.takeIf { it.kind == TypeKind.TRAIT }
                 val type = checkExpr(last.expr, expected, allowStruct = traitExpected != null)
+                // A discarded branch tail cannot hold an owner: v1 has no
+                // temporary-owner cleanup. An assignment tail re-owns its
+                // target, so its value is not a discarded temporary. A branch
+                // used as a value is caught at the consuming site (composed
+                // own rvalues are rejected).
+                if (!asValue && type.kind == TypeKind.OWN && last.expr !is Assign) {
+                    throw SemaException("own T must be bound to a local variable")
+                }
                 if (traitExpected != null && (type.kind == TypeKind.STRUCT || type.kind == TypeKind.TRAIT)) {
                     checkTraitAssignable(type, traitExpected)
                     traitExpected
@@ -3110,7 +3128,7 @@ class TypeChecker {
                 val outer = scope
                 scope = scope.child()
                 try {
-                    checkBranch(last.body, expected)
+                    checkBranch(last.body, expected, asValue)
                 } finally {
                     scope = outer
                 }
@@ -3121,16 +3139,21 @@ class TypeChecker {
             }
             is IfStmt -> if (expected != null && expected.kind != TypeKind.UNIT && last.otherwise.isNotEmpty()) {
                 requireBool(checkExpr(last.cond, null), "if")
-                val thenType = checkBranch(last.then, expected)
-                val elseType = checkBranch(last.otherwise, expected)
-                unifyBranchTypes(listOf(thenType, elseType))
+                val types = checkExclusiveBranches(
+                    includeBefore = last.otherwise.isEmpty(),
+                    branches = listOf(
+                        { checkBranch(last.then, expected, asValue = true) },
+                        { checkBranch(last.otherwise, expected, asValue = true) },
+                    ),
+                )
+                unifyBranchTypes(types)
             } else {
                 checkStmt(last)
                 Types.unit
             }
             is WhenStmt -> if (expected != null && expected.kind != TypeKind.UNIT && last.entries.any { it.isElse }) {
                 val branchTypes = checkWhenEntries(last.subject, last.entries) { entry ->
-                    checkBranch(entry.body, expected)
+                    checkBranch(entry.body, expected, asValue = true)
                 }
                 unifyBranchTypes(branchTypes)
             } else {
@@ -3581,6 +3604,7 @@ class TypeChecker {
 
                 checkAssignedValue(expr, data.type)
                 if (data.type.kind == TypeKind.OWN) {
+                    validateOwnMoveSource(expr.value)
                     moveOwnValue(expr.value)
                     ownership.reown(data)
                 }
@@ -4085,7 +4109,10 @@ class TypeChecker {
                                 "Attempt reassign $paramType $argumentType"
                             )
                         }
-                        if (paramType.kind == TypeKind.OWN) moveOwnValue(argument)
+                        if (paramType.kind == TypeKind.OWN) {
+                            validateOwnMoveSource(argument)
+                            moveOwnValue(argument)
+                        }
                         if (isViewArg && !paramMode!!.isReadOnly) {
                             val valRoot = valRootOf(argument)
                             if (valRoot != null) {
@@ -4356,7 +4383,10 @@ class TypeChecker {
 
     /** Enforces `var`/`out` storage mutability rules on an already-typed argument [arg] for [param]. */
     private fun checkChosenParamArg(arg: Expr, param: Param) {
-        if (param.type.kind == TypeKind.OWN) moveOwnValue(arg)
+        if (param.type.kind == TypeKind.OWN) {
+            validateOwnMoveSource(arg)
+            moveOwnValue(arg)
+        }
         if (param.type.kind == TypeKind.STRUCT && (param.isVar || param.isOut)) {
             checkMutableStructArg(arg, param)
         } else if (param.isOut) {
@@ -4401,7 +4431,10 @@ class TypeChecker {
                     }
                 }
             }
-            if (param.type.kind == TypeKind.OWN) moveOwnValue(argument)
+            if (param.type.kind == TypeKind.OWN) {
+                validateOwnMoveSource(argument)
+                moveOwnValue(argument)
+            }
         }
         expr.argTraitTargets = targets
     }
@@ -4586,7 +4619,7 @@ class TypeChecker {
             }
             currentReturnType = if (isInlined) outerReturnType else retType.takeIf { it.kind != TypeKind.UNIT }
             if (retType.kind != TypeKind.UNIT) {
-                val valueType = checkBranch(expr.body, retType)
+                val valueType = checkBranch(expr.body, retType, asValue = true)
                 if (!sameType(valueType, retType)) {
                     throw SemaException("Attempt reassign $retType $valueType")
                 }
@@ -4744,6 +4777,18 @@ class TypeChecker {
         if (expr !is VarRef) return
         val symbol = resolved[expr] as? Symbol.DataSymbol ?: return
         if (symbol.type.kind == TypeKind.OWN) ownership.move(symbol, expr.name)
+    }
+
+    /**
+     * An `own` rvalue is move-ready only when it is a direct variable move or
+     * a call (including `heapNew`). A composed expression (an `if`/`when`
+     * selecting between owners) has no single source handle to zero, so v1
+     * rejects it instead of risking a double drop.
+     */
+    private fun validateOwnMoveSource(expr: Expr) {
+        if (expr !is VarRef && expr !is Call) {
+            throw SemaException("own T must come from a call or a variable move")
+        }
     }
 
     /** Rejects `own` nested in a closure value that is never spliced. */
@@ -4954,8 +4999,8 @@ class TypeChecker {
         val types = checkExclusiveBranches(
             includeBefore = expr.otherwise.isEmpty(),
             branches = listOf(
-                { checkBranch(expr.then, expected) },
-                { checkBranch(expr.otherwise, expected) },
+                { checkBranch(expr.then, expected, asValue = true) },
+                { checkBranch(expr.otherwise, expected, asValue = true) },
             ),
         )
         expr.type = unifyBranchTypes(types)
