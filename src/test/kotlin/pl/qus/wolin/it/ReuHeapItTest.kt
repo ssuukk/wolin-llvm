@@ -236,6 +236,64 @@ class ReuHeapItTest {
         assertEquals(0, mem[5].toInt() and 0xff, "null borrow should return false")
     }
 
+    @Test fun `flush while a write view is pinned keeps later mutations dirty`() {
+        val mem = runReuProgram("""
+            package app
+            import wolin.*
+
+            struct E { var a: ubyte; var b: ubyte }
+            var out: ubyte[16]^0x0400
+            var spare: udword[10]
+
+            fun thrash() {
+                for (i: ubyte in 0 until 10) {
+                    spare[i] = reuAlloc(sizeOf<E>())
+                    reuWrite<E>(spare[i]) { q -> q.a = 99; q.b = 98 }
+                }
+            }
+
+            fun releaseSpare() {
+                for (i: ubyte in 0 until 10) {
+                    reuFree(spare[i])
+                }
+            }
+
+            fun main() {
+                if (!reuHeapInit()) { out[0] = 0xee; while (true) {} }
+
+                // reuFlush inside a live write borrow, then mutate again.
+                val h1: udword = reuAlloc(sizeOf<E>())
+                reuWrite<E>(h1) { e ->
+                    e.a = 1
+                    e.b = 2
+                    reuFlush(h1)
+                    e.b = 3
+                }
+                thrash()
+                reuRead<E>(h1) { e -> out[0] = e.b }
+                releaseSpare()
+
+                // reuFlushAll inside a live write borrow, then mutate again.
+                val h2: udword = reuAlloc(sizeOf<E>())
+                reuWrite<E>(h2) { e ->
+                    e.a = 4
+                    e.b = 5
+                    reuFlushAll()
+                    e.b = 6
+                }
+                thrash()
+                reuRead<E>(h2) { e -> out[1] = e.b }
+
+                out[7] = 0xa5
+                while (true) {}
+            }
+        """.trimIndent())
+
+        assertEquals(0xa5, mem[7].toInt() and 0xff)
+        assertEquals(3, mem[0].toInt() and 0xff, "mutation after reuFlush was lost on eviction")
+        assertEquals(6, mem[1].toInt() and 0xff, "mutation after reuFlushAll was lost on eviction")
+    }
+
     @Test fun `closure-based REU helpers reuAllocFor, reuAllocInit, reuForEach, reuForEachWrite, and reuWithTemp work on 6502`() {
         val mem = runReuProgram("""
             package app

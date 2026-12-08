@@ -468,7 +468,11 @@ fun reuFlush(handle: udword) {
     val s: ubyte = findCacheSlot(handle.lo)
     if (s < REU_CACHE_SLOTS && slotDirty[s]) {
         swapOut(cacheSlotAddr(s), blockToReuAddr(slotBlock[s]), slotByteSize[s])
-        slotDirty[s] = false
+        // A pinned view can still mutate the slot after this flush, so only
+        // clear dirty once no view can write it any more.
+        if (slotPinCount[s] == 0) {
+            slotDirty[s] = false
+        }
     }
 }
 
@@ -479,7 +483,10 @@ fun reuFlushAll() {
     for (s: ubyte in 0 until REU_CACHE_SLOTS) {
         if (slotSpan[s] > 0 && slotDirty[s]) {
             swapOut(cacheSlotAddr(s), blockToReuAddr(slotBlock[s]), slotByteSize[s])
-            slotDirty[s] = false
+            // Same as reuFlush: keep dirty while the entry is pinned.
+            if (slotPinCount[s] == 0) {
+                slotDirty[s] = false
+            }
         }
     }
 }
