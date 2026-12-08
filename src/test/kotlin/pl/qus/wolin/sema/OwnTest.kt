@@ -440,4 +440,29 @@ class OwnTest {
             "a may have been moved",
         )
     }
+
+    @Test fun `a block-wrapped own inline-lambda tail is rejected`() {
+        rejects(
+            program("""
+                inline fun take(body: () -> own E): own E { return body() }
+                fun main() {
+                    val a: own E = mk()
+                    val b: own E = take { { a } }
+                }
+            """),
+            "own T must come from a call or a variable move",
+        )
+    }
+
+    @Test fun `a terminating return tail in an inline lambda is accepted`() {
+        check(program("""
+            inline fun take(body: () -> own E): own E { return body() }
+            fun choose(): own E {
+                val a: own E = mk()
+                var c: ubyte = 0
+                return take { if (c == 0) { return a } else { return mk() } }
+            }
+            fun main() {}
+        """))
+    }
 }

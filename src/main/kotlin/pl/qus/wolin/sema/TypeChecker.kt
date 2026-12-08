@@ -4798,20 +4798,34 @@ class TypeChecker {
     /**
      * Validates the tail of a statement list that produces an `own` value (an
      * inlined lambda's result in v1). Returns the move source so the caller
-     * can mark it moved; a composed `if`/`when` tail has no single handle to
-     * zero and is rejected. A non-local `return` tail is validated by the
-     * return statement itself.
+     * can mark it moved. A composed `if`/`when` tail has no single handle to
+     * zero and is rejected, unless every path terminates — then no tail value
+     * is produced. A trailing block is rejected the same way: the emitter does
+     * not turn block tails into values, so an own value there would be lost.
+     * A non-local `return` tail is validated by the return statement itself.
      */
     private fun validateOwnValueTail(stmts: List<Stmt>): Expr? {
-        when (val last = stmts.lastOrNull()) {
-            null -> return null
-            is ExprStmt -> {
-                validateOwnMoveSource(last.expr)
-                return last.expr
-            }
-            is BlockStmt -> return validateOwnValueTail(last.body)
-            is ReturnStmt, is ReturnAtStmt -> return null
-            else -> throw SemaException("own T must come from a call or a variable move")
+        val last = stmts.lastOrNull() ?: return null
+        if (last is ExprStmt) {
+            validateOwnMoveSource(last.expr)
+            return last.expr
+        }
+        if (branchTerminates(stmts)) return null
+        throw SemaException("own T must come from a call or a variable move")
+    }
+
+    /** Whether the statement list leaves the enclosing body on every path. */
+    private fun branchTerminates(stmts: List<Stmt>): Boolean {
+        val last = stmts.lastOrNull() ?: return false
+        return when (last) {
+            is ReturnStmt, is ReturnAtStmt, is BreakStmt, is ContinueStmt -> true
+            is BlockStmt -> branchTerminates(last.body)
+            is IfStmt ->
+                last.otherwise.isNotEmpty() &&
+                    branchTerminates(last.then) && branchTerminates(last.otherwise)
+            is WhenStmt ->
+                last.entries.any { it.isElse } && last.entries.all { branchTerminates(it.body) }
+            else -> false
         }
     }
 

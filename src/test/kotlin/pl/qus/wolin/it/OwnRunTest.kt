@@ -384,4 +384,47 @@ class OwnRunTest {
         assertEquals(1, bytes[1], "moved-from a and b drop once in total")
         assertEquals(0, bytes[2] or (bytes[3] shl 8), "heap bytes used after the drop")
     }
+
+    @Test fun `terminating return arms in an inlined lambda own tail run on 6502`() {
+        val mem = runProgram("""
+            package app
+            import wolin.*
+
+            var out: ubyte[16]^0x0400
+            var drops: ubyte = 0
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() { drops++ } }
+
+            inline fun take(body: () -> own E): own E { return body() }
+
+            fun choose(): own E {
+                val a: own E = heapNew<E> { v -> v.hp = 7 }
+                var c: ubyte = 0
+                return take {
+                    if (c == 0) { return a } else { return heapNew<E> { v -> v.hp = 8 } }
+                }
+            }
+
+            fun runChoice(): ubyte {
+                val b: own E = choose()
+                return b.hp
+            }
+
+            fun main() {
+                out[0] = runChoice()
+                out[1] = drops
+                out[2] = heapBytesUsed().lo
+                out[3] = heapBytesUsed().hi
+                out[4] = 0x71
+                while (true) {}
+            }
+        """.trimIndent())
+
+        val bytes = mem.take(8).map { it.toInt() and 0xff }
+        assertEquals(0x71, bytes[4], "mem=$bytes")
+        assertEquals(7, bytes[0], "the then arm returns the chosen owner")
+        assertEquals(1, bytes[1], "the returned owner drops once")
+        assertEquals(0, bytes[2] or (bytes[3] shl 8), "heap bytes used after the drop")
+    }
 }
