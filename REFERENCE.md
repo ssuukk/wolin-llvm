@@ -559,7 +559,8 @@ val frame2: ubyte[] = incbin("sprites.bin", 64, 64)          // 64-byte subrange
 A `struct` is a named packed layout. It is storage, not a first-class value:
 fields are readable and writable, and a struct may be passed by reference as a
 function or method parameter, but the struct itself cannot be copied, returned,
-compared, or allocated on a heap.
+compared, or allocated on a heap. `own T` (`heapNew<T>`) is the only way to
+place struct storage on the heap.
 
 ```kotlin
 struct Point {
@@ -1172,11 +1173,12 @@ noinline fun heavy(x: ubyte): ubyte { return x * 3 }
   first-class type: no local, field, global, or return value may have it.
   A call passes an lvalue (local, field, array element, `^expr` view, or
   `own T`), which the body sees as storage of the instantiated type — no copy
-  is made. Elements seen through `val T^` are read-only; `var T^` requires a
-  writable argument, so a `val` root or a read-only view is rejected
-  (`Cannot pass val ... to mutable var view parameter`). See
-  *Owning pointers (`own T`), borrows (`T^`), and `Drop`* for auto-borrow
-  rules.
+  is made. Elements seen through `val T^` are read-only; `var T^` requires
+  writable storage, so a `val` struct root, a `val` field, or a read-only view
+  is rejected (`Cannot pass val ... to mutable var view parameter`). A `val`
+  binding of an `own T` is accepted: the handle is immutable, the object is
+  not. See *Owning pointers (`own T`), borrows (`T^`), and `Drop`* for
+  auto-borrow rules.
 - A capturing closure that captures a `T^` view cannot escape its borrow
   scope, and `this` cannot be captured by a non-inlined escaping closure.
 - `sizeOf<T>()` and `sizeOf(expr)` yield a compile-time `uword` byte size
@@ -1368,9 +1370,11 @@ fun main() {
 ```
 
 - Auto-borrow works from an `own T`, a struct lvalue, a field, an array
-  element, and a dynamic view. `var T^` requires a writable root; a `val`
-  root or a read-only view is rejected (`Cannot pass val ... to mutable var
-  view parameter`). Non-lvalues and temporary owners are rejected.
+  element, and a dynamic view. `var T^` requires writable storage: a `val`
+  struct root, a `val` field, or a read-only view is rejected
+  (`Cannot pass val ... to mutable var view parameter`), while a `val`
+  binding of an `own T` is accepted because the handle is immutable but the
+  object is not. Non-lvalues and temporary owners are rejected.
 - A borrow cannot escape the call. `T^` cannot be a local, field, global, or
   return type, and a closure capturing a borrow cannot escape its borrow
   scope. Inlined lambdas may use a borrow parameter.
@@ -1913,7 +1917,7 @@ Errors are `SemaException`s with a message that names the problem:
 | `Read-only CPU register binding X cannot have an initialiser` / `Invalid CPU register binding X` | `val x: T^CPU.*` with `= ...` or mismatched type/register |
 | `For loop variable must have an integer type, not X` / `For loop variable cannot have a fixed address` | non-integer, nullable, or `^addr` type on a `for` loop variable |
 | `For loop step must be positive` | constant `step <= 0` in a `for` loop |
-| `own T requires an initializer` | an `own` local declaration without `= ...` |
+| `An own local declaration requires an initializer` | an `own` local declaration without `= ...` |
 | `own T must be bound to a local variable` | an owner used as a temporary: member access on a call, statement position, an `if`/loop body tail, or a `when` subject |
 | `own T must come from a call or a variable move` | a composed `if`/`when` owner value, a block tail, or another non-call, non-variable move source |
 | `own T has no Drop impl` | `own T` where `T` has no visible `impl T : Drop` |
@@ -1924,7 +1928,7 @@ Errors are `SemaException`s with a message that names the problem:
 | `ownFromUword is only available in package wolin` | user code calling the owner bridge |
 | `heap allocation is not allowed in an interrupt handler` | direct or transitive heap allocation, heap free, owner drop, or closure-environment allocation from an `interrupt fun` |
 | `Borrow argument must be an owned variable, not a temporary owner` / `Borrow argument must be a variable, field, or array element` | a temporary owner or non-lvalue passed to a `T^` parameter |
-| `Cannot pass val ... to mutable var view parameter` | a `val` root or read-only view passed to `var T^` |
+| `Cannot pass val ... to mutable var view parameter` | a `val` struct root, `val` field, or read-only view passed to `var T^`; a `val` owner binding is accepted |
 
 ## Semantics notes — where v1 differs from the old Wolin
 
