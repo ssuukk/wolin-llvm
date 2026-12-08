@@ -5191,11 +5191,12 @@ class TypeChecker {
         if (element.kind == TypeKind.TYPE_PARAM) return null
         val struct = structDeclOf(element)
             ?: throw SemaException("own requires a struct type, not $element", line)
-        // `Drop` may arrive through an ancestor trait (`trait Base : Drop`), so
-        // check the struct's whole trait closure, not the impl's direct traits.
-        val implementsDrop = implementedTraits[struct]?.any { it.name == "Drop" } == true
+        // Per binding: an inherent or unrelated zero-param `drop` must not be
+        // mistaken for the destructor, while a `Drop` inherited through an
+        // ancestor trait (`trait Base : Drop`) still qualifies.
         val binding = methodsByStruct[struct]?.get("drop")?.firstOrNull { binding ->
-            implementsDrop && binding.decl.params.isEmpty()
+            binding.decl.params.isEmpty() &&
+                binding.traitNames.any { traitName -> isSubTrait(traitName, "Drop") }
         } ?: throw SemaException("own $element has no Drop impl", line)
         val free = ownHeapFreeOrNull()
             ?: throw SemaException("own T requires wolin.heapFree", line)

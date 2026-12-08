@@ -84,6 +84,22 @@ class OwnTest {
         """.trimIndent())
     }
 
+    @Test fun `an inherent drop method does not shadow the Drop impl`() {
+        check("""
+            trait Drop { fun drop() {} }
+            struct S { var n: ubyte }
+            impl S { fun drop() {} }
+            impl S : Drop { fun drop() {} }
+            external fun heapFree(ptr: uword)
+            external fun mkS(): own S
+            fun take(s: own S) {}
+            fun main() {
+                val s: own S = mkS()
+                take(s)
+            }
+        """.trimIndent())
+    }
+
     @Test fun `own local requires an initializer`() {
         rejects("""
             trait Drop { fun drop() {} }

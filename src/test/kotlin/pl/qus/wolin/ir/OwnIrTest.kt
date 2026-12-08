@@ -518,6 +518,31 @@ class OwnIrTest {
         assertEquals(2, dropCallCount(label), "loop fall-through and labelled break must each drop it:\n$label")
     }
 
+    @Test fun `own cleanup calls the Drop trait method, not an inherent drop`() {
+        val out = irForMain("""
+            package app
+            import wolin.*
+
+            struct S { var n: ubyte }
+            impl S { fun drop() {} }
+            impl S : Drop { fun drop() {} }
+
+            fun run(): ubyte {
+                val s: own S = heapNew<S> { v -> v.n = 7 }
+                return s.n
+            }
+        """.trimIndent())
+        val run = irFunction(out, "app.main.run\$")
+        assertTrue(
+            run.contains("call void @\"app.main.S.Drop.drop\$\""),
+            "the Drop-trait method must be the destructor:\n$run",
+        )
+        assertTrue(
+            !run.contains("call void @\"app.main.S.drop\$\""),
+            "an inherent drop method must not be the destructor:\n$run",
+        )
+    }
+
     @Test fun `a zero OOM handle skips drop and heapFree behind the null test`() {
         val out = irForMain("""
             package app
