@@ -248,6 +248,53 @@ class OwnRunTest {
         assertEquals(0, bytes[2] or (bytes[3] shl 8), "heap bytes used after all drops")
     }
 
+    @Test fun `own parameter of an inlined lambda drops on 6502`() {
+        val mem = runProgram("""
+            package app
+            import wolin.*
+
+            var out: ubyte[16]^0x0400
+            var drops: ubyte = 0
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() { drops++ } }
+
+            fun make(): own E { return heapNew<E> { v -> v.hp = 9 } }
+
+            inline fun takeOwn(f: (own E) -> ubyte): ubyte {
+                return f(make())
+            }
+
+            fun run(): ubyte {
+                return takeOwn { e -> e.hp }
+            }
+
+            fun runAbort(): ubyte {
+                return takeOwn { e -> return e.hp }
+            }
+
+            fun main() {
+                out[0] = run()
+                out[1] = drops
+                val before: ubyte = drops
+                out[2] = runAbort()
+                out[3] = drops - before
+                out[4] = heapBytesUsed().lo
+                out[5] = heapBytesUsed().hi
+                out[6] = 0xc4
+                while (true) {}
+            }
+        """.trimIndent())
+
+        val bytes = mem.take(8).map { it.toInt() and 0xff }
+        assertEquals(0xc4, bytes[6], "mem=$bytes")
+        assertEquals(9, bytes[0], "the lambda reads the owner argument's field")
+        assertEquals(1, bytes[1], "the inlined lambda's own parameter drops")
+        assertEquals(9, bytes[2], "non-local return still returns its value")
+        assertEquals(1, bytes[3], "the lambda's own parameter drops before the non-local return")
+        assertEquals(0, bytes[4] or (bytes[5] shl 8), "heap bytes used after all drops")
+    }
+
     @Test fun `own parameter of an inlined higher-order fun drops on 6502`() {
         val mem = runProgram("""
             package app

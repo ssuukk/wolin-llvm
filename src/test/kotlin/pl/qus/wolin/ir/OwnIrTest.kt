@@ -251,6 +251,55 @@ class OwnIrTest {
             "expected 3 drop sites in the caller loop:\n$out")
     }
 
+    @Test fun `own parameter of an inlined lambda drops in the spliced body`() {
+        val out = irForMain("""
+            package app
+            import wolin.*
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() {} }
+
+            fun make(): own E { return heapNew<E> { v -> v.hp = 9 } }
+
+            inline fun takeOwn(f: (own E) -> ubyte): ubyte {
+                return f(make())
+            }
+
+            fun run(): ubyte {
+                return takeOwn { e -> e.hp }
+            }
+        """.trimIndent())
+        val run = irFunction(out, "app.main.run$")
+        // Only the inlined lambda's own parameter is an owner in `run`.
+        assertTrue(dropCallCount(run) == 1, "expected one drop for the lambda parameter:\n$run")
+        assertTrue(run.contains("heapFree"), "the lambda parameter must be freed:\n$run")
+    }
+
+    @Test fun `passing a local owner to an inlined lambda zeroes the source handle`() {
+        val out = irForMain("""
+            package app
+            import wolin.*
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() {} }
+
+            fun make(): own E { return heapNew<E> { v -> v.hp = 9 } }
+
+            inline fun takeLocal(f: (own E) -> ubyte): ubyte {
+                val e: own E = make()
+                return f(e)
+            }
+
+            fun runLocal(): ubyte {
+                return takeLocal { x -> x.hp }
+            }
+        """.trimIndent())
+        val run = irFunction(out, "app.main.runLocal$")
+        assertTrue(run.contains("store ptr null"), "the moved argument handle must be zeroed:\n$run")
+        // The lambda parameter drops; the moved-from local drops as a no-op.
+        assertTrue(dropCallCount(run) == 2, "expected lambda parameter and caller local drop sites:\n$run")
+    }
+
     @Test fun `own parameter of an inlined higher-order fun drops in the spliced frame`() {
         val out = irForMain("""
             package app
