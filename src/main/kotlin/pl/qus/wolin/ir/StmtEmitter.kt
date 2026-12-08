@@ -127,6 +127,10 @@ class StmtEmitter(
         val traitArgCells = IdentityHashMap<Call, Array<IrValue?>>()
         val envSlots = IdentityHashMap<FunctionLit, IrValue>()
         val inlineResultSlots = IdentityHashMap<Call, IrValue>()
+        /** Handle slots for `own` parameters of this spliced inline fun call. */
+        val inlineParamSlots = IdentityHashMap<Param, IrValue>()
+        /** Handle slots for `own` parameters of an inlined lambda literal, by name. */
+        val inlineLambdaParamSlots = IdentityHashMap<FunctionLit, MutableMap<String, IrValue>>()
         val children = IdentityHashMap<Call, SlotFrame>()
     }
 
@@ -538,6 +542,10 @@ class StmtEmitter(
                 }
                 val value = s.value
                 val ret = value?.let { emitReturnValue(it) }
+                // Evaluating the value may itself be a non-local `return` from
+                // an inlined lambda: that path already flushed every cleanup
+                // and terminated the block.
+                if (terminated) return
                 emitAllDefers()
                 irqDispatch?.let { dispatch ->
                     val idx = dispatch.plainReturnIndex
@@ -1316,6 +1324,11 @@ class StmtEmitter(
                         if (activeInlines.add(inlined)) {
                             try {
                                 val child = frame.children.getOrPut(e) { SlotFrame() }
+                                inlined.params.forEach { param ->
+                                    if (param.type.kind == TypeKind.OWN && param !in child.inlineParamSlots) {
+                                        child.inlineParamSlots[param] = b.alloca(IrType.Ptr)
+                                    }
+                                }
                                 allocateFrameSlots(inlined.body, child, activeInlines)
                             } finally {
                                 activeInlines.remove(inlined)
@@ -1325,6 +1338,16 @@ class StmtEmitter(
                 }
                 is FunctionLit -> {
                     if (e.isInlined) {
+                        val ownIndices = e.paramTypes.indices.filter { i ->
+                            e.paramTypes[i].kind == TypeKind.OWN
+                        }
+                        if (ownIndices.isNotEmpty()) {
+                            val slots = frame.inlineLambdaParamSlots.getOrPut(e) { mutableMapOf() }
+                            ownIndices.forEach { i ->
+                                val name = e.params[i]
+                                if (name !in slots) slots[name] = b.alloca(IrType.Ptr)
+                            }
+                        }
                         allocateFrameSlots(e.body, frame, activeInlines)
                     } else {
                         if (e !in frame.traitCells) frame.traitCells[e] = cell()
@@ -1693,16 +1716,27 @@ class StmtEmitter(
             val param = fn.params[idx]
             boundLambdas[param.name] = fwd
         }
+        val childSlotFrame = callerSlotFrame.children.getValue(call)
         val paramBindings = mutableMapOf<String, VarStorage>()
+        val ownParamDrops = mutableListOf<Triple<Param, IrValue, OwnCleanup>>()
         for ((idx, value) in valueArgs) {
             val param = fn.params[idx]
-            paramBindings[param.name] = if (param.isOut) VarStorage.Local(value, isVolatile = false) else VarStorage.Param(value)
+            if (param.type.kind == TypeKind.OWN) {
+                val cleanup = param.ownCleanup
+                    ?: error("own parameter ${param.name} of inlined ${fn.name} has no Drop cleanup")
+                val slot = childSlotFrame.inlineParamSlots.getValue(param)
+                b.instr(IrType.Void, "store ptr ${value.name}, ptr ${slot.name}")
+                paramBindings[param.name] = VarStorage.Owned(slot)
+                ownParamDrops += Triple(param, slot, cleanup)
+            } else {
+                paramBindings[param.name] =
+                    if (param.isOut) VarStorage.Local(value, isVolatile = false) else VarStorage.Param(value)
+            }
         }
 
         val endL = reserveLabel("inline.end")
         val retType = fn.retType ?: Types.unit
         val resultSlot = callerSlotFrame.inlineResultSlots[call]
-        val childSlotFrame = callerSlotFrame.children.getValue(call)
         val frame = InlineFrame(endL, resultSlot, retType, activeDefers.size)
 
         vars.resetToGlobalsAndPush(paramBindings)
@@ -1715,16 +1749,34 @@ class StmtEmitter(
         inlineFrames.addLast(frame)
         inlineKinds.addLast(ActiveInlineKind.FN_BODY)
         try {
+            // The spliced callee owns its `own` parameters: their drops sit
+            // past the frame base, so every exit from the spliced body —
+            // fall-through, `return`, and non-local return from a lambda —
+            // drops them exactly once.
+            ownParamDrops.forEach { (param, slot, cleanup) ->
+                activeDefers.addLast(
+                    DeferScope(
+                        kind = dropKind(slot, cleanup),
+                        loopDepth = totalLoopDepth,
+                        varsSnapshot = vars.snapshot(),
+                        inlineLambdasSnapshot = HashMap(inlineLambdas),
+                        thisValue = thisValue,
+                        modulePrefix = currentModulePrefix,
+                        savedSlotFrame = activeSlotFrame,
+                        scopeKey = param,
+                    )
+                )
+            }
             withScopedLocalLabels(fn.body) {
-                withDeferBlock {
-                    fn.body.forEach { emit(it) }
-                }
+                fn.body.forEach { emit(it) }
+                if (!terminated) emitDefersDownTo(frame.deferCount)
             }
             if (!terminated) {
                 frame.reachedReturnLabel = true
                 unconditionalBranch(endL)
             }
         } finally {
+            while (activeDefers.size > frame.deferCount) activeDefers.removeLast()
             inlineKinds.removeLast()
             inlineFrames.removeLast()
             loops.clear()
@@ -1765,27 +1817,57 @@ class StmtEmitter(
         vars.restore(bound.lexicalVars)
         vars.push()
         val newLambdas = HashMap(bound.lexicalLambdas)
+        val ownLambdaDrops = mutableListOf<Triple<String, IrValue, OwnCleanup>>()
+        val lambdaSlotFrame = bound.slotFrame()
         bound.lit.params.forEachIndexed { idx, paramName ->
             newLambdas.remove(paramName)
             val mode = bound.paramModes.getOrNull(idx)
             argVals.getOrNull(idx)?.let { value ->
-                val storage = if (mode?.isView == true) VarStorage.Dynamic(value) else VarStorage.Param(value)
+                val storage = if (bound.lit.paramTypes.getOrNull(idx)?.kind == TypeKind.OWN) {
+                    val cleanup = bound.lit.paramOwnCleanups.getOrNull(idx)
+                        ?: error("own lambda parameter $paramName has no Drop cleanup")
+                    val slot = lambdaSlotFrame.inlineLambdaParamSlots
+                        .getValue(bound.lit).getValue(paramName)
+                    b.instr(IrType.Void, "store ptr ${value.name}, ptr ${slot.name}")
+                    ownLambdaDrops += Triple(paramName, slot, cleanup)
+                    VarStorage.Owned(slot)
+                } else if (mode?.isView == true) {
+                    VarStorage.Dynamic(value)
+                } else {
+                    VarStorage.Param(value)
+                }
                 vars.declare(paramName, storage)
             }
         }
         inlineLambdas = newLambdas
         thisValue = bound.outerThisValue
         currentModulePrefix = bound.ownerPrefix
-        activeSlotFrame = bound.slotFrame()
+        activeSlotFrame = lambdaSlotFrame
         loops.clear()
         loops.addAll(bound.lexicalLoops)
+
+        // The spliced lambda owns its `own` parameters for the body's scope.
+        val base = activeDefers.size
+        ownLambdaDrops.forEach { (paramName, slot, cleanup) ->
+            activeDefers.addLast(
+                DeferScope(
+                    kind = dropKind(slot, cleanup),
+                    loopDepth = totalLoopDepth,
+                    varsSnapshot = vars.snapshot(),
+                    inlineLambdasSnapshot = HashMap(inlineLambdas),
+                    thisValue = thisValue,
+                    modulePrefix = currentModulePrefix,
+                    savedSlotFrame = activeSlotFrame,
+                    scopeKey = paramName,
+                )
+            )
+        }
 
         inlineKinds.addLast(ActiveInlineKind.LAMBDA_BODY)
         var result: IrValue? = null
         val expectedType = call.type
         try {
             withScopedLocalLabels(bound.lit.body) {
-                val base = activeDefers.size
                 try {
                     val last = bound.lit.body.lastOrNull()
                     val head = if (last is ExprStmt) bound.lit.body.dropLast(1) else bound.lit.body

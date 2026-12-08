@@ -4466,6 +4466,9 @@ class TypeChecker {
         // site; without one there is nothing to infer them from.
         val paramTypes = FunctionLiteralInfer.infer(expr, expected)
         expr.paramTypes = paramTypes
+        expr.paramOwnCleanups = paramTypes.map { type ->
+            if (type.kind == TypeKind.OWN) ownCleanupFor(type, null) else null
+        }
         expr.isInlined = isInlined
         val retType = expected?.retType ?: Types.unit
         val outer = scope

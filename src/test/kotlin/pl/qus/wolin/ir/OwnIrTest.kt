@@ -120,4 +120,158 @@ class OwnIrTest {
         assertTrue(dropB < mark, "drop(b) must come before the defer body:\n$out")
         assertTrue(mark < dropA, "the defer body must come before drop(a):\n$out")
     }
+
+    /** Static call sites of `E.drop` in [ir], one per emitted exit path. */
+    private fun dropCallCount(ir: String): Int =
+        Regex(Regex.escape("call void @\"app.main.E.drop$\"")).findAll(ir).count()
+
+    /** The emitted text of one `define`, up to the next function. */
+    private fun irFunction(ir: String, symbol: String): String {
+        val start = Regex("define [^\\n]*@\"" + Regex.escape(symbol) + "\"").find(ir)
+            ?: error("Function $symbol not found:\n$ir")
+        val end = ir.indexOf("\ndefine ", start.range.last + 1).let { if (it < 0) ir.length else it }
+        return ir.substring(start.range.first, end)
+    }
+
+    @Test fun `break and continue drop the owner on each loop exit`() {
+        val out = irForMain("""
+            package app
+            import wolin.*
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() {} }
+
+            fun exits(): ubyte {
+                var n: ubyte = 0
+                for (i: ubyte in 0 until 4) {
+                    val e: own E = heapNew<E> { v -> v.hp = i }
+                    if (i == 1) continue
+                    if (i == 2) break
+                    n += e.hp
+                }
+                return n
+            }
+        """.trimIndent())
+        // body fall-through, continue, break
+        assertTrue(dropCallCount(out) == 3, "expected 3 drop sites:\n$out")
+    }
+
+    @Test fun `labelled break and continue drop the owner`() {
+        val out = irForMain("""
+            package app
+            import wolin.*
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() {} }
+
+            fun jumps(): ubyte {
+                var n: ubyte = 0
+                var i: ubyte = 0
+                retry@
+                if (i < 3) {
+                    val e: own E = heapNew<E> { v -> v.hp = i }
+                    i = i + 1
+                    if (i == 2) break@out
+                    n += e.hp
+                    continue@retry
+                }
+                out@
+                return n
+            }
+        """.trimIndent())
+        // continue@retry, break@out
+        assertTrue(dropCallCount(out) == 2, "expected 2 drop sites:\n$out")
+    }
+
+    @Test fun `non-local return from an inlined lambda drops the owner once`() {
+        val out = irForMain("""
+            package app
+            import wolin.*
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() {} }
+
+            inline fun useIt(body: () -> ubyte): ubyte { return body() }
+
+            fun abort(): ubyte {
+                val e: own E = heapNew<E> { v -> v.hp = 9 }
+                return useIt { return e.hp }
+            }
+        """.trimIndent())
+        assertTrue(dropCallCount(out) == 1, "expected one drop on the non-local return:\n$out")
+    }
+
+    @Test fun `return to a label drops the owner declared after the label`() {
+        val out = irForMain("""
+            package app
+            import wolin.*
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() {} }
+
+            fun pick(flag: bool): ubyte {
+                var n: ubyte = 0
+                skip@
+                if (flag) {
+                    val e: own E = heapNew<E> { v -> v.hp = 1 }
+                    n = e.hp
+                    return@skip
+                }
+                return n
+            }
+        """.trimIndent())
+        assertTrue(dropCallCount(out) == 1, "expected the return@label to drop e:\n$out")
+    }
+
+    @Test fun `break and continue in an inlined lambda drop owners in the caller loop`() {
+        val out = irForMain("""
+            package app
+            import wolin.*
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() {} }
+
+            inline fun once(body: () -> unit) { body() }
+
+            fun lambdaLoop(): ubyte {
+                var n: ubyte = 0
+                for (i: ubyte in 0 until 4) {
+                    once {
+                        val e: own E = heapNew<E> { v -> v.hp = 1 }
+                        if (i == 1) continue
+                        if (i == 2) break
+                        n += e.hp
+                    }
+                }
+                return n
+            }
+        """.trimIndent())
+        // lambda body fall-through, continue, break
+        assertTrue(dropCallCount(irFunction(out, "app.main.lambdaLoop$")) == 3,
+            "expected 3 drop sites in the caller loop:\n$out")
+    }
+
+    @Test fun `own parameter of an inlined higher-order fun drops in the spliced frame`() {
+        val out = irForMain("""
+            package app
+            import wolin.*
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() {} }
+
+            inline fun consume(o: own E, body: () -> ubyte): ubyte {
+                o.hp = 3
+                return body()
+            }
+
+            fun caller(): ubyte {
+                val e: own E = heapNew<E> { v -> v.hp = 3 }
+                return consume(e) { 3 }
+            }
+        """.trimIndent())
+        // The spliced callee drops its own parameter, the moved-from caller
+        // local drops as a null no-op.
+        val caller = irFunction(out, "app.main.caller$")
+        assertTrue(dropCallCount(caller) == 2, "expected callee and caller drop sites:\n$caller")
+    }
 }

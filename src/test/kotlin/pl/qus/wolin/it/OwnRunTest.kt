@@ -149,4 +149,156 @@ class OwnRunTest {
         assertEquals(2, bytes[1], "old object drops on reassignment, new one at return")
         assertEquals(0, bytes[2] or (bytes[3] shl 8), "heap bytes used after both drops")
     }
+
+    @Test fun `break, continue, and non-local return drop owners on 6502`() {
+        val mem = runProgram("""
+            package app
+            import wolin.*
+
+            var out: ubyte[16]^0x0400
+            var drops: ubyte = 0
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() { drops++ } }
+
+            fun make(): own E { return heapNew<E> { v -> v.hp = 5 } }
+
+            fun scan(): ubyte {
+                var n: ubyte = 0
+                for (i: ubyte in 0 until 4) {
+                    val e: own E = make()
+                    if (i == 1) continue
+                    if (i == 2) break
+                    n += e.hp
+                }
+                return n
+            }
+
+            inline fun useIt(body: () -> ubyte): ubyte { return body() }
+
+            fun abort(): ubyte {
+                val e: own E = make()
+                return useIt { return e.hp }
+            }
+
+            fun main() {
+                out[0] = scan()
+                out[1] = drops
+                val before: ubyte = drops
+                out[2] = abort()
+                out[3] = drops - before
+                out[4] = heapBytesUsed().lo
+                out[5] = heapBytesUsed().hi
+                out[6] = 0x3c
+                while (true) {}
+            }
+        """.trimIndent())
+
+        val bytes = mem.take(8).map { it.toInt() and 0xff }
+        assertEquals(0x3c, bytes[6], "mem=$bytes")
+        assertEquals(5, bytes[0], "only i=0 adds before the continue and break")
+        assertEquals(3, bytes[1], "i=0 body, i=1 continue, i=2 break")
+        assertEquals(5, bytes[2], "non-local return moves e.hp")
+        assertEquals(1, bytes[3], "one drop on the non-local return")
+        assertEquals(0, bytes[4] or (bytes[5] shl 8), "heap bytes used after all drops")
+    }
+
+    @Test fun `break and continue in an inlined lambda drop owners on 6502`() {
+        val mem = runProgram("""
+            package app
+            import wolin.*
+
+            var out: ubyte[16]^0x0400
+            var drops: ubyte = 0
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() { drops++ } }
+
+            fun make(): own E { return heapNew<E> { v -> v.hp = 5 } }
+
+            inline fun once(body: () -> unit) { body() }
+
+            fun lambdaLoop(): ubyte {
+                var n: ubyte = 0
+                for (i: ubyte in 0 until 4) {
+                    once {
+                        val e: own E = make()
+                        if (i == 1) continue
+                        if (i == 2) break
+                        n += e.hp
+                    }
+                }
+                return n
+            }
+
+            fun main() {
+                out[0] = lambdaLoop()
+                out[1] = drops
+                out[2] = heapBytesUsed().lo
+                out[3] = heapBytesUsed().hi
+                out[4] = 0x8d
+                while (true) {}
+            }
+        """.trimIndent())
+
+        val bytes = mem.take(8).map { it.toInt() and 0xff }
+        assertEquals(0x8d, bytes[4], "mem=$bytes")
+        assertEquals(5, bytes[0], "only i=0 adds before the continue and break")
+        assertEquals(3, bytes[1], "i=0 lambda fall-through, i=1 continue, i=2 break")
+        assertEquals(0, bytes[2] or (bytes[3] shl 8), "heap bytes used after all drops")
+    }
+
+    @Test fun `own parameter of an inlined higher-order fun drops on 6502`() {
+        val mem = runProgram("""
+            package app
+            import wolin.*
+
+            var out: ubyte[16]^0x0400
+            var drops: ubyte = 0
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() { drops++ } }
+
+            fun make(): own E { return heapNew<E> { v -> v.hp = 90 } }
+
+            inline fun consume(o: own E, body: () -> ubyte): ubyte {
+                o.hp = 7
+                return body()
+            }
+
+            inline fun withOwn(o: own E, body: () -> ubyte): ubyte {
+                return body()
+            }
+
+            fun viaFallthrough(): ubyte {
+                val e: own E = make()
+                return consume(e) { 7 }
+            }
+
+            fun viaNonLocalReturn(): ubyte {
+                val e: own E = make()
+                return withOwn(e) { return 11 }
+            }
+
+            fun main() {
+                out[0] = viaFallthrough()
+                out[1] = drops
+                val before: ubyte = drops
+                out[2] = viaNonLocalReturn()
+                out[3] = drops - before
+                out[4] = heapBytesUsed().lo
+                out[5] = heapBytesUsed().hi
+                out[6] = 0x6e
+                while (true) {}
+            }
+        """.trimIndent())
+
+        val bytes = mem.take(8).map { it.toInt() and 0xff }
+        assertEquals(0x6e, bytes[6], "mem=$bytes")
+        assertEquals(7, bytes[0], "consume returns the field it set")
+        assertEquals(1, bytes[1], "the spliced own parameter drops")
+        assertEquals(11, bytes[2], "non-local return still returns its value")
+        assertEquals(1, bytes[3], "the spliced own parameter drops on non-local return")
+        assertEquals(0, bytes[4] or (bytes[5] shl 8), "heap bytes used after all drops")
+    }
 }

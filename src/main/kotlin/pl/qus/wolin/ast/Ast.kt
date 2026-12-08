@@ -376,6 +376,12 @@ sealed interface Ast {
          * the literal's site. Empty until the literal is checked.
          */
         var paramTypes: List<WolinType> = emptyList(),
+        /**
+         * The cleanup of each `own T` parameter, filled by the checker beside
+         * [paramTypes]; null for non-owner parameters. An inlined literal's
+         * owner parameters are spliced and dropped like a function's.
+         */
+        var paramOwnCleanups: List<OwnCleanup?> = emptyList(),
         /** Captured outer locals/params/`this`, filled by the checker. */
         var captures: List<CaptureInfo> = emptyList(),
         /** True when all captures are immutable <=2-byte values packed directly in `env_ptr`. */
