@@ -1075,10 +1075,21 @@ class TypeChecker {
     private fun sameParams(a: FunDecl, b: FunDecl): Boolean =
         a.typeParams.size == b.typeParams.size &&
             a.params.size == b.params.size &&
-            a.params.zip(b.params).all { (x, y) -> sameType(x.type, y.type) }
+            a.params.zip(b.params).all { (x, y) -> sameType(x.type, y.type) && x.isView == y.isView }
 
     /** Validates `var` / `out` parameter modifiers against [param]'s resolved type. */
     private fun validateParamModifiers(param: Param, allowOutNonStruct: Boolean) {
+        if (param.isView) {
+            if (param.isOut) {
+                throw SemaException("A borrowed view parameter cannot be out")
+            }
+            when (param.type.kind) {
+                TypeKind.UNIT, TypeKind.STRING, TypeKind.TRAIT, TypeKind.FUNCTION, TypeKind.OWN ->
+                    throw SemaException("A borrowed view parameter cannot have type ${param.type}")
+                else -> Unit
+            }
+            return
+        }
         if (param.isVar && param.type.kind != TypeKind.STRUCT) {
             throw SemaException("var parameter is only supported for struct types")
         }
@@ -1100,7 +1111,9 @@ class TypeChecker {
     /** Whether [a] and [b] share the same parameter mutability modifiers. */
     private fun sameParamModifiers(a: FunDecl, b: FunDecl): Boolean =
         a.params.size == b.params.size &&
-            a.params.zip(b.params).all { (x, y) -> x.isVar == y.isVar && x.isOut == y.isOut }
+            a.params.zip(b.params).all { (x, y) ->
+                x.isVar == y.isVar && x.isOut == y.isOut && x.isView == y.isView
+            }
 
     // ---- constant and enum resolution ------------------------------------
 
@@ -2096,6 +2109,38 @@ class TypeChecker {
         return Symbol.FunSymbol(mono, ownerPrefix)
     }
 
+    /**
+     * Declares [fn]'s parameters in [target]. A borrowed view parameter binds
+     * as a dynamic view over the caller's storage: read-only unless declared
+     * `var`, so field, element, and scalar writes go through the pointer.
+     */
+    private fun declareFunctionParams(fn: FunDecl, target: Scope) {
+        fn.params.forEach { param ->
+            val isView = param.isView
+            val isReadOnly = !param.isVar
+            val symbol = Symbol.DataSymbol(
+                param.type,
+                location = if (isView) {
+                    DynamicAddress(IntLit(0, Types.uword), param.type.kind == TypeKind.ARRAY)
+                } else param.location,
+                init = null,
+                isVal = if (isView) {
+                    isReadOnly
+                } else {
+                    !(param.type.kind == TypeKind.STRUCT && (param.isVar || param.isOut))
+                },
+                isParam = !isView,
+                isVolatile = isView,
+                isReadOnlyElements = isView && isReadOnly,
+                lambdaDepth = 1,
+                borrowDepth = currentBorrowDepth,
+            )
+            symbol.ownCleanup = param.ownCleanup
+            target.declare(param.name, symbol)
+            if (param.type.kind == TypeKind.OWN) ownership.declare(symbol)
+        }
+    }
+
     private fun checkFunction(fn: FunDecl, globals: Scope) {
         if (fn.isInterrupt) {
             if (fn.params.isNotEmpty()) {
@@ -2186,15 +2231,7 @@ class TypeChecker {
         ownership.enterFunction()
         try {
             currentLabels = collectLabels(fn.body)
-            fn.params.forEach { param ->
-                val isVal = !(param.type.kind == TypeKind.STRUCT && (param.isVar || param.isOut))
-                val symbol = Symbol.DataSymbol(
-                    param.type, param.location, null, isVal = isVal, isParam = true, lambdaDepth = 1,
-                )
-                symbol.ownCleanup = param.ownCleanup
-                functionScope.declare(param.name, symbol)
-                if (param.type.kind == TypeKind.OWN) ownership.declare(symbol)
-            }
+            declareFunctionParams(fn, functionScope)
             fn.body.forEach { checkStmt(it) }
         } finally {
             ownership.leaveFunction()
@@ -2293,15 +2330,7 @@ class TypeChecker {
         ownership.enterFunction()
         try {
             currentLabels = collectLabels(fn.body)
-            fn.params.forEach { param ->
-                val isVal = !(param.type.kind == TypeKind.STRUCT && (param.isVar || param.isOut))
-                val symbol = Symbol.DataSymbol(
-                    param.type, param.location, null, isVal = isVal, isParam = true, lambdaDepth = 1,
-                )
-                symbol.ownCleanup = param.ownCleanup
-                methodScope.declare(param.name, symbol)
-                if (param.type.kind == TypeKind.OWN) ownership.declare(symbol)
-            }
+            declareFunctionParams(fn, methodScope)
             fn.body.forEach { checkStmt(it) }
         } finally {
             ownership.leaveFunction()
@@ -3954,6 +3983,7 @@ class TypeChecker {
                 val chosenIdx = resolveOverload(callee.name, matching.map { it.value }, expr)
                 val chosen = matching[chosenIdx]
                 expr.traitSlot = chosen.index
+                expr.resolvedMethod = chosen.value
                 expr.type = chosen.value.retType ?: Types.unit
                 return expr.type
             }
@@ -4404,6 +4434,7 @@ class TypeChecker {
         expr.args.forEachIndexed { index, argument ->
             val param = params[index]
             when {
+                param.isView -> checkBorrowArg(argument, param)
                 param.type.kind == TypeKind.STRUCT -> {
                     val argumentType = checkExpr(argument, param.type, allowStruct = true)
                     if (param.isVar || param.isOut) {
@@ -4437,6 +4468,63 @@ class TypeChecker {
             }
         }
         expr.argTraitTargets = targets
+    }
+
+    /**
+     * Checks an argument auto-borrowed by `T^` / `var T^`: an owner, a struct
+     * lvalue, a field, or an array element whose address is passed. The
+     * argument is never moved.
+     */
+    private fun checkBorrowArg(argument: Expr, param: Param) {
+        val argumentType = checkExpr(argument, null, allowStruct = true)
+        val matches = when (argumentType.kind) {
+            TypeKind.OWN -> sameType(argumentType.elementType ?: Types.unit, param.type)
+            else -> assignableTo(argumentType, param.type)
+        }
+        if (!matches) {
+            throw SemaException("Attempt reassign ${param.type} $argumentType")
+        }
+        when {
+            argumentType.kind == TypeKind.OWN -> {
+                if (argument !is VarRef) {
+                    throw SemaException("Borrow argument must be an owned variable, not a temporary owner")
+                }
+            }
+            argument is VarRef -> {
+                val symbol = resolved[argument] as? Symbol.DataSymbol
+                if (symbol?.constValue != null || symbol?.enumValue != null) {
+                    throw SemaException("Borrow argument must be a variable, field, or array element")
+                }
+            }
+            argument is MemberAccess -> {
+                if (argument.enumValue != null) {
+                    throw SemaException("Borrow argument must be a variable, field, or array element")
+                }
+            }
+            argument is ArrayAccess || argument is ThisRef -> Unit
+            else -> throw SemaException("Borrow argument must be a variable, field, or array element")
+        }
+        // An owner's `val` binding is immutable but its object is not; every
+        // other val root, val field, or read-only view rejects a `var` borrow.
+        if (param.isVar && argumentType.kind != TypeKind.OWN) {
+            valRootOf(argument)?.let {
+                throw SemaException("Cannot pass val $it to mutable var view parameter")
+            }
+            valFieldOf(argument)?.let {
+                throw SemaException("Cannot pass val field ${it.name} to mutable var view parameter")
+            }
+            if (argument is VarRef) {
+                val symbol = resolved[argument] as? Symbol.DataSymbol
+                if (symbol?.isVal == true) {
+                    throw SemaException("Cannot pass val ${argument.name} to mutable var view parameter")
+                }
+                if (symbol?.isReadOnlyElements == true) {
+                    throw SemaException(
+                        "Cannot pass read-only view ${argument.name} to mutable var view parameter",
+                    )
+                }
+            }
+        }
     }
 
     /** Validates that [argument] is mutable struct storage matching [param]. */

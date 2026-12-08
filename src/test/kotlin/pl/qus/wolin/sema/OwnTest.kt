@@ -454,6 +454,90 @@ class OwnTest {
         )
     }
 
+    @Test fun `borrow parameters accept owners and struct lvalues without moving`() {
+        check(program("""
+            fun peek(e: E^): ubyte { return e.hp }
+            fun damage(var e: E^, n: ubyte) { e.hp -= n }
+            fun main() {
+                val a: own E = mk()
+                damage(a, 1)
+                val x: ubyte = peek(a)
+                f(a)
+            }
+        """))
+    }
+
+    @Test fun `borrow parameters accept fields and array elements`() {
+        check(program("""
+            fun bump(var v: ubyte^) { v += 1 }
+            fun read(v: ubyte^): ubyte { return v }
+            fun main() {
+                var s: E
+                bump(s.hp)
+                var arr: ubyte[4] = [1, 2, 3, 4]
+                bump(arr[1])
+                val x: ubyte = read(s.hp) + read(arr[1])
+            }
+        """))
+    }
+
+    @Test fun `a var borrow rejects a val root and a read-only view`() {
+        rejects(program("""
+            fun bump(var v: ubyte^) { v += 1 }
+            fun main() {
+                val n: ubyte = 1
+                bump(n)
+            }
+        """), "Cannot pass val n")
+
+        rejects(program("""
+            fun damage(var e: E^, n: ubyte) { e.hp -= n }
+            fun forward(e: E^) { damage(e, 1) }
+            fun main() {}
+        """), "Cannot pass val e")
+    }
+
+    @Test fun `a read-only borrow rejects writes`() {
+        rejects(program("""
+            fun peek(v: ubyte^): ubyte {
+                v = 1
+                return v
+            }
+            fun main() {}
+        """), "Cannot assign to val v")
+    }
+
+    @Test fun `a borrow rejects non-lvalue and temporary owner arguments`() {
+        rejects(program("""
+            fun peek(e: E^): ubyte { return e.hp }
+            fun main() {
+                val x: ubyte = peek(mk())
+            }
+        """), "owned variable")
+
+        rejects(program("""
+            fun read(v: ubyte^): ubyte { return v }
+            fun main() {
+                val x: ubyte = read(1)
+            }
+        """), "variable, field, or array element")
+    }
+
+    @Test fun `an escaping closure cannot capture a borrow parameter`() {
+        rejects(program("""
+            fun escape(e: E^): () -> ubyte { return { e.hp } }
+            fun main() {}
+        """), "escape")
+    }
+
+    @Test fun `an inlined closure may use a borrow parameter`() {
+        check(program("""
+            inline fun runBody(body: () -> ubyte): ubyte { return body() }
+            fun peek(e: E^): ubyte { return runBody { e.hp } }
+            fun main() {}
+        """))
+    }
+
     @Test fun `a terminating return tail in an inline lambda is accepted`() {
         check(program("""
             inline fun take(body: () -> own E): own E { return body() }

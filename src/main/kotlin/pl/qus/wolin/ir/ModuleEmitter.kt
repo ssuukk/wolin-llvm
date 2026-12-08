@@ -107,7 +107,7 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
         for (fn in (program.functions + program.monomorphizedFunctions)) {
             if (fn.typeParams.isNotEmpty()) continue
             val params = fn.params.map {
-                IrValue("%${it.name}", TypeMapper.irParam(it.type, it.isOut))
+                IrValue("%${it.name}", TypeMapper.irParam(it.type, it.isOut, it.isView))
             }
             if (fn.isExternal) {
                 // An external function's body lives outside the program, so
@@ -158,7 +158,7 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
             for (fn in impl.methods) {
                 val self = IrValue("%this", IrType.Ptr)
                 val params = listOf(self) + fn.params.map {
-                    IrValue("%${it.name}", TypeMapper.irParam(it.type, it.isOut))
+                    IrValue("%${it.name}", TypeMapper.irParam(it.type, it.isOut, it.isView))
                 }
                 b.startFunction(
                     Mangler.methodSymbol(mangledPrefix, fn),
@@ -424,7 +424,7 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
         for ((name, fn) in foreign) {
             val ret = TypeMapper.irReturn(fn.retType ?: Types.unit).llvmName()
             val params = fn.params.joinToString(", ") { p ->
-                val paramType = TypeMapper.irParam(p.type, p.isOut)
+                val paramType = TypeMapper.irParam(p.type, p.isOut, p.isView)
                 "${paramType.llvmName()} %${p.name}"
             }
             constants += "declare $ret @\"$name\"($params)"
@@ -436,7 +436,7 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
             val fn = binding.decl
             val ret = TypeMapper.irReturn(fn.retType ?: Types.unit).llvmName()
             val params = (listOf("ptr %this") + fn.params.map { p ->
-                "${TypeMapper.irParam(p.type, p.isOut).llvmName()} %${p.name}"
+                "${TypeMapper.irParam(p.type, p.isOut, p.isView).llvmName()} %${p.name}"
             }).joinToString(", ")
             constants += "declare $ret @\"${Mangler.methodSymbol(binding.prefix, fn)}\"($params)"
         }

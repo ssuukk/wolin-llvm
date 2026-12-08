@@ -423,10 +423,20 @@ class AstBuilder(private val baseDir: Path? = null) {
             )
         }
         val info = buildType(param.type())
-        if (info.isView) {
-            throw SemaException("Borrowed view type T^ is only allowed as a lambda parameter type", ctx.start.line)
+        if (info.isView && isOut) {
+            throw SemaException(
+                "Parameter ${param.simpleIdentifier().text} cannot combine out with a borrowed view",
+                ctx.start.line,
+            )
         }
-        return Param(param.simpleIdentifier().text, info.type, info.location, isOut = isOut, isVar = isVar)
+        return Param(
+            param.simpleIdentifier().text,
+            info.type,
+            info.location,
+            isOut = isOut,
+            isVar = isVar,
+            isView = info.isView,
+        )
     }
 
     private fun buildFunctionBody(ctx: KotlinParser.FunctionBodyContext?): List<Stmt> {

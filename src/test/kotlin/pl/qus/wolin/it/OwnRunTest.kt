@@ -81,6 +81,116 @@ class OwnRunTest {
         assertEquals(0, bytes[2] or (bytes[3] shl 8), "heap bytes used after drop")
     }
 
+    @Test fun `borrow parameters mutate and read an owner, which drops once at scope exit`() {
+        val mem = runProgram("""
+            package app
+            import wolin.*
+
+            var out: ubyte[16]^0x0400
+            var drops: ubyte = 0
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() { drops++ } }
+
+            fun make(): own E { return heapNew<E> { v -> v.hp = 90 } }
+            fun damage(var e: E^, n: ubyte) { e.hp -= n }
+            fun peek(e: E^): ubyte { return e.hp }
+
+            fun run(): ubyte {
+                val e: own E = make()
+                damage(e, 10)
+                return peek(e)
+            }
+
+            fun main() {
+                out[0] = run()
+                out[1] = drops
+                out[2] = heapBytesUsed().lo
+                out[3] = heapBytesUsed().hi
+                out[4] = 0x77
+                while (true) {}
+            }
+        """.trimIndent())
+
+        val bytes = mem.take(8).map { it.toInt() and 0xff }
+        assertEquals(0x77, bytes[4], "mem=$bytes")
+        assertEquals(80, bytes[0], "damage subtracts 10 from 90")
+        assertEquals(1, bytes[1], "drop count")
+        assertEquals(0, bytes[2] or (bytes[3] shl 8), "heap bytes used after drop")
+    }
+
+    @Test fun `an owner borrowed twice stays usable and then moves and drops once`() {
+        val mem = runProgram("""
+            package app
+            import wolin.*
+
+            var out: ubyte[16]^0x0400
+            var drops: ubyte = 0
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() { drops++ } }
+
+            fun make(): own E { return heapNew<E> { v -> v.hp = 90 } }
+            fun peek(e: E^): ubyte { return e.hp }
+
+            fun run(): ubyte {
+                val a: own E = make()
+                val x: ubyte = peek(a) + peek(a)
+                val b: own E = a
+                return x
+            }
+
+            fun main() {
+                out[0] = run()
+                out[1] = drops
+                out[2] = heapBytesUsed().lo
+                out[3] = heapBytesUsed().hi
+                out[4] = 0x88
+                while (true) {}
+            }
+        """.trimIndent())
+
+        val bytes = mem.take(8).map { it.toInt() and 0xff }
+        assertEquals(0x88, bytes[4], "mem=$bytes")
+        assertEquals(180, bytes[0], "two reads of hp")
+        assertEquals(1, bytes[1], "the moved owner drops once")
+        assertEquals(0, bytes[2] or (bytes[3] shl 8), "heap bytes used after drop")
+    }
+
+    @Test fun `borrow parameters mutate struct fields and array elements`() {
+        val mem = runProgram("""
+            package app
+            import wolin.*
+
+            var out: ubyte[16]^0x0400
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() {} }
+
+            fun bump(var v: ubyte^) { v += 1 }
+            fun read(v: ubyte^): ubyte { return v }
+
+            fun run(): ubyte {
+                var s: E
+                s.hp = 10
+                bump(s.hp)
+                var arr: ubyte[4] = [5, 0, 0, 0]
+                bump(arr[0])
+                return read(s.hp) + read(arr[0])
+            }
+
+            fun main() {
+                out[0] = run()
+                out[1] = 0x99
+                while (true) {}
+            }
+        """.trimIndent())
+
+        val bytes = mem.take(4).map { it.toInt() and 0xff }
+        assertEquals(0x99, bytes[1], "mem=$bytes")
+        assertEquals(17, bytes[0], "field 11 plus element 6")
+    }
+
     @Test fun `impl method own parameter drops exactly once and does not crash the compiler`() {
         val mem = runProgram("""
             package app

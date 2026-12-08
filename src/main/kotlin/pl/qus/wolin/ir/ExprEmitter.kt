@@ -265,6 +265,7 @@ class ExprEmitter(
     }
 
     private fun lvaluePtr(t: Expr): IrValue = when (t) {
+        is ThisRef -> stmt.thisValue ?: error("this outside an impl method")
         is VarRef -> {
             if (t.type.kind == TypeKind.STRING || t.type.kind == TypeKind.ARRAY ||
                 t.type.kind == TypeKind.TRAIT || t.type.kind == TypeKind.FUNCTION
@@ -1352,7 +1353,7 @@ class ExprEmitter(
             val wrapperName = fnWrapperName(targetSymbol)
             val envParam = IrValue("%__env", IrType.Ptr)
             val userParams = decl.params.map { p ->
-                IrValue("%${p.name}", TypeMapper.irParam(p.type, p.isOut))
+                IrValue("%${p.name}", TypeMapper.irParam(p.type, p.isOut, p.isView))
             }
             val retType = TypeMapper.irReturn(decl.retType ?: Types.unit)
             builder.startFunction(wrapperName, retType, listOf(envParam) + userParams)
@@ -1835,7 +1836,13 @@ class ExprEmitter(
      * coerced from a struct/subtrait, an lvalue pointer for `out`, or the struct
      * storage pointer for struct parameters.
      */
-    private fun emitCallArg(call: Call, index: Int, arg: Expr, isOut: Boolean = false): IrValue {
+    private fun emitCallArg(
+        call: Call,
+        index: Int,
+        arg: Expr,
+        isOut: Boolean = false,
+        isBorrow: Boolean = false,
+    ): IrValue {
         val traitTarget = call.argTraitTargets.getOrNull(index)
         if (traitTarget != null) {
             val cell = stmt.traitArgCellFor(call, index)
@@ -1844,6 +1851,10 @@ class ExprEmitter(
             return cell
         }
         return when {
+            // A borrow passes the object's address, never a move. An owner
+            // evaluates to its handle; struct storage, a field, an element,
+            // and a dynamic view yield their address.
+            isBorrow -> if (arg.type.kind == TypeKind.OWN) emit(arg) else lvaluePtr(arg)
             isOut -> lvaluePtr(arg)
             arg.type.kind == TypeKind.STRUCT -> structBase(arg)
             arg.type.kind == TypeKind.OWN -> emitMove(arg)
@@ -1868,7 +1879,13 @@ class ExprEmitter(
                 forwardedLambdas[index] = fwd
             } else {
                 val isOut = param?.isOut == true
-                valueArgs[index] = emitCallArg(call, index, arg, isOut = isOut)
+                valueArgs[index] = emitCallArg(
+                    call,
+                    index,
+                    arg,
+                    isOut = isOut,
+                    isBorrow = param?.isView == true,
+                )
             }
         }
         return stmt.emitInlinedCall(call, fn, valueArgs, lambdaArgs, forwardedLambdas)
@@ -1893,7 +1910,11 @@ class ExprEmitter(
                 "getelementptr i8, ptr ${vtable.name}, i16 ${e.traitSlot * 2}",
             )
             val fn = b.instr(IrType.Ptr, "load ptr, ptr ${entry.name}")
-            val args = listOf(data) + e.args.mapIndexed { index, arg -> emitCallArg(e, index, arg) }
+            val traitParams = e.resolvedMethod?.params
+            val args = listOf(data) + e.args.mapIndexed { index, arg ->
+                val param = traitParams?.getOrNull(index)
+                emitCallArg(e, index, arg, isOut = param?.isOut == true, isBorrow = param?.isView == true)
+            }
             // A trait-returning method hands back a packed cell, like any
             // other trait-returning call.
             if (e.type.kind == TypeKind.TRAIT || e.type.kind == TypeKind.FUNCTION) {
@@ -1909,7 +1930,10 @@ class ExprEmitter(
         if (method != null) {
             val member = e.callee as? MemberAccess ?: throw error("Method call without a receiver")
             val self = structBase(member.receiver)
-            val args = listOf(self) + e.args.mapIndexed { index, arg -> emitCallArg(e, index, arg) }
+            val args = listOf(self) + e.args.mapIndexed { index, arg ->
+                val param = method.params.getOrNull(index)
+                emitCallArg(e, index, arg, isOut = param?.isOut == true, isBorrow = param?.isView == true)
+            }
             return callWithResult(e, Mangler.methodSymbol(e.methodPrefix, method), args)
         }
         val callee = e.callee as? VarRef ?: throw error("Unsupported call target")
@@ -1934,7 +1958,8 @@ class ExprEmitter(
         }
         val funParams = (symbol as? Symbol.FunSymbol)?.decl?.params
         val args = e.args.mapIndexed { index, arg ->
-            emitCallArg(e, index, arg, isOut = funParams?.getOrNull(index)?.isOut == true)
+            val param = funParams?.getOrNull(index)
+            emitCallArg(e, index, arg, isOut = param?.isOut == true, isBorrow = param?.isView == true)
         }
         return when (symbol) {
             is Symbol.FunSymbol -> callWithResult(

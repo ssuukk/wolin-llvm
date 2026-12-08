@@ -252,6 +252,22 @@ class StmtEmitter(
     fun activeModulePrefix(): String = currentModulePrefix.ifEmpty { expr.prefix }
 
     /**
+     * Declares [fn]'s parameters in the current frame. A borrowed view
+     * parameter arrives as the object's address, so it binds as a
+     * [VarStorage.Dynamic] over that pointer. Methods carry the hidden
+     * receiver first, hence the [thisValue] offset.
+     */
+    private fun declareFunctionParams(params: List<IrValue>, fn: FunDecl, thisValue: IrValue?) {
+        params.forEach { vars.declare(it.name.removePrefix("%"), VarStorage.Param(it)) }
+        val offset = if (thisValue != null) 1 else 0
+        fn.params.forEachIndexed { index, param ->
+            if (!param.isView) return@forEachIndexed
+            val value = params.getOrNull(index + offset) ?: return@forEachIndexed
+            vars.declare(param.name, VarStorage.Dynamic(value))
+        }
+    }
+
+    /**
      * Prepares the function: records file-scope variables and parameters,
      * allocates a stack slot for every local (all `alloca`s sit at the top of
      * `entry`, in source order), emits the body, and closes off the last
@@ -316,7 +332,7 @@ class StmtEmitter(
         // Keep level 0 strictly for globals so inline higher-order frames
         // can isolate parameters without picking up caller parameters.
         vars.push()
-        params.forEach { vars.declare(it.name.removePrefix("%"), VarStorage.Param(it)) }
+        declareFunctionParams(params, fn, thisValue)
 
         allocateFrameSlots(fn.body, activeSlotFrame)
 
@@ -377,7 +393,7 @@ class StmtEmitter(
                 }
             }
             // Lambda parameters shadow outer captures of the same name.
-            params.forEach { vars.declare(it.name.removePrefix("%"), VarStorage.Param(it)) }
+            declareFunctionParams(params, fn, thisValue)
         }
 
         withDeferBlock {
@@ -1729,8 +1745,11 @@ class StmtEmitter(
                 paramBindings[param.name] = VarStorage.Owned(slot)
                 ownParamDrops += Triple(param, slot, cleanup)
             } else {
-                paramBindings[param.name] =
-                    if (param.isOut) VarStorage.Local(value, isVolatile = false) else VarStorage.Param(value)
+                paramBindings[param.name] = when {
+                    param.isView -> VarStorage.Dynamic(value)
+                    param.isOut -> VarStorage.Local(value, isVolatile = false)
+                    else -> VarStorage.Param(value)
+                }
             }
         }
 

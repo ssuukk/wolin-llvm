@@ -133,6 +133,58 @@ class OwnIrTest {
         return ir.substring(start.range.first, end)
     }
 
+    @Test fun `borrow parameter is a ptr passed without a move and read through a dynamic base`() {
+        val out = irForMain("""
+            package app
+            import wolin.*
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() {} }
+
+            fun damage(var e: E^, n: ubyte) { e.hp -= n }
+            fun peek(e: E^): ubyte { return e.hp }
+
+            fun run(): ubyte {
+                val e: own E = heapNew<E> { v -> v.hp = 90 }
+                damage(e, 10)
+                return peek(e)
+            }
+        """.trimIndent())
+        val damage = irFunction(out, "app.main.damage\$S1_E\$u8")
+        assertTrue(damage.contains("ptr %e"), "borrow parameter must arrive as a pointer:\n$damage")
+        assertTrue(
+            damage.contains("getelementptr i8, ptr %e"),
+            "field access must use the pointer as the dynamic base:\n$damage",
+        )
+        val run = irFunction(out, "app.main.run\$")
+        assertTrue(
+            !run.contains("store ptr null"),
+            "borrowing an owner must not move it:\n$run",
+        )
+        assertTrue(dropCallCount(run) == 1, "the borrowed owner still drops once:\n$run")
+    }
+
+    @Test fun `borrow parameter of an inlined function binds as a dynamic view`() {
+        val out = irForMain("""
+            package app
+            import wolin.*
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() {} }
+
+            inline fun addTo(var e: E^, body: () -> unit) { e.hp += 1; body() }
+
+            fun run(): ubyte {
+                val e: own E = heapNew<E> { v -> v.hp = 90 }
+                addTo(e) {}
+                return e.hp
+            }
+        """.trimIndent())
+        val run = irFunction(out, "app.main.run\$")
+        assertTrue(!run.contains("store ptr null"), "inlined borrow must not move the owner:\n$run")
+        assertTrue(dropCallCount(run) == 1, "the owner still drops once:\n$run")
+    }
+
     @Test fun `break and continue drop the owner on each loop exit`() {
         val out = irForMain("""
             package app

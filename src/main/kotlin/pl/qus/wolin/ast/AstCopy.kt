@@ -30,7 +30,7 @@ internal fun substituteFunDecl(
         val subLoc = (p.location as? DynamicAddress)?.let {
             DynamicAddress(copyExpr(it.expr, typeMap), subType.kind == TypeKind.ARRAY)
         } ?: p.location
-        Param(p.name, subType, subLoc, isOut = p.isOut, isVar = p.isVar)
+        Param(p.name, subType, subLoc, isOut = p.isOut, isVar = p.isVar, isView = p.isView)
     },
     retType = decl.retType?.let { substituteType(it, typeMap) },
     body = decl.body.map { copyStmt(it, typeMap) },

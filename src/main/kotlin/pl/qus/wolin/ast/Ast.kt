@@ -283,6 +283,8 @@ sealed interface Ast {
         val location: Location?,
         val isOut: Boolean = false,
         val isVar: Boolean = false,
+        /** A borrowed view parameter `T^`; [isVar] selects `var T^` over read-only `T^`. */
+        val isView: Boolean = false,
     ) : Ast {
         /** The cleanup of an `own T` parameter, resolved by the checker. */
         var ownCleanup: OwnCleanup? = null
