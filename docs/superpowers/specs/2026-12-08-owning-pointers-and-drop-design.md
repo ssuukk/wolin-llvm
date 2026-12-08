@@ -218,7 +218,7 @@ kind: statement-defer or drop-handle.
 
 ## 7. Diagnostics (new)
 
-- `own T requires an initializer`
+- `An own local declaration requires an initializer`
 - `own T must be bound to a local variable` (temporary/statement use)
 - `own T is not allowed in <struct fields|arrays|globals|non-inlined closures>`
 - `own T is not allowed in an interrupt handler`

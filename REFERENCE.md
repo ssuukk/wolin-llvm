@@ -559,8 +559,9 @@ val frame2: ubyte[] = incbin("sprites.bin", 64, 64)          // 64-byte subrange
 A `struct` is a named packed layout. It is storage, not a first-class value:
 fields are readable and writable, and a struct may be passed by reference as a
 function or method parameter, but the struct itself cannot be copied, returned,
-compared, or allocated on a heap. `own T` (`heapNew<T>`) is the only way to
-place struct storage on the heap.
+compared, or allocated by value. `own T` (`heapNew<T>`) is the owning route to
+heap storage; `heapAllocFor<T>()` (or `heapAlloc(sizeOf<T>())`) with
+`heapRead`/`heapWrite` is the non-owning, collection-backed route.
 
 ```kotlin
 struct Point {
