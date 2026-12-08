@@ -139,6 +139,11 @@ class TypeChecker {
         IdentityHashMap<FunDecl, Boolean>(),
     )
 
+    /** Functions that promote a capturing closure to a heap-allocated environment. */
+    private val closureHeapUsers = java.util.Collections.newSetFromMap(
+        IdentityHashMap<FunDecl, Boolean>(),
+    )
+
     /** `drop` methods of the `Drop` trait: calling one releases an owner. */
     private val dropMethods = java.util.Collections.newSetFromMap(
         IdentityHashMap<FunDecl, Boolean>(),
@@ -191,6 +196,7 @@ class TypeChecker {
         callEdges.clear()
         ownUsingFuns.clear()
         freeClosureUsers.clear()
+        closureHeapUsers.clear()
         dropMethods.clear()
         ownership.reset()
         // The whole-program view: each file is checked in its own scope, so
@@ -925,7 +931,9 @@ class TypeChecker {
                     prefix = fileScope.mangledPrefix,
                     traitNames = directTraits.map { it.name },
                 )
-                if (binding.name == "drop" && "Drop" in binding.traitNames && binding.decl.params.isEmpty()) {
+                if (binding.name == "drop" && binding.decl.params.isEmpty() &&
+                    allTraits.any { it.name == "Drop" }
+                ) {
                     dropMethods.add(binding.decl)
                 }
                 overloads += binding
@@ -4046,12 +4054,13 @@ class TypeChecker {
                 expr.traitSlot = chosen.index
                 expr.resolvedMethod = chosen.value
                 recordCallEdge(chosen.value)
-                // A dynamic trait call can reach any impl's body.
+                // A dynamic trait call can reach any impl of the receiver trait,
+                // including impls of its sub-traits.
                 receiverType.traitName?.let { traitName ->
                     methodBindings.filter { binding ->
                         binding.name == chosen.value.name &&
                             binding.decl.params.size == chosen.value.params.size &&
-                            traitName in binding.traitNames
+                            binding.traitNames.any { bindingTrait -> isSubTrait(bindingTrait, traitName) }
                     }.forEach { binding -> recordCallEdge(binding.decl) }
                 }
                 expr.type = chosen.value.retType ?: Types.unit
@@ -4553,6 +4562,11 @@ class TypeChecker {
                 if (!visited.add(fn)) continue
                 // External bodies are not visible; a call to one is assumed safe.
                 if (fn.isExternal) continue
+                if (fn in closureHeapUsers) {
+                    throw SemaException(
+                        "heap allocation is not allowed in an interrupt handler (allocates a closure environment)",
+                    )
+                }
                 if (fn in freeClosureUsers) {
                     throw SemaException(
                         "heap allocation is not allowed in an interrupt handler (calls freeClosure)",
@@ -5207,6 +5221,7 @@ class TypeChecker {
         val rt = heapClosureRuntime ?: resolveHeapClosureRuntimeOrNull()
             ?: throw SemaException("Capturing lambda cannot $reason (requires stdlib/wolin/heap.wtk)")
         heapClosureRuntime = rt
+        currentCheckingFun?.let { closureHeapUsers.add(it) }
 
         for (lit in candidates) {
             lit.isHeapEnv = true

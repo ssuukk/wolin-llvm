@@ -607,6 +607,92 @@ class OwnTest {
         external fun <T> __ownFromUword(addr: uword): own T
     """.trimIndent()
 
+    private val closureRuntimeStubs = """
+        external fun __closureAllocEnv(totalBytes: uword): uword
+        external fun __closureFreeEnv(env: uword)
+        external fun __closureBoxAlloc(payloadBytes: uword): uword
+        external fun __closureBoxRetain(boxPtr: uword)
+        external fun __closureBoxRelease(boxPtr: uword)
+    """.trimIndent()
+
+    @Test fun `an interrupt handler cannot store an escaping capturing closure`() {
+        rejects(closureRuntimeStubs + """
+
+            var cb: (ubyte) -> ubyte
+            interrupt fun irq() {
+                var k: ubyte = 0
+                cb = { x -> k + x }
+            }
+            fun main() {}
+        """.trimIndent(), "heap allocation is not allowed in an interrupt handler")
+    }
+
+    @Test fun `an interrupt handler cannot call a helper that installs a closure`() {
+        rejects(closureRuntimeStubs + """
+
+            var cb: (ubyte) -> ubyte
+            fun install() {
+                var k: ubyte = 1
+                cb = { x -> k + x }
+            }
+            interrupt fun irq() { install() }
+            fun main() {}
+        """.trimIndent(), "heap allocation is not allowed in an interrupt handler")
+    }
+
+    @Test fun `an interrupt handler cannot call freeClosure`() {
+        rejects(closureRuntimeStubs + """
+
+            fun escape(): () -> ubyte { return { 1 } }
+            interrupt fun irq() {
+                val cb: () -> ubyte = escape()
+                freeClosure(cb)
+            }
+            fun main() {}
+        """.trimIndent(), "heap allocation is not allowed in an interrupt handler")
+    }
+
+    @Test fun `an interrupt handler may call a pure helper`() {
+        check("""
+            fun helper(): ubyte { return 7 }
+            interrupt fun irq() { val n: ubyte = helper() }
+            fun main() {}
+        """.trimIndent())
+    }
+
+    @Test fun `an interrupt handler cannot reach an allocating sub-trait impl`() {
+        rejects("""
+            external fun heapAlloc(bytes: uword): uword
+            trait Reader { fun read(): ubyte }
+            trait IoS : Reader {}
+            struct F { var n: ubyte }
+            impl F : IoS {
+                fun read(): ubyte {
+                    val p: uword = heapAlloc(4)
+                    return 1
+                }
+            }
+            fun dispatch(r: Reader): ubyte { return r.read() }
+            interrupt fun irq() {
+                var f: F
+                val x: ubyte = dispatch(f)
+            }
+            fun main() {}
+        """.trimIndent(), "heap allocation is not allowed in an interrupt handler")
+    }
+
+    @Test fun `an interrupt handler cannot call drop inherited from an ancestor trait`() {
+        rejects("""
+            trait Drop { fun drop() {} }
+            trait Base : Drop {}
+            struct S { var n: ubyte }
+            impl S : Base {}
+            var s: S
+            interrupt fun irq() { s.drop() }
+            fun main() {}
+        """.trimIndent(), "heap allocation is not allowed in an interrupt handler")
+    }
+
     @Test fun `an interrupt handler cannot call heapAlloc directly`() {
         rejects("""
             external fun heapAlloc(bytes: uword): uword
