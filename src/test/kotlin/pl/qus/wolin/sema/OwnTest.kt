@@ -497,6 +497,47 @@ class OwnTest {
         """), "Cannot pass val e")
     }
 
+    @Test fun `overload resolution applies borrow argument checks`() {
+        rejects("""
+            fun bump(var v: ubyte^) { v += 1 }
+            fun bump(flag: bool) { }
+            fun main() {
+                val n: ubyte = 1
+                bump(n)
+            }
+        """.trimIndent(), "Cannot pass val n")
+
+        rejects("""
+            fun bump(var v: ubyte^) { v += 1 }
+            fun bump(flag: bool) { }
+            fun main() {
+                bump(1)
+            }
+        """.trimIndent(), "variable, field, or array element")
+
+        check("""
+            fun bump(var v: ubyte^) { v += 1 }
+            fun bump(flag: bool) { }
+            fun main() {
+                var n: ubyte = 1
+                bump(n)
+            }
+        """.trimIndent())
+    }
+
+    @Test fun `impl methods accept borrow parameters`() {
+        check("""
+            struct S { var n: ubyte }
+            impl S { fun bump(var v: ubyte^) { v += 1 } }
+            fun main() {
+                var s: S
+                var x: ubyte = 1
+                s.bump(s.n)
+                s.bump(x)
+            }
+        """.trimIndent())
+    }
+
     @Test fun `a read-only borrow rejects writes`() {
         rejects(program("""
             fun peek(v: ubyte^): ubyte {

@@ -191,6 +191,35 @@ class OwnRunTest {
         assertEquals(17, bytes[0], "field 11 plus element 6")
     }
 
+    @Test fun `impl method borrow parameter targets the borrowed storage, not the receiver`() {
+        val mem = runProgram("""
+            package app
+            import wolin.*
+
+            var out: ubyte[16]^0x0400
+
+            struct S { var n: ubyte }
+            impl S { fun bump(var v: ubyte^) { v += 1 } }
+
+            fun main() {
+                var s: S
+                s.n = 5
+                s.bump(s.n)
+                var x: ubyte = 20
+                s.bump(x)
+                out[0] = s.n
+                out[1] = x
+                out[2] = 0xAA
+                while (true) {}
+            }
+        """.trimIndent())
+
+        val bytes = mem.take(4).map { it.toInt() and 0xff }
+        assertEquals(0xAA, bytes[2], "mem=$bytes")
+        assertEquals(6, bytes[0], "the field increments in place")
+        assertEquals(21, bytes[1], "the local increments in place, not the receiver")
+    }
+
     @Test fun `impl method own parameter drops exactly once and does not crash the compiler`() {
         val mem = runProgram("""
             package app

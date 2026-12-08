@@ -150,7 +150,7 @@ class OwnIrTest {
                 return peek(e)
             }
         """.trimIndent())
-        val damage = irFunction(out, "app.main.damage\$S1_E\$u8")
+        val damage = irFunction(out, "app.main.damage\$view_S1_E\$u8")
         assertTrue(damage.contains("ptr %e"), "borrow parameter must arrive as a pointer:\n$damage")
         assertTrue(
             damage.contains("getelementptr i8, ptr %e"),
@@ -183,6 +183,47 @@ class OwnIrTest {
         val run = irFunction(out, "app.main.run\$")
         assertTrue(!run.contains("store ptr null"), "inlined borrow must not move the owner:\n$run")
         assertTrue(dropCallCount(run) == 1, "the owner still drops once:\n$run")
+    }
+
+    @Test fun `overloads differing only in borrow-ness emit distinct symbols`() {
+        val out = irForMain("""
+            package app
+            import wolin.*
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() {} }
+
+            fun same(e: E): ubyte { return e.hp }
+            fun same(e: E^): ubyte { return e.hp }
+
+            fun main() {}
+        """.trimIndent())
+        assertTrue(out.contains("@\"app.main.same\$S1_E\""), "plain struct overload missing:\n$out")
+        assertTrue(out.contains("@\"app.main.same\$view_S1_E\""), "borrow overload missing:\n$out")
+    }
+
+    @Test fun `inlined scalar borrow parameter is a dynamic view, not a plain parameter`() {
+        val out = irForMain("""
+            package app
+            import wolin.*
+
+            inline fun addTo(var v: ubyte^, body: () -> unit) { v += 1; v += 1; body() }
+
+            fun run(): ubyte {
+                var n: ubyte = 5
+                addTo(n) {}
+                return n
+            }
+        """.trimIndent())
+        val run = irFunction(out, "app.main.run\$")
+        assertTrue(
+            Regex("add i8").findAll(run).count() >= 2,
+            "both increments must go through the borrowed scalar:\n$run",
+        )
+        assertTrue(
+            Regex("store volatile i8").findAll(run).count() >= 2,
+            "writes must target the dynamic view storage:\n$run",
+        )
     }
 
     @Test fun `break and continue drop the owner on each loop exit`() {

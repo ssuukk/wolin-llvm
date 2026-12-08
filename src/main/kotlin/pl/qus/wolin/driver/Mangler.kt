@@ -71,7 +71,11 @@ object Mangler {
     fun signatureTag(decl: FunDecl): String =
         decl.params.joinToString("$") {
             val tag = typeTag(it.type)
-            if (it.isOut) "out_$tag" else tag
+            when {
+                it.isOut -> "out_$tag"
+                it.isView -> "view_$tag"
+                else -> tag
+            }
         }
 
     /** Base symbol name (without file prefix) for free function [decl]. */

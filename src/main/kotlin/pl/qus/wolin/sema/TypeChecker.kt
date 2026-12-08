@@ -4411,8 +4411,15 @@ class TypeChecker {
             (argType.kind == TypeKind.STRUCT || (argType.kind == TypeKind.TRAIT && argType.traitName != paramType.traitName))
         ) paramType else null
 
-    /** Enforces `var`/`out` storage mutability rules on an already-typed argument [arg] for [param]. */
+    /**
+     * Enforces borrow source, move, and `var`/`out` storage rules on an
+     * already-typed argument [arg] for [param].
+     */
     private fun checkChosenParamArg(arg: Expr, param: Param) {
+        if (param.isView) {
+            checkBorrowArg(arg, param)
+            return
+        }
         if (param.type.kind == TypeKind.OWN) {
             validateOwnMoveSource(arg)
             moveOwnValue(arg)
