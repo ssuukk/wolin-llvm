@@ -4432,8 +4432,12 @@ class TypeChecker {
 
         fun matchesExact(fn: FunDecl): Boolean = expr.args.indices.all { i ->
             val arg = expr.args[i]
-            val pType = fn.params[i].type
-            if (arg is FunctionLit) matchesLambda(arg, pType) else sameType(argTypes[i]!!, pType)
+            val param = fn.params[i]
+            if (arg is FunctionLit) {
+                matchesLambda(arg, param.type)
+            } else {
+                exactParamMatch(argTypes[i]!!, param)
+            }
         }
 
         val exact = arityIndices.filter { matchesExact(candidates[it]) }
@@ -4457,11 +4461,11 @@ class TypeChecker {
 
         fun matchesContextual(fn: FunDecl): Boolean = expr.args.indices.all { i ->
             val arg = expr.args[i]
-            val pType = fn.params[i].type
+            val param = fn.params[i]
             when {
-                isContextualIntLiteral(arg) -> pType.isInteger && fits(literalValue(arg), pType)
-                arg is FunctionLit -> matchesLambda(arg, pType)
-                else -> isAssignable(argTypes[i]!!, pType)
+                isContextualIntLiteral(arg) -> param.type.isInteger && fits(literalValue(arg), param.type)
+                arg is FunctionLit -> matchesLambda(arg, param.type)
+                else -> contextualParamMatch(argTypes[i]!!, param)
             }
         }
 
@@ -4636,17 +4640,30 @@ class TypeChecker {
     }
 
     /**
+     * Exact overload match for [param]: an `own T` argument also matches a
+     * `T^` parameter by auto-borrow.
+     */
+    private fun exactParamMatch(argumentType: WolinType, param: Param): Boolean =
+        if (param.isView) viewArgMatches(argumentType, param.type) else sameType(argumentType, param.type)
+
+    /** Contextual overload match, with `own T` auto-borrow for view parameters. */
+    private fun contextualParamMatch(argumentType: WolinType, param: Param): Boolean =
+        if (param.isView) viewArgMatches(argumentType, param.type) else isAssignable(argumentType, param.type)
+
+    /** Whether [argumentType] may be borrowed by a view of [viewType]. */
+    private fun viewArgMatches(argumentType: WolinType, viewType: WolinType): Boolean = when (argumentType.kind) {
+        TypeKind.OWN -> sameType(argumentType.elementType ?: Types.unit, viewType)
+        else -> assignableTo(argumentType, viewType)
+    }
+
+    /**
      * Checks an argument auto-borrowed by `T^` / `var T^`: an owner, a struct
      * lvalue, a field, or an array element whose address is passed. The
      * argument is never moved.
      */
     private fun checkBorrowArg(argument: Expr, param: Param) {
         val argumentType = checkExpr(argument, null, allowStruct = true)
-        val matches = when (argumentType.kind) {
-            TypeKind.OWN -> sameType(argumentType.elementType ?: Types.unit, param.type)
-            else -> assignableTo(argumentType, param.type)
-        }
-        if (!matches) {
+        if (!viewArgMatches(argumentType, param.type)) {
             throw SemaException("Attempt reassign ${param.type} $argumentType")
         }
         when {

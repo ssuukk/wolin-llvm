@@ -527,6 +527,38 @@ class OwnTest {
         """.trimIndent())
     }
 
+    @Test fun `an own argument selects the view overload by auto-borrow`() {
+        check(program("""
+            fun peek(addr: uword): ubyte { return 0 }
+            fun peek(e: E^): ubyte { return e.hp }
+            fun main() {
+                val a: own E = mk()
+                val x: ubyte = peek(a)
+                f(a)
+            }
+        """))
+    }
+
+    @Test fun `a mutable view overload rejects val struct roots and accepts val owners`() {
+        rejects(program("""
+            fun damage(addr: uword) {}
+            fun damage(var e: E^) {}
+            fun main() {
+                val s: E
+                damage(s)
+            }
+        """), "Cannot pass val s")
+
+        check(program("""
+            fun damage(addr: uword) {}
+            fun damage(var e: E^) {}
+            fun main() {
+                val a: own E = mk()
+                damage(a)
+            }
+        """))
+    }
+
     @Test fun `impl methods accept borrow parameters`() {
         check("""
             struct S { var n: ubyte }

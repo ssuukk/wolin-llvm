@@ -226,6 +226,36 @@ class OwnIrTest {
         )
     }
 
+    @Test fun `an own argument selects the view overload without moving it`() {
+        val out = irForMain("""
+            package app
+            import wolin.*
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() {} }
+
+            fun peek(addr: uword): ubyte { return 0 }
+            fun peek(e: E^): ubyte { return e.hp }
+
+            fun run(): ubyte {
+                val e: own E = heapNew<E> { v -> v.hp = 90 }
+                val x: ubyte = peek(e)
+                return x + e.hp
+            }
+        """.trimIndent())
+        val run = irFunction(out, "app.main.run\$")
+        assertTrue(
+            run.contains("@\"app.main.peek\$view_S1_E\""),
+            "the borrow overload must be selected:\n$run",
+        )
+        assertTrue(
+            !run.contains("peek\$u16"),
+            "the uword overload must not be called:\n$run",
+        )
+        assertTrue(!run.contains("store ptr null"), "borrowing must not move the owner:\n$run")
+        assertTrue(dropCallCount(run) == 1, "the borrowed owner still drops once:\n$run")
+    }
+
     @Test fun `break and continue drop the owner on each loop exit`() {
         val out = irForMain("""
             package app

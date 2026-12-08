@@ -94,6 +94,7 @@ class OwnRunTest {
 
             fun make(): own E { return heapNew<E> { v -> v.hp = 90 } }
             fun damage(var e: E^, n: ubyte) { e.hp -= n }
+            fun peek(addr: uword): ubyte { return 0 }
             fun peek(e: E^): ubyte { return e.hp }
 
             fun run(): ubyte {
