@@ -323,4 +323,26 @@ class OwnIrTest {
         val caller = irFunction(out, "app.main.caller$")
         assertTrue(dropCallCount(caller) == 2, "expected callee and caller drop sites:\n$caller")
     }
+
+    @Test fun `inlined lambda own tail moves the selected caller handle`() {
+        val out = irForMain("""
+            package app
+            import wolin.*
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() {} }
+
+            inline fun take(body: () -> own E): own E { return body() }
+
+            fun runTail(): ubyte {
+                val a: own E = heapNew<E> { v -> v.hp = 42 }
+                val b: own E = take { a }
+                return b.hp
+            }
+        """.trimIndent())
+        val run = irFunction(out, "app.main.runTail$")
+        assertTrue(run.contains("store ptr null"), "the lambda tail must zero the moved source:\n$run")
+        // b drops; the moved-from a drops as a null no-op.
+        assertTrue(dropCallCount(run) == 2, "expected both owner drop sites:\n$run")
+    }
 }

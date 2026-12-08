@@ -348,4 +348,40 @@ class OwnRunTest {
         assertEquals(1, bytes[3], "the spliced own parameter drops on non-local return")
         assertEquals(0, bytes[4] or (bytes[5] shl 8), "heap bytes used after all drops")
     }
+
+    @Test fun `own result of an inlined lambda tail moves and drops once on 6502`() {
+        val mem = runProgram("""
+            package app
+            import wolin.*
+
+            var out: ubyte[16]^0x0400
+            var drops: ubyte = 0
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() { drops++ } }
+
+            inline fun take(body: () -> own E): own E { return body() }
+
+            fun runTail(): ubyte {
+                val a: own E = heapNew<E> { v -> v.hp = 42 }
+                val b: own E = take { a }
+                return b.hp
+            }
+
+            fun main() {
+                out[0] = runTail()
+                out[1] = drops
+                out[2] = heapBytesUsed().lo
+                out[3] = heapBytesUsed().hi
+                out[4] = 0x5e
+                while (true) {}
+            }
+        """.trimIndent())
+
+        val bytes = mem.take(8).map { it.toInt() and 0xff }
+        assertEquals(0x5e, bytes[4], "mem=$bytes")
+        assertEquals(42, bytes[0], "the moved owner is still readable through b")
+        assertEquals(1, bytes[1], "moved-from a and b drop once in total")
+        assertEquals(0, bytes[2] or (bytes[3] shl 8), "heap bytes used after the drop")
+    }
 }

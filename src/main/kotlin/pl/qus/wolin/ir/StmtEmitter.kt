@@ -1881,6 +1881,10 @@ class StmtEmitter(
                             val cell = savedSlotFrame.traitCells[call] ?: error("No cell for struct-to-trait inlined lambda result")
                             expr.unpackTraitCell(packed, cell)
                             cell
+                        } else if (expectedType.kind == TypeKind.OWN) {
+                            // The spliced lambda's result may be a caller
+                            // owner: move it so the source handle is zeroed.
+                            expr.emitMove(last.expr)
                         } else {
                             expr.emit(last.expr)
                         }

@@ -4623,6 +4623,10 @@ class TypeChecker {
                 if (!sameType(valueType, retType)) {
                     throw SemaException("Attempt reassign $retType $valueType")
                 }
+                if (retType.kind == TypeKind.OWN) {
+                    val tail = validateOwnValueTail(expr.body)
+                    if (tail != null) moveOwnValue(tail)
+                }
             } else {
                 expr.body.forEach { checkStmt(it) }
             }
@@ -4788,6 +4792,26 @@ class TypeChecker {
     private fun validateOwnMoveSource(expr: Expr) {
         if (expr !is VarRef && expr !is Call) {
             throw SemaException("own T must come from a call or a variable move")
+        }
+    }
+
+    /**
+     * Validates the tail of a statement list that produces an `own` value (an
+     * inlined lambda's result in v1). Returns the move source so the caller
+     * can mark it moved; a composed `if`/`when` tail has no single handle to
+     * zero and is rejected. A non-local `return` tail is validated by the
+     * return statement itself.
+     */
+    private fun validateOwnValueTail(stmts: List<Stmt>): Expr? {
+        when (val last = stmts.lastOrNull()) {
+            null -> return null
+            is ExprStmt -> {
+                validateOwnMoveSource(last.expr)
+                return last.expr
+            }
+            is BlockStmt -> return validateOwnValueTail(last.body)
+            is ReturnStmt, is ReturnAtStmt -> return null
+            else -> throw SemaException("own T must come from a call or a variable move")
         }
     }
 

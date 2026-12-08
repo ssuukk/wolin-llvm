@@ -409,4 +409,35 @@ class OwnTest {
             }
         """))
     }
+
+    @Test fun `a composed own inline-lambda tail is rejected`() {
+        rejects(
+            program("""
+                inline fun take(body: () -> own E): own E { return body() }
+                fun main() {
+                    val a: own E = mk()
+                    var c: ubyte = 0
+                    val b: own E = take { if (c == 0) a else a }
+                }
+            """),
+            "own T must come from a call or a variable move",
+        )
+    }
+
+    @Test fun `a nested value-if still joins re-owned branches as maybe moved`() {
+        rejects(
+            program("""
+                fun main() {
+                    var a: own E = mk()
+                    var c: ubyte = 0
+                    var d: ubyte = 0
+                    val x: ubyte = if (c == 0) {
+                        if (d == 0) { f(a); 1 } else { a = mk(); 2 }
+                    } else { a = mk(); 3 }
+                    f(a)
+                }
+            """),
+            "a may have been moved",
+        )
+    }
 }
