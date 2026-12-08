@@ -1,7 +1,7 @@
 package pl.qus.wolin.sema
 
 enum class TypeKind {
-    UBYTE, BYTE, UWORD, WORD, UDWORD, DWORD, BOOL, UNIT, FLOAT, STRING, ARRAY, FUNCTION, STRUCT, TRAIT, TYPE_PARAM,
+    UBYTE, BYTE, UWORD, WORD, UDWORD, DWORD, BOOL, UNIT, FLOAT, STRING, ARRAY, FUNCTION, STRUCT, TRAIT, TYPE_PARAM, OWN,
 }
 
 data class FunctionParamSpec(
@@ -52,6 +52,7 @@ data class WolinType(
             }
         }
         TypeKind.FUNCTION -> "(${params.joinToString(", ")})->${retType ?: "unit"}"
+        TypeKind.OWN -> "own ${elementType ?: "?"}"
         TypeKind.STRUCT -> structName ?: "struct?"
         TypeKind.TRAIT -> traitName ?: "trait?"
         TypeKind.TYPE_PARAM -> typeParamName ?: "?"
@@ -67,6 +68,8 @@ fun arrayLength(t: WolinType): Int =
 fun sizeOf(t: WolinType): Int = when (t.kind) {
     TypeKind.UBYTE, TypeKind.BYTE, TypeKind.BOOL -> 1
     TypeKind.UWORD, TypeKind.WORD, TypeKind.STRING -> 2
+    // An owner is a 2-byte handle to a heap struct.
+    TypeKind.OWN -> 2
     TypeKind.UDWORD, TypeKind.DWORD, TypeKind.FLOAT -> 4
     // A trait value or typed function closure is an addressed 4-byte cell.
     TypeKind.TRAIT, TypeKind.FUNCTION -> 4
@@ -95,6 +98,8 @@ fun sameType(a: WolinType, b: WolinType): Boolean =
                     val bm = b.paramModes.getOrNull(idx) ?: FunctionParamSpec()
                     am == bm
                 }
+        TypeKind.OWN ->
+            sameType(a.elementType ?: Types.unit, b.elementType ?: Types.unit)
         TypeKind.STRUCT -> a.structName == b.structName
         TypeKind.TRAIT -> a.traitName == b.traitName
         TypeKind.TYPE_PARAM -> a.typeParamName == b.typeParamName
@@ -175,4 +180,8 @@ object Types {
     /** A named struct type. */
     fun struct(name: String): WolinType =
         WolinType(TypeKind.STRUCT, structName = name)
+
+    /** An owning 2-byte handle to a heap `element`. */
+    fun own(element: WolinType): WolinType =
+        WolinType(TypeKind.OWN, elementType = element)
 }

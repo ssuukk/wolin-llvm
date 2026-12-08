@@ -1318,6 +1318,13 @@ class AstBuilder(private val baseDir: Path? = null) {
     }
 
     private fun buildTypeReference(ctx: KotlinParser.TypeReferenceContext): TypeInfo {
+        if (ctx.OWN() != null) {
+            val inner = buildTypeReference(ctx.typeReference() ?: unsupported("own type"))
+            if (inner.location != null || inner.isView) {
+                throw SemaException("own type cannot have a location or a borrowed view", ctx.start.line)
+            }
+            return TypeInfo(Types.own(inner.type), null)
+        }
         if (ctx.DYNAMIC() != null) unsupported("dynamic type")
         val userType = ctx.userType() ?: unsupported("type")
         val base = baseType(qualifiedName(userType))

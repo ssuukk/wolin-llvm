@@ -1529,6 +1529,17 @@ class TypeChecker {
                 type.elementType?.let { resolveType(it, line, false) }
                 type.indexType?.let { resolveType(it, line, false) }
             }
+            TypeKind.OWN -> {
+                val element = type.elementType
+                    ?: throw SemaException("own type has no element type", line)
+                if (element.kind == TypeKind.OWN) {
+                    throw SemaException("Nested own type is not allowed", line)
+                }
+                resolveType(element, line, false)
+                if (element.kind != TypeKind.STRUCT) {
+                    throw SemaException("own requires a struct type, not $element", line)
+                }
+            }
             TypeKind.FUNCTION -> {
                 if (!allowViewParams && type.paramModes.any { it.isView }) {
                     throw SemaException("Borrowed view parameter T^ is only supported on inline fun parameters", line)

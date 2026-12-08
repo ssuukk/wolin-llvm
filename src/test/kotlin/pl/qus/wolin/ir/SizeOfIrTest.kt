@@ -25,4 +25,13 @@ class SizeOfIrTest {
         assertTrue(out.contains("i16 16") || out.contains("store i16 16"), out)
         assertTrue(out.contains("i16 4") || out.contains("store i16 4"), out)
     }
+
+    @Test fun `sizeOf of an own type is two bytes`() {
+        val out = ir("""
+            struct E { var hp: ubyte }
+            const val N: uword = sizeOf<own E>()
+            fun main(): uword { return N }
+        """.trimIndent())
+        assertTrue(out.contains("i16 2"), out)
+    }
 }

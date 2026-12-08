@@ -34,6 +34,10 @@ object Mangler {
         TypeKind.UNIT -> "unit"
         TypeKind.FLOAT -> "f32"
         TypeKind.STRING -> "str"
+        TypeKind.OWN -> {
+            val elem = type.elementType?.let { typeTag(it) } ?: "unit"
+            "O_$elem"
+        }
         TypeKind.STRUCT -> {
             val name = type.structName ?: ""
             "S${name.length}_$name"
