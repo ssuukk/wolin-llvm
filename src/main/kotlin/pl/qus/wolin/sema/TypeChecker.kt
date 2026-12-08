@@ -10,6 +10,12 @@ private val BUILTIN_TYPE_NAMES = setOf(
     "ubyte", "byte", "uword", "word", "udword", "dword", "bool", "unit", "float", "string",
 )
 
+/** Calls that allocate, free, or reset heap storage; an interrupt may not reach them. */
+private val HEAP_HAZARD_NAMES = setOf(
+    "heapInit", "heapInitRange", "heapAlloc", "heapFree", "heapNew",
+    "__closureAllocEnv", "__closureBoxAlloc", "__closureFreeEnv", "__closureBoxRelease",
+)
+
 /**
  * Walks the typed AST and enforces the type rules.
  *
@@ -114,6 +120,30 @@ class TypeChecker {
     /** The program's `heapFree`, resolved once for `own T` cleanups. */
     private var ownHeapFree: Symbol.FunSymbol? = null
 
+    /** Package of the file whose declarations are being checked. */
+    private var currentPackage: String = ""
+
+    /** Package of each function, including monomorphised copies. */
+    private val funPackages = IdentityHashMap<FunDecl, String>()
+
+    /** Direct callees of each checked function, for the interrupt heap ban. */
+    private val callEdges = IdentityHashMap<FunDecl, MutableSet<FunDecl>>()
+
+    /** Functions that declare or use an `own T` value. */
+    private val ownUsingFuns = java.util.Collections.newSetFromMap(
+        IdentityHashMap<FunDecl, Boolean>(),
+    )
+
+    /** Functions containing a `freeClosure` expression. */
+    private val freeClosureUsers = java.util.Collections.newSetFromMap(
+        IdentityHashMap<FunDecl, Boolean>(),
+    )
+
+    /** `drop` methods of the `Drop` trait: calling one releases an owner. */
+    private val dropMethods = java.util.Collections.newSetFromMap(
+        IdentityHashMap<FunDecl, Boolean>(),
+    )
+
     /** Best-effort ownership state of the `own T` values in the current body. */
     private val ownership = Ownership()
 
@@ -156,6 +186,12 @@ class TypeChecker {
         taintedLitsByLocal.clear()
         heapClosureRuntime = null
         ownHeapFree = null
+        currentPackage = ""
+        funPackages.clear()
+        callEdges.clear()
+        ownUsingFuns.clear()
+        freeClosureUsers.clear()
+        dropMethods.clear()
         ownership.reset()
         // The whole-program view: each file is checked in its own scope, so
         // a name from another package is visible only through an import.
@@ -187,6 +223,12 @@ class TypeChecker {
         // because a call resolves against the method table, not the AST walk.
         prepareAllTraits(scopes, file)
         scopes.forEach { prepareTraitsAndImpls(it, scopes, file) }
+        scopes.forEach { scope ->
+            scope.functions.forEach { fn -> funPackages[fn] = scope.packageName }
+            scope.impls.forEach { impl ->
+                impl.methods.forEach { method -> funPackages[method] = scope.packageName }
+            }
+        }
         // Resolve all enums and `const val` declarations across all files before
         // checking struct field initialisers, runtime globals, and functions, so
         // constants and enum entries can initialise struct fields and reference
@@ -197,6 +239,7 @@ class TypeChecker {
             checkFile(fileScope, file)
         }
         checkInlineHigherOrderCycles()
+        checkInterruptHeapSafety(scopes)
         val allMono = scopes.flatMap { it.monomorphizedFunctions }
         return file.copy(
             resolved = resolved,
@@ -882,6 +925,9 @@ class TypeChecker {
                     prefix = fileScope.mangledPrefix,
                     traitNames = directTraits.map { it.name },
                 )
+                if (binding.name == "drop" && "Drop" in binding.traitNames && binding.decl.params.isEmpty()) {
+                    dropMethods.add(binding.decl)
+                }
                 overloads += binding
                 methodBindings += binding
             }
@@ -1639,6 +1685,7 @@ class TypeChecker {
     private fun checkFile(fileScope: FileScope, program: Ast.Program) {
         val globals = Scope()
         scope = globals
+        currentPackage = fileScope.packageName
         fileImports = fileScope.imports
         structTypes = visibleStructs(fileScope, program)
         traitTypes = visibleTraits(fileScope, program)
@@ -2068,6 +2115,7 @@ class TypeChecker {
         val typeMap = template.typeParams.zip(resolvedArgs).toMap()
         val mono = substituteFunDecl(template, typeMap, resolvedArgs)
         monomorphizedCache[key] = mono
+        funPackages[mono] = funPackages[template] ?: ownerScope?.packageName ?: currentPackage
         val savedScope = scope
         val savedImports = fileImports
         val savedStructs = structTypes
@@ -2137,12 +2185,18 @@ class TypeChecker {
             )
             symbol.ownCleanup = param.ownCleanup
             target.declare(param.name, symbol)
-            if (param.type.kind == TypeKind.OWN) ownership.declare(symbol)
+            if (param.type.kind == TypeKind.OWN) {
+                ownership.declare(symbol)
+                currentCheckingFun?.let { ownUsingFuns.add(it) }
+            }
         }
     }
 
     private fun checkFunction(fn: FunDecl, globals: Scope) {
         if (fn.isInterrupt) {
+            if (fn.params.any { it.type.kind == TypeKind.OWN } || fn.retType?.kind == TypeKind.OWN) {
+                throw SemaException("own T is not allowed in an interrupt handler")
+            }
             if (fn.params.isNotEmpty()) {
                 throw SemaException("Arguments not allowed for interrupt function!")
             }
@@ -2327,6 +2381,8 @@ class TypeChecker {
         currentThis = struct
         val outerLambdaDepth = currentLambdaDepth
         currentLambdaDepth = 1
+        val outerFun = currentCheckingFun
+        currentCheckingFun = fn
         ownership.enterFunction()
         try {
             currentLabels = collectLabels(fn.body)
@@ -2334,6 +2390,7 @@ class TypeChecker {
             fn.body.forEach { checkStmt(it) }
         } finally {
             ownership.leaveFunction()
+            currentCheckingFun = outerFun
             scope = outer
             currentReturnType = null
             currentFunctionName = ""
@@ -2650,6 +2707,9 @@ class TypeChecker {
                 resolveType(type, stmt.line)
                 validateOwnFunctionType(type, allow = false, stmt.line)
                 if (type.kind == TypeKind.OWN) {
+                    if (currentCheckingFun?.isInterrupt == true) {
+                        throw SemaException("own T is not allowed in an interrupt handler", stmt.line)
+                    }
                     if (stmt.init == null) {
                         throw SemaException("An own local declaration requires an initializer", stmt.line)
                     }
@@ -2658,6 +2718,7 @@ class TypeChecker {
                         throw SemaException("own T cannot have an explicit address", stmt.line)
                     }
                     stmt.ownCleanup = ownCleanupFor(type, stmt.line)
+                    currentCheckingFun?.let { ownUsingFuns.add(it) }
                 }
                 if (stmt.location is DynamicAddress || stmt.location is FixedAddress || stmt.location is FixedArray) {
                     when (type.kind) {
@@ -3984,6 +4045,15 @@ class TypeChecker {
                 val chosen = matching[chosenIdx]
                 expr.traitSlot = chosen.index
                 expr.resolvedMethod = chosen.value
+                recordCallEdge(chosen.value)
+                // A dynamic trait call can reach any impl's body.
+                receiverType.traitName?.let { traitName ->
+                    methodBindings.filter { binding ->
+                        binding.name == chosen.value.name &&
+                            binding.decl.params.size == chosen.value.params.size &&
+                            traitName in binding.traitNames
+                    }.forEach { binding -> recordCallEdge(binding.decl) }
+                }
                 expr.type = chosen.value.retType ?: Types.unit
                 return expr.type
             }
@@ -4018,6 +4088,7 @@ class TypeChecker {
             }
             expr.resolvedMethod = binding.decl
             expr.methodPrefix = binding.prefix
+            recordCallEdge(binding.decl)
             expr.type = binding.decl.retType ?: Types.unit
             return expr.type
         }
@@ -4052,7 +4123,9 @@ class TypeChecker {
                 } else {
                     symbol
                 }
+                checkOwnBridgeAccess(targetSym.decl)
                 resolved[callee] = targetSym
+                recordCallEdge(targetSym.decl)
                 callee.type = functionTypeOf(targetSym.decl)
                 val inlineHigherOrder = isHigherOrderInlineFun(targetSym.decl)
                 if (inlineHigherOrder) {
@@ -4087,7 +4160,9 @@ class TypeChecker {
                 }
                 val chosenIdx = resolveOverload(callee.name, matchingCandidates.map { it.decl }, expr)
                 val chosen = matchingCandidates[chosenIdx]
+                checkOwnBridgeAccess(chosen.decl)
                 resolved[callee] = chosen
+                recordCallEdge(chosen.decl)
                 callee.type = functionTypeOf(chosen.decl)
                 if (isHigherOrderInlineFun(chosen.decl)) {
                     if (chosen.decl in visitingInlineHigherOrder) {
@@ -4428,6 +4503,75 @@ class TypeChecker {
             checkMutableStructArg(arg, param)
         } else if (param.isOut) {
             checkOutArgument(arg, param.type)
+        }
+    }
+
+    /** The package of the function body being checked. */
+    private fun currentCheckPackage(): String =
+        currentCheckingFun?.let { funPackages[it] } ?: currentPackage
+
+    /** The compiler-recognised owner bridge is library-only. */
+    private fun checkOwnBridgeAccess(decl: FunDecl) {
+        if (decl.name == "__ownFromUword" && currentCheckPackage() != "wolin") {
+            throw SemaException("ownFromUword is only available in package wolin")
+        }
+    }
+
+    /** Records a direct call so interrupt handlers can be checked transitively. */
+    private fun recordCallEdge(callee: FunDecl) {
+        val caller = currentCheckingFun ?: return
+        callEdges.getOrPut(caller) {
+            java.util.Collections.newSetFromMap(IdentityHashMap<FunDecl, Boolean>())
+        }.add(callee)
+    }
+
+    private fun declaresOwn(fn: FunDecl): Boolean =
+        fn.params.any { it.type.kind == TypeKind.OWN } || fn.retType?.kind == TypeKind.OWN
+
+    private fun isHeapHazard(fn: FunDecl): Boolean =
+        fn.name in HEAP_HAZARD_NAMES || fn in dropMethods
+
+    /**
+     * Rejects an interrupt handler that directly or transitively reaches heap
+     * allocation, heap free, or an owner drop. External functions are leaves:
+     * their bodies are not visible, so they are assumed safe unless their own
+     * name is a heap operation.
+     */
+    private fun checkInterruptHeapSafety(scopes: List<FileScope>) {
+        val interrupts = mutableListOf<FunDecl>()
+        scopes.forEach { scope ->
+            scope.functions.filter { it.isInterrupt }.forEach { interrupts += it }
+            scope.impls.flatMap { it.methods }.filter { it.isInterrupt }.forEach { interrupts += it }
+        }
+        if (interrupts.isEmpty()) return
+        for (root in interrupts) {
+            val visited = java.util.Collections.newSetFromMap(IdentityHashMap<FunDecl, Boolean>())
+            val queue = ArrayDeque<FunDecl>()
+            queue.add(root)
+            while (queue.isNotEmpty()) {
+                val fn = queue.removeFirst()
+                if (!visited.add(fn)) continue
+                // External bodies are not visible; a call to one is assumed safe.
+                if (fn.isExternal) continue
+                if (fn in freeClosureUsers) {
+                    throw SemaException(
+                        "heap allocation is not allowed in an interrupt handler (calls freeClosure)",
+                    )
+                }
+                if (fn !== root && (fn in ownUsingFuns || declaresOwn(fn))) {
+                    throw SemaException(
+                        "heap allocation is not allowed in an interrupt handler (calls ${fn.name})",
+                    )
+                }
+                callEdges[fn]?.forEach { callee ->
+                    if (isHeapHazard(callee)) {
+                        throw SemaException(
+                            "heap allocation is not allowed in an interrupt handler (calls ${callee.name})",
+                        )
+                    }
+                    queue.add(callee)
+                }
+            }
         }
     }
 
@@ -4830,6 +4974,7 @@ class TypeChecker {
             heapClosureRuntime = resolveHeapClosureRuntimeOrNull()
                 ?: throw SemaException("freeClosure requires stdlib/wolin/heap.wtk (missing wolin.__closureFreeEnv)", expr.line)
         }
+        currentCheckingFun?.let { freeClosureUsers.add(it) }
         return Types.unit.also { expr.type = it }
     }
 

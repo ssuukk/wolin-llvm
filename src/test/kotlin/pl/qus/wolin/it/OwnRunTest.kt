@@ -566,4 +566,52 @@ class OwnRunTest {
         assertEquals(1, bytes[1], "the returned owner drops once")
         assertEquals(0, bytes[2] or (bytes[3] shl 8), "heap bytes used after the drop")
     }
+
+    @Test fun `an OOM owner leaves scope harmlessly and the heap recovers`() {
+        val mem = runProgram("""
+            package app
+            import wolin.*
+            var arena: ubyte[16]
+            var out: ubyte[16]^0x0400
+            var drops: ubyte = 0
+
+            struct Big { var raw: ubyte[64] }
+            impl Big : Drop { fun drop() { drops++ } }
+
+            fun tinyArena(): ubyte {
+                val base: uword = addrOf(arena)
+                heapInitRange(base, base + 16)
+                val e: own Big = heapNew<Big> { v -> v.raw[0] = 0x5a }
+                return 1
+            }
+
+            fun normal(): ubyte {
+                heapInit()
+                val e: own Big = heapNew<Big> { v -> v.raw[0] = 0x66 }
+                return e.raw[0]
+            }
+
+            fun main() {
+                out[0] = tinyArena()
+                out[1] = drops
+                out[2] = heapBytesUsed().lo
+                out[3] = heapBytesUsed().hi
+                out[4] = normal()
+                out[5] = drops
+                out[6] = heapBytesUsed().lo
+                out[7] = heapBytesUsed().hi
+                out[8] = 0x3f
+                while (true) {}
+            }
+        """)
+
+        val bytes = mem.take(10).map { it.toInt() and 0xff }
+        assertEquals(0x3f, bytes[8], "mem=$bytes")
+        assertEquals(1, bytes[0], "the OOM owner's scope returns normally")
+        assertEquals(0, bytes[1], "an OOM owner has no object to drop")
+        assertEquals(0, bytes[2] or (bytes[3] shl 8), "the tiny arena has no used bytes")
+        assertEquals(0x66, bytes[4], "a normal allocation after heapInit works")
+        assertEquals(1, bytes[5], "the normal owner drops once")
+        assertEquals(0, bytes[6] or (bytes[7] shl 8), "the normal heap is empty after the drop")
+    }
 }

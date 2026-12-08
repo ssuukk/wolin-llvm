@@ -3,6 +3,8 @@ package pl.qus.wolin.sema
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import pl.qus.wolin.driver.Diagnostics
+import pl.qus.wolin.driver.ProgramBuilder
+import pl.qus.wolin.driver.SourceFile
 import pl.qus.wolin.parser.ParserFacade
 import kotlin.test.assertTrue
 
@@ -589,5 +591,90 @@ class OwnTest {
             }
             fun main() {}
         """))
+    }
+
+    private fun rejectsProgram(files: List<SourceFile>, fragment: String) {
+        val e = assertThrows<SemaException> { ProgramBuilder().build(files) }
+        assertTrue(e.message!!.contains(fragment), "expected message to contain '$fragment', got: ${e.message}")
+    }
+
+    private val wolinBridge = """
+        package wolin
+        trait Drop { fun drop() {} }
+        struct E { var hp: ubyte }
+        impl E : Drop {}
+        external fun heapFree(ptr: uword)
+        external fun <T> __ownFromUword(addr: uword): own T
+    """.trimIndent()
+
+    @Test fun `an interrupt handler cannot call heapAlloc directly`() {
+        rejects("""
+            external fun heapAlloc(bytes: uword): uword
+            interrupt fun irq() { val p: uword = heapAlloc(1) }
+            fun main() {}
+        """.trimIndent(), "heap allocation is not allowed in an interrupt handler")
+    }
+
+    @Test fun `an interrupt handler cannot call a helper that allocates`() {
+        rejects("""
+            external fun heapAlloc(bytes: uword): uword
+            fun helper() { val p: uword = heapAlloc(4) }
+            interrupt fun irq() { helper() }
+            fun main() {}
+        """.trimIndent(), "heap allocation is not allowed in an interrupt handler")
+    }
+
+    @Test fun `an interrupt handler cannot call a method that allocates`() {
+        rejects("""
+            external fun heapAlloc(bytes: uword): uword
+            struct S { var n: ubyte }
+            impl S { fun alloc() { val p: uword = heapAlloc(4) } }
+            var s: S
+            interrupt fun irq() { s.alloc() }
+            fun main() {}
+        """.trimIndent(), "heap allocation is not allowed in an interrupt handler")
+    }
+
+    @Test fun `own T is rejected in an interrupt handler`() {
+        rejects("""
+            trait Drop { fun drop() {} }
+            struct E { var hp: ubyte }
+            impl E : Drop {}
+            external fun heapFree(ptr: uword)
+            external fun mk(): own E
+            interrupt fun irq() { val e: own E = mk() }
+            fun main() {}
+        """.trimIndent(), "own T is not allowed in an interrupt handler")
+    }
+
+    @Test fun `the owner bridge is rejected outside package wolin`() {
+        rejectsProgram(
+            listOf(
+                SourceFile("heap.wtk", wolinBridge),
+                SourceFile("main.wtk", """
+                    package app
+                    import wolin.*
+                    fun main() {
+                        val e: own E = __ownFromUword<E>(0x4000)
+                        while (true) {}
+                    }
+                """.trimIndent()),
+            ),
+            "ownFromUword is only available in package wolin",
+        )
+    }
+
+    @Test fun `the owner bridge is accepted in package wolin`() {
+        ProgramBuilder().build(
+            listOf(
+                SourceFile("heap.wtk", wolinBridge + """
+
+                    fun main() {
+                        val e: own E = __ownFromUword<E>(0x4000)
+                        while (true) {}
+                    }
+                """.trimIndent()),
+            ),
+        )
     }
 }

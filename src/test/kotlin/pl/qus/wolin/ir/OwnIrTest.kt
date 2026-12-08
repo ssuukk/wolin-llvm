@@ -438,4 +438,28 @@ class OwnIrTest {
         // b drops; the moved-from a drops as a null no-op.
         assertTrue(dropCallCount(run) == 2, "expected both owner drop sites:\n$run")
     }
+
+    @Test fun `a zero OOM handle skips drop and heapFree behind the null test`() {
+        val out = irForMain("""
+            package app
+            import wolin.*
+
+            struct Big { var raw: ubyte[64] }
+            impl Big : Drop { fun drop() {} }
+
+            fun run(): ubyte {
+                val e: own Big = heapNew<Big> { v -> v.raw[0] = 0x5a }
+                return 7
+            }
+        """.trimIndent())
+        val run = irFunction(out, "app.main.run\$")
+        val icmp = run.indexOf("icmp ne i16")
+        assertTrue(icmp >= 0, "the owner handle must be null-tested:\n$run")
+        val branch = run.indexOf("br i1", icmp)
+        assertTrue(branch > icmp, "the drop must be conditional on a non-zero handle:\n$run")
+        val drop = run.indexOf("call void @\"app.main.Big.drop\$\"", branch)
+        assertTrue(drop > branch, "the drop call must sit on the non-zero branch only:\n$run")
+        val free = run.indexOf("heapFree", drop)
+        assertTrue(free > drop, "the free must follow the drop on the non-zero branch:\n$run")
+    }
 }
