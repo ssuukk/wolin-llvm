@@ -114,6 +114,9 @@ class TypeChecker {
     /** The program's `heapFree`, resolved once for `own T` cleanups. */
     private var ownHeapFree: Symbol.FunSymbol? = null
 
+    /** Best-effort ownership state of the `own T` values in the current body. */
+    private val ownership = Ownership()
+
     fun check(file: Ast.Program): Ast.Program {
         resolved = IdentityHashMap()
         program = file
@@ -153,6 +156,7 @@ class TypeChecker {
         taintedLitsByLocal.clear()
         heapClosureRuntime = null
         ownHeapFree = null
+        ownership.reset()
         // The whole-program view: each file is checked in its own scope, so
         // a name from another package is visible only through an import.
         val scopes = file.files.ifEmpty { listOf(singleFileScope(file)) }
@@ -396,6 +400,10 @@ class TypeChecker {
                         val type = field.declaredType
                             ?: throw SemaException("Struct field ${field.name} must declare a type", field.line)
                         resolveType(type, field.line)
+                        if (type.kind == TypeKind.OWN) {
+                            throw SemaException("own T is not allowed in struct fields", field.line)
+                        }
+                        validateOwnFunctionType(type, allow = false, field.line)
                         prepareFieldType(type, field.name, visiting)
                         if (!isStructFieldType(type)) {
                             throw SemaException(
@@ -944,6 +952,7 @@ class TypeChecker {
         }
         method.params.forEach { param ->
             resolveType(param.type)
+            validateOwnFunctionType(param.type, allow = method.isInline)
             validateParamModifiers(param, allowOutNonStruct = false)
             if (param.location is DynamicAddress) {
                 throw SemaException("Dynamic address is only allowed on local declarations")
@@ -954,6 +963,7 @@ class TypeChecker {
         }
         method.retType?.let { ret ->
             resolveType(ret)
+            validateOwnFunctionType(ret, allow = false)
             if (ret.isSlice) {
                 throw SemaException("Unsized array type $ret can only be a parameter or local view")
             }
@@ -1542,6 +1552,9 @@ class TypeChecker {
                 if (element.kind == TypeKind.OWN) {
                     throw SemaException("Nested own type is not allowed", line)
                 }
+                if (element.kind == TypeKind.ARRAY) {
+                    throw SemaException("own T is not allowed in arrays", line)
+                }
                 if (element.kind == TypeKind.TYPE_PARAM) {
                     // `own T` in a generic inline template is checked after
                     // monomorphisation substitutes the concrete struct.
@@ -1810,6 +1823,12 @@ class TypeChecker {
         // Resolve the annotation first: a named enum is a ubyte alias, and
         // `var s: Status = Status.PENDING` must compare ubyte with ubyte.
         declared?.let { resolveType(it, global.line) }
+        declared?.let {
+            if (it.kind == TypeKind.OWN) {
+                throw SemaException("own T is not allowed in globals", global.line)
+            }
+            validateOwnFunctionType(it, allow = false, global.line)
+        }
         if (global.isConst && declared?.kind == TypeKind.ARRAY) {
             val elem = declared.elementType
             if (elem == null || !isScalarConstType(elem)) {
@@ -1860,6 +1879,10 @@ class TypeChecker {
         }
         global.type = type
         resolveType(type, global.line)
+        if (type.kind == TypeKind.OWN) {
+            throw SemaException("own T is not allowed in globals", global.line)
+        }
+        validateOwnFunctionType(type, allow = false, global.line)
         validateArrayType(type, global.location, global.name, global.line)
         rejectCpuRegisterVariable(
             global.name, global.location, type, global.line,
@@ -2117,6 +2140,7 @@ class TypeChecker {
         val canHaveViewParam = fn.isInline && fn.fixedAddress == null && !fn.isExternal && !fn.isInterrupt
         fn.params.forEach { param ->
             resolveType(param.type, allowViewParams = canHaveViewParam)
+            validateOwnFunctionType(param.type, allow = fn.isInline)
             validateParamModifiers(param, allowOutNonStruct = fn.fixedAddress != null)
             if (param.location is DynamicAddress) {
                 throw SemaException("Dynamic address is only allowed on local declarations")
@@ -2127,6 +2151,8 @@ class TypeChecker {
         }
         fn.retType?.let { ret ->
             resolveType(ret)
+            // A returned closure value is never spliced into the caller.
+            validateOwnFunctionType(ret, allow = false)
             if (ret.kind == TypeKind.OWN) ownCleanupFor(ret, null)
             if (ret.isSlice) {
                 throw SemaException("Unsized array type $ret can only be a parameter or local view")
@@ -2157,6 +2183,7 @@ class TypeChecker {
         currentCheckingFun = fn
         val isHigherOrderInline = isHigherOrderInlineFun(fn)
         if (isHigherOrderInline) visitingInlineHigherOrder.add(fn)
+        ownership.enterFunction()
         try {
             currentLabels = collectLabels(fn.body)
             fn.params.forEach { param ->
@@ -2166,9 +2193,11 @@ class TypeChecker {
                 )
                 symbol.ownCleanup = param.ownCleanup
                 functionScope.declare(param.name, symbol)
+                if (param.type.kind == TypeKind.OWN) ownership.declare(symbol)
             }
             fn.body.forEach { checkStmt(it) }
         } finally {
+            ownership.leaveFunction()
             if (isHigherOrderInline) visitingInlineHigherOrder.remove(fn)
             currentCheckingFun = outerFun
             scope = outer
@@ -2238,6 +2267,7 @@ class TypeChecker {
             ?: throw SemaException("Unknown struct $ownerName")
         fn.params.forEach { param ->
             resolveType(param.type)
+            validateOwnFunctionType(param.type, allow = fn.isInline)
             validateParamModifiers(param, allowOutNonStruct = false)
             if (param.type.kind == TypeKind.OWN) {
                 param.ownCleanup = ownCleanupFor(param.type, null)
@@ -2245,6 +2275,7 @@ class TypeChecker {
         }
         fn.retType?.let { ret ->
             resolveType(ret)
+            validateOwnFunctionType(ret, allow = false)
             if (ret.kind == TypeKind.OWN) ownCleanupFor(ret, null)
             if (ret.kind == TypeKind.STRUCT) {
                 throw SemaException("A struct value is not first class: return type")
@@ -2259,6 +2290,7 @@ class TypeChecker {
         currentThis = struct
         val outerLambdaDepth = currentLambdaDepth
         currentLambdaDepth = 1
+        ownership.enterFunction()
         try {
             currentLabels = collectLabels(fn.body)
             fn.params.forEach { param ->
@@ -2268,9 +2300,11 @@ class TypeChecker {
                 )
                 symbol.ownCleanup = param.ownCleanup
                 methodScope.declare(param.name, symbol)
+                if (param.type.kind == TypeKind.OWN) ownership.declare(symbol)
             }
             fn.body.forEach { checkStmt(it) }
         } finally {
+            ownership.leaveFunction()
             scope = outer
             currentReturnType = null
             currentFunctionName = ""
@@ -2585,6 +2619,7 @@ class TypeChecker {
                     ?: throw SemaException("Variable ${stmt.name} has no type!")
                 stmt.type = type
                 resolveType(type, stmt.line)
+                validateOwnFunctionType(type, allow = false, stmt.line)
                 if (type.kind == TypeKind.OWN) {
                     if (stmt.init == null) {
                         throw SemaException("An own local declaration requires an initializer", stmt.line)
@@ -2640,6 +2675,10 @@ class TypeChecker {
                 )
                 scope.declare(stmt.name, localSym)
                 localSym.ownCleanup = stmt.ownCleanup
+                if (type.kind == TypeKind.OWN) {
+                    ownership.declare(localSym)
+                    stmt.init?.let(::moveOwnValue)
+                }
                 localDeclBySymbol[localSym] = stmt
                 if (init != null) {
                     val lits = collectExprLits(init)
@@ -2654,7 +2693,12 @@ class TypeChecker {
                 }
             }
 
-            is ExprStmt -> checkExpr(stmt.expr, null)
+            is ExprStmt -> {
+                val type = checkExpr(stmt.expr, null)
+                if (type.kind == TypeKind.OWN) {
+                    throw SemaException("own T must be bound to a local variable")
+                }
+            }
 
             is DeferStmt -> {
                 if (inDeferDepth > 0) {
@@ -2683,13 +2727,18 @@ class TypeChecker {
 
             is IfStmt -> {
                 requireBool(checkExpr(stmt.cond, null), "if")
-                checkBranch(stmt.then, null)
-                checkBranch(stmt.otherwise, null)
+                checkExclusiveBranches(
+                    includeBefore = stmt.otherwise.isEmpty(),
+                    branches = listOf(
+                        { checkBranch(stmt.then, null) },
+                        { checkBranch(stmt.otherwise, null) },
+                    ),
+                )
             }
 
             is WhileStmt -> {
                 requireBool(checkExpr(stmt.cond, null), "while")
-                checkBranch(stmt.body, null)
+                checkLoopBody { checkBranch(stmt.body, null) }
             }
 
             is ForStmt -> checkFor(stmt)
@@ -2717,6 +2766,7 @@ class TypeChecker {
                     } else if (!sameType(valueType, expected)) {
                         throw SemaException("Attempt reassign $expected $valueType")
                     }
+                    if (expected.kind == TypeKind.OWN) moveOwnValue(value)
                     tryPromoteEscapingClosures(value, "escape via return")
                     if (exprCapturingBorrowDepth(value) != null) {
                         throw SemaException("Capturing lambda cannot escape via return")
@@ -2860,7 +2910,7 @@ class TypeChecker {
                     borrowDepth = currentBorrowDepth,
                 ),
             )
-            checkBranch(stmt.body, null)
+            checkLoopBody { checkBranch(stmt.body, null) }
         } finally {
             scope = outer
         }
@@ -3002,7 +3052,10 @@ class TypeChecker {
         }
         var seenElse = false
         val branchTypes = mutableListOf<WolinType>()
+        val before = ownership.snapshot()
+        val ends = mutableListOf<Map<Symbol.DataSymbol, OwnState>>()
         entries.forEach { entry ->
+            ownership.restore(before)
             if (entry.isElse) {
                 if (seenElse) throw SemaException("A when can have only one else branch")
                 seenElse = true
@@ -3026,7 +3079,9 @@ class TypeChecker {
                 }
             }
             branchTypes += checkBranch(entry)
+            ends += ownership.snapshot()
         }
+        ownership.restore(ownership.merge(before, ends, includeBefore = entries.none { it.isElse }))
         return branchTypes
     }
 
@@ -3271,6 +3326,7 @@ class TypeChecker {
         when (symbol) {
             is Symbol.DataSymbol -> {
                 recordCapture(symbol, expr.name)
+                if (symbol.type.kind == TypeKind.OWN) ownership.use(symbol, expr.name)
                 expr.type = symbol.type
             }
             // A function name used as a typed function value takes its function signature;
@@ -3524,6 +3580,10 @@ class TypeChecker {
                 target.type = data.type
 
                 checkAssignedValue(expr, data.type)
+                if (data.type.kind == TypeKind.OWN) {
+                    moveOwnValue(expr.value)
+                    ownership.reown(data)
+                }
                 val assignedLits = collectExprLits(expr.value)
                 if (assignedLits.isNotEmpty()) {
                     taintedLitsByLocal.getOrPut(data) {
@@ -3609,6 +3669,7 @@ class TypeChecker {
                     throw SemaException("Cannot assign to val $valRoot")
                 }
                 val receiverType = checkExpr(target.receiver, null, allowStruct = true)
+                checkOwnReceiver(target.receiver, receiverType)
                 valFieldOf(target.receiver)?.let { roField ->
                     throw SemaException("Cannot assign to val field ${roField.name}")
                 }
@@ -3858,6 +3919,7 @@ class TypeChecker {
         val callee = expr.callee
         if (callee is MemberAccess) {
             val receiverType = checkExpr(callee.receiver, null, allowStruct = true)
+            checkOwnReceiver(callee.receiver, receiverType)
             if (receiverType.kind == TypeKind.TRAIT) {
                 val trait = traitTypes[receiverType.traitName]
                     ?: throw SemaException("Unknown trait ${receiverType.traitName}")
@@ -4023,6 +4085,7 @@ class TypeChecker {
                                 "Attempt reassign $paramType $argumentType"
                             )
                         }
+                        if (paramType.kind == TypeKind.OWN) moveOwnValue(argument)
                         if (isViewArg && !paramMode!!.isReadOnly) {
                             val valRoot = valRootOf(argument)
                             if (valRoot != null) {
@@ -4293,6 +4356,7 @@ class TypeChecker {
 
     /** Enforces `var`/`out` storage mutability rules on an already-typed argument [arg] for [param]. */
     private fun checkChosenParamArg(arg: Expr, param: Param) {
+        if (param.type.kind == TypeKind.OWN) moveOwnValue(arg)
         if (param.type.kind == TypeKind.STRUCT && (param.isVar || param.isOut)) {
             checkMutableStructArg(arg, param)
         } else if (param.isOut) {
@@ -4337,6 +4401,7 @@ class TypeChecker {
                     }
                 }
             }
+            if (param.type.kind == TypeKind.OWN) moveOwnValue(argument)
         }
         expr.argTraitTargets = targets
     }
@@ -4471,6 +4536,11 @@ class TypeChecker {
         }
         expr.isInlined = isInlined
         val retType = expected?.retType ?: Types.unit
+        if (!isInlined &&
+            (paramTypes.any { it.kind == TypeKind.OWN } || retType.kind == TypeKind.OWN)
+        ) {
+            throw SemaException("own T is not allowed in non-inlined function types")
+        }
         val outer = scope
         val literalScope = scope.child()
         scope = literalScope
@@ -4494,25 +4564,25 @@ class TypeChecker {
         val outerBorrowDepth = currentBorrowDepth
         if (hasViewParams) currentBorrowDepth++
         val ctx = if (isInlined) null else LambdaContext(expr, newDepth, outerThis).also { activeLambdas.addLast(it) }
+        if (!isInlined) ownership.enterFunction()
         try {
             expr.params.forEachIndexed { index, name ->
                 val mode = expected?.paramModes?.getOrNull(index)
                 val isView = mode?.isView == true
                 val isReadOnly = if (isView) mode!!.isReadOnly else true
-                literalScope.declare(
-                    name,
-                    Symbol.DataSymbol(
-                        paramTypes[index],
-                        location = if (isView) DynamicAddress(IntLit(0, Types.uword), paramTypes[index].kind == TypeKind.ARRAY) else null,
-                        init = null,
-                        isVal = isReadOnly,
-                        isParam = !isView,
-                        isVolatile = isView,
-                        isReadOnlyElements = isView && isReadOnly,
-                        lambdaDepth = newDepth,
-                        borrowDepth = currentBorrowDepth,
-                    ),
+                val symbol = Symbol.DataSymbol(
+                    paramTypes[index],
+                    location = if (isView) DynamicAddress(IntLit(0, Types.uword), paramTypes[index].kind == TypeKind.ARRAY) else null,
+                    init = null,
+                    isVal = isReadOnly,
+                    isParam = !isView,
+                    isVolatile = isView,
+                    isReadOnlyElements = isView && isReadOnly,
+                    lambdaDepth = newDepth,
+                    borrowDepth = currentBorrowDepth,
                 )
+                literalScope.declare(name, symbol)
+                if (paramTypes[index].kind == TypeKind.OWN) ownership.declare(symbol)
             }
             currentReturnType = if (isInlined) outerReturnType else retType.takeIf { it.kind != TypeKind.UNIT }
             if (retType.kind != TypeKind.UNIT) {
@@ -4524,6 +4594,7 @@ class TypeChecker {
                 expr.body.forEach { checkStmt(it) }
             }
         } finally {
+            if (!isInlined) ownership.leaveFunction()
             if (ctx != null) activeLambdas.removeLast()
             currentBorrowDepth = outerBorrowDepth
             currentLambdaDepth = outerLambdaDepth
@@ -4577,6 +4648,9 @@ class TypeChecker {
         )
         for (ctx in activeLambdas) {
             if (ctx.depth > sym.lambdaDepth) {
+                if (sym.type.kind == TypeKind.OWN) {
+                    throw SemaException("own T is not allowed in non-inlined closures")
+                }
                 if (ctx.seenSymbols.put(sym, true) == null) {
                     ctx.captures += CaptureInfo(
                         name = name,
@@ -4661,6 +4735,60 @@ class TypeChecker {
      * `drop` method and `heapFree`. Null only when [type] is not an owner, or
      * is still the type parameter of a generic template.
      */
+    /**
+     * Moves [expr] when it names a tracked `own T` local or parameter. A
+     * temporary owner produced by a call is consumed by the move itself and
+     * has no source state to update.
+     */
+    private fun moveOwnValue(expr: Expr) {
+        if (expr !is VarRef) return
+        val symbol = resolved[expr] as? Symbol.DataSymbol ?: return
+        if (symbol.type.kind == TypeKind.OWN) ownership.move(symbol, expr.name)
+    }
+
+    /** Rejects `own` nested in a closure value that is never spliced. */
+    private fun validateOwnFunctionType(type: WolinType, allow: Boolean, line: Int? = null) {
+        if (allow || type.kind != TypeKind.FUNCTION) return
+        if (type.params.any { it.kind == TypeKind.OWN } || type.retType?.kind == TypeKind.OWN) {
+            throw SemaException("own T is not allowed in non-inlined function types", line)
+        }
+    }
+
+    /** An owner may only be a receiver when it is a named local or parameter. */
+    private fun checkOwnReceiver(receiver: Expr, receiverType: WolinType) {
+        if (receiverType.kind == TypeKind.OWN && receiver !is VarRef) {
+            throw SemaException("own T must be bound to a local variable")
+        }
+    }
+
+    /**
+     * Checks mutually exclusive branches from the same ownership snapshot and
+     * joins the states they leave. [includeBefore] adds the fall-through path
+     * of a branch without an `else`.
+     */
+    private fun <T> checkExclusiveBranches(includeBefore: Boolean, branches: List<() -> T>): List<T> {
+        val before = ownership.snapshot()
+        val ends = mutableListOf<Map<Symbol.DataSymbol, OwnState>>()
+        val results = mutableListOf<T>()
+        for (branch in branches) {
+            ownership.restore(before)
+            results += branch()
+            ends += ownership.snapshot()
+        }
+        ownership.restore(ownership.merge(before, ends, includeBefore))
+        return results
+    }
+
+    /** Checks a loop body, then merges its back edge into the state at the loop head. */
+    private fun checkLoopBody(body: () -> Unit) {
+        ownership.enterLoop()
+        try {
+            body()
+        } finally {
+            ownership.leaveLoop()
+        }
+    }
+
     private fun ownCleanupFor(type: WolinType, line: Int?): OwnCleanup? {
         if (type.kind != TypeKind.OWN) return null
         val element = type.elementType ?: return null
@@ -4823,9 +4951,14 @@ class TypeChecker {
 
     private fun checkIfExpr(expr: IfExpr, expected: WolinType?): WolinType {
         requireBool(checkExpr(expr.cond, null), "if")
-        val thenType = checkBranch(expr.then, expected)
-        val elseType = checkBranch(expr.otherwise, expected)
-        expr.type = unifyBranchTypes(listOf(thenType, elseType))
+        val types = checkExclusiveBranches(
+            includeBefore = expr.otherwise.isEmpty(),
+            branches = listOf(
+                { checkBranch(expr.then, expected) },
+                { checkBranch(expr.otherwise, expected) },
+            ),
+        )
+        expr.type = unifyBranchTypes(types)
         return expr.type
     }
 
@@ -4874,6 +5007,7 @@ class TypeChecker {
             }
         }
         val receiverType = checkExpr(expr.receiver, null, allowStruct = true)
+        checkOwnReceiver(expr.receiver, receiverType)
         if (expr.name == "lo" || expr.name == "hi") {
             val partType = when (receiverType.kind) {
                 TypeKind.UWORD, TypeKind.WORD -> Types.ubyte

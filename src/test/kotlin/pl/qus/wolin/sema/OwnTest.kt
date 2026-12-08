@@ -102,4 +102,210 @@ class OwnTest {
             }
         """.trimIndent())
     }
+
+    private val ownPrelude = """
+        trait Drop { fun drop() {} }
+        struct E { var hp: ubyte }
+        impl E : Drop {}
+        external fun heapFree(ptr: uword)
+        external fun mk(): own E
+        fun f(e: own E) {}
+    """.trimIndent()
+
+    private fun program(body: String) = ownPrelude + "\n" + body.trimIndent()
+
+    @Test fun `own values move once and cannot be reused`() {
+        rejects(
+            program("""
+                fun main() {
+                    val a: own E = mk()
+                    val b: own E = a
+                    f(a)
+                }
+            """),
+            "use of moved value a",
+        )
+    }
+
+    @Test fun `an own value can be moved exactly once`() {
+        check(program("""
+            fun main() {
+                val a: own E = mk()
+                val b: own E = a
+                f(b)
+            }
+        """))
+    }
+
+    @Test fun `returning an own local moves it`() {
+        check(program("""
+            fun give(): own E {
+                val a: own E = mk()
+                return a
+            }
+            fun main() {}
+        """))
+    }
+
+    @Test fun `a branch join makes a maybe-moved owner unusable`() {
+        rejects(
+            program("""
+                fun main() {
+                    val a: own E = mk()
+                    var flag: ubyte = 0
+                    if (flag == 0) {
+                        f(a)
+                    }
+                    f(a)
+                }
+            """),
+            "a may have been moved",
+        )
+    }
+
+    @Test fun `a move in a loop body is caught on the next iteration`() {
+        rejects(
+            program("""
+                fun main() {
+                    val a: own E = mk()
+                    var i: ubyte = 0
+                    while (i < 2) {
+                        f(a)
+                        f(a)
+                        i++
+                    }
+                }
+            """),
+            "use of moved value a",
+        )
+    }
+
+    @Test fun `a moved owner stays unavailable after a loop`() {
+        rejects(
+            program("""
+                fun main() {
+                    val a: own E = mk()
+                    var i: ubyte = 0
+                    while (i < 2) {
+                        f(a)
+                        i++
+                    }
+                    f(a)
+                }
+            """),
+            "a may have been moved",
+        )
+    }
+
+    @Test fun `an inlined lambda shares the caller's ownership state`() {
+        rejects(
+            program("""
+                inline fun useIt(body: () -> unit) { body() }
+                fun main() {
+                    val a: own E = mk()
+                    useIt { f(a) }
+                    f(a)
+                }
+            """),
+            "use of moved value a",
+        )
+    }
+
+    @Test fun `an inlined lambda may declare and consume its own owner`() {
+        check(program("""
+            inline fun useIt(body: () -> unit) { body() }
+            fun main() {
+                useIt {
+                    val b: own E = mk()
+                    f(b)
+                }
+            }
+        """))
+    }
+
+    @Test fun `a non-inlined lambda cannot capture an owner`() {
+        rejects(
+            program("""
+                fun callIt(body: () -> unit) { body() }
+                fun main() {
+                    val a: own E = mk()
+                    callIt { f(a) }
+                }
+            """),
+            "own T is not allowed in non-inlined closures",
+        )
+    }
+
+    @Test fun `own in a non-inlined function type is rejected`() {
+        rejects(
+            program("""
+                fun declare(body: (own E) -> unit) { }
+                fun main() {}
+            """),
+            "own T is not allowed in non-inlined function types",
+        )
+    }
+
+    @Test fun `own in an inlined function type is accepted`() {
+        check(program("""
+            inline fun take(body: (own E) -> unit) { body(mk()) }
+            fun main() {
+                take { e -> e.hp = 2 }
+            }
+        """))
+    }
+
+    @Test fun `temporary owners are rejected`() {
+        rejects(
+            program("""
+                fun main() {
+                    var x: ubyte = mk().hp
+                }
+            """),
+            "own T must be bound to a local variable",
+        )
+    }
+
+    @Test fun `an own expression in statement position is rejected`() {
+        rejects(
+            program("""
+                fun main() {
+                    mk()
+                }
+            """),
+            "own T must be bound to a local variable",
+        )
+    }
+
+    @Test fun `own in a struct field is rejected`() {
+        rejects("""
+            trait Drop { fun drop() {} }
+            struct E { var hp: ubyte }
+            impl E : Drop {}
+            struct Holder { var e: own E }
+            fun main() {}
+        """.trimIndent(), "own T is not allowed in struct fields")
+    }
+
+    @Test fun `own in a global is rejected`() {
+        rejects("""
+            trait Drop { fun drop() {} }
+            struct E { var hp: ubyte }
+            impl E : Drop {}
+            external fun heapFree(ptr: uword)
+            external fun mk(): own E
+            var g: own E = mk()
+            fun main() {}
+        """.trimIndent(), "own T is not allowed in globals")
+    }
+
+    @Test fun `own of an array is rejected`() {
+        rejects("""
+            trait Drop { fun drop() {} }
+            struct E { var hp: ubyte }
+            impl E : Drop {}
+            external fun heapFree(ptr: uword)
+            fun main() { var x: own E[2]; while (true) {} }
+        """.trimIndent(), "own T is not allowed in arrays")
+    }
 }
