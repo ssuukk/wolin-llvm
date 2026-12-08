@@ -64,8 +64,10 @@ examples/safe_pointers.prg: examples/safe_pointers.wtk $(SAFE_POINTERS_STDLIB) $
 # Float engine disabled (was: ... stdlib/wolin/math_float.wtk)
 PINBALL_STDLIB := $(STDLIB) stdlib/c64/sid.wtk stdlib/c64/ultimate.wtk stdlib/c64/reu.wtk stdlib/wolin/math_int.wtk
 PINBALL_SRC := $(wildcard examples/pinball/*.wtk)
+# Generated tables/charsets are incbin'd by assets.wtk; rebuild when they change.
+PINBALL_ASSETS := $(wildcard examples/pinball/*.bin) examples/pinball/gen_assets.py
 
-examples/pinball.prg: $(PINBALL_SRC) $(PINBALL_STDLIB) stdlib/link/c64-pinball.ld $(COMPILER_SRC)
+examples/pinball.prg: $(PINBALL_SRC) $(PINBALL_ASSETS) $(PINBALL_STDLIB) stdlib/link/c64-pinball.ld $(COMPILER_SRC)
 	$(GRADLE) -q compileKotlin
 	java -cp "$$($(GRADLE) -q printClasspath)" $(MAIN) -T stdlib/link/c64-pinball.ld $(PINBALL_STDLIB) $(PINBALL_SRC) -o $@
 

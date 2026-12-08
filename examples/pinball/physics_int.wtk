@@ -175,11 +175,6 @@ fun stepPhysicsIntSubstep(useHardwareLatch: bool) {
     }
     clampSpeedInt()
 
-    val sweptSide: ubyte = checkSweptFlipperCatch(ballX_px, ballY_px)
-    if (sweptSide != 0 && intVelY > -96) {
-        applyFlipperKickInt(sweptSide == 2)
-    }
-
     // Save pre-step pixel coordinates so wall normals face the side the ball approached from
     val prevX_px: uword = intPosX shr 6
     val prevY_px: uword = intPosY shr 6

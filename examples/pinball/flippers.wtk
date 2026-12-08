@@ -152,24 +152,3 @@ fun getFlipperShotNormIdx(isRight: bool, armIdx: ubyte): ubyte {
     }
     return (48 - off.toWord()).toUbyte()
 }
-
-fun checkSweptFlipperCatch(ballX_px: uword, ballY_px: uword): ubyte {
-    val bx: word = ballX_px.toWord()
-    val by: word = ballY_px.toWord()
-
-    if (leftSwingingUp) {
-        if (bx >= LEFT_PIVOT_X.toWord() - 4 && bx <= LEFT_PIVOT_X.toWord() + 54) {
-            if (by >= LEFT_PIVOT_Y.toWord() - 24 && by <= LEFT_PIVOT_Y.toWord() + 18) {
-                return 1
-            }
-        }
-    }
-    if (rightSwingingUp) {
-        if (bx >= RIGHT_PIVOT_X.toWord() - 54 && bx <= RIGHT_PIVOT_X.toWord() + 4) {
-            if (by >= RIGHT_PIVOT_Y.toWord() - 24 && by <= RIGHT_PIVOT_Y.toWord() + 18) {
-                return 2
-            }
-        }
-    }
-    return 0
-}

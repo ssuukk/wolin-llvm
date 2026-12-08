@@ -202,11 +202,6 @@ fun stepPhysicsFloatSubstep(useHardwareLatch: bool) {
     fltVelY = fltVelY * DRAG_FLT
     clampSpeedFloat()
 
-    val sweptSide: ubyte = checkSweptFlipperCatch(ballX_px, ballY_px)
-    if (sweptSide != 0 && fltVelY > (.0 - 1.5)) {
-        applyFlipperKickFloat(sweptSide == 2)
-    }
-
     fltPosX = fltPosX + fltVelX
     fltPosY = fltPosY + fltVelY
 
