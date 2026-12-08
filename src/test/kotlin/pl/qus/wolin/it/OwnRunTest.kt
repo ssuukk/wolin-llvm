@@ -80,4 +80,73 @@ class OwnRunTest {
         assertEquals(1, bytes[1], "drop count")
         assertEquals(0, bytes[2] or (bytes[3] shl 8), "heap bytes used after drop")
     }
+
+    @Test fun `impl method own parameter drops exactly once and does not crash the compiler`() {
+        val mem = runProgram("""
+            package app
+            import wolin.*
+
+            var out: ubyte[16]^0x0400
+            var drops: ubyte = 0
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() { drops++ } }
+            impl E { fun take(o: own E): ubyte { o.hp = 1; return o.hp } }
+
+            fun run(): ubyte {
+                val a: own E = heapNew<E> { v -> v.hp = 90 }
+                val b: own E = heapNew<E> { v -> v.hp = 5 }
+                return a.take(b)
+            }
+
+            fun main() {
+                out[0] = run()
+                out[1] = drops
+                out[2] = heapBytesUsed().lo
+                out[3] = heapBytesUsed().hi
+                out[4] = 0x99
+                while (true) {}
+            }
+        """.trimIndent())
+
+        val bytes = mem.take(8).map { it.toInt() and 0xff }
+        assertEquals(0x99, bytes[4], "mem=$bytes")
+        assertEquals(1, bytes[0], "take returns o.hp after setting it to 1")
+        assertEquals(2, bytes[1], "b drops in take, a drops when run returns")
+        assertEquals(0, bytes[2] or (bytes[3] shl 8), "heap bytes used after both drops")
+    }
+
+    @Test fun `owner reassignment drops the old object before storing the new handle`() {
+        val mem = runProgram("""
+            package app
+            import wolin.*
+
+            var out: ubyte[16]^0x0400
+            var drops: ubyte = 0
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() { drops++ } }
+
+            fun run(): ubyte {
+                var e: own E = heapNew<E> { v -> v.hp = 10 }
+                e = heapNew<E> { v -> v.hp = 20 }
+                return e.hp
+            }
+
+            fun main() {
+                out[0] = run()
+                out[1] = drops
+                out[2] = heapBytesUsed().lo
+                out[3] = heapBytesUsed().hi
+                out[4] = 0x5a
+                while (true) {}
+            }
+        """.trimIndent())
+
+        val bytes = mem.take(8).map { it.toInt() and 0xff }
+        assertEquals(0x5a, bytes[4], "mem=$bytes")
+        assertEquals(20, bytes[0], "the new object is stored")
+        assertEquals(2, bytes[1], "old object drops on reassignment, new one at return")
+        assertEquals(0, bytes[2] or (bytes[3] shl 8), "heap bytes used after both drops")
+    }
 }

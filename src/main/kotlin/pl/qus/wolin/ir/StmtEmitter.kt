@@ -1539,7 +1539,7 @@ class StmtEmitter(
         CleanupKind.Drop(
             handleSlot,
             cleanup.dropSymbol,
-            cleanup.freeSymbol ?: error("own T requires wolin.heapFree"),
+            cleanup.freeSymbol,
         )
 
     /**

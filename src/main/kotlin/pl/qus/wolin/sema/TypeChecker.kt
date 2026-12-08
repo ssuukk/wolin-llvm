@@ -2239,9 +2239,13 @@ class TypeChecker {
         fn.params.forEach { param ->
             resolveType(param.type)
             validateParamModifiers(param, allowOutNonStruct = false)
+            if (param.type.kind == TypeKind.OWN) {
+                param.ownCleanup = ownCleanupFor(param.type, null)
+            }
         }
         fn.retType?.let { ret ->
             resolveType(ret)
+            if (ret.kind == TypeKind.OWN) ownCleanupFor(ret, null)
             if (ret.kind == TypeKind.STRUCT) {
                 throw SemaException("A struct value is not first class: return type")
             }
@@ -2259,10 +2263,11 @@ class TypeChecker {
             currentLabels = collectLabels(fn.body)
             fn.params.forEach { param ->
                 val isVal = !(param.type.kind == TypeKind.STRUCT && (param.isVar || param.isOut))
-                methodScope.declare(
-                    param.name,
-                    Symbol.DataSymbol(param.type, param.location, null, isVal = isVal, isParam = true, lambdaDepth = 1),
+                val symbol = Symbol.DataSymbol(
+                    param.type, param.location, null, isVal = isVal, isParam = true, lambdaDepth = 1,
                 )
+                symbol.ownCleanup = param.ownCleanup
+                methodScope.declare(param.name, symbol)
             }
             fn.body.forEach { checkStmt(it) }
         } finally {
@@ -4663,9 +4668,10 @@ class TypeChecker {
             "Drop" in binding.traitNames && binding.decl.params.isEmpty()
         } ?: throw SemaException("own $element has no Drop impl", line)
         val free = ownHeapFreeOrNull()
+            ?: throw SemaException("own T requires wolin.heapFree", line)
         return OwnCleanup(
             dropSymbol = Mangler.methodSymbol(binding.prefix, binding.decl),
-            freeSymbol = free?.let { Mangler.functionSymbol(it.prefix, it.decl) },
+            freeSymbol = Mangler.functionSymbol(free.prefix, free.decl),
         )
     }
 

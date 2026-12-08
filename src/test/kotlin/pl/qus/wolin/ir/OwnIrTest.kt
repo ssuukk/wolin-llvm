@@ -94,4 +94,30 @@ class OwnIrTest {
         assertTrue(out.contains("icmp ne i16"), out)
         assertTrue(out.contains("heapFree"), out)
     }
+
+    @Test fun `own drops interleave with defer in reverse declaration order`() {
+        val out = irForMain("""
+            package app
+            import wolin.*
+
+            struct A { var hp: ubyte }
+            struct B { var hp: ubyte }
+            impl A : Drop { fun drop() {} }
+            impl B : Drop { fun drop() {} }
+
+            fun mark(n: ubyte) {}
+
+            fun order() {
+                val a: own A = heapNew<A> { v -> v.hp = 1 }
+                defer { mark(1) }
+                val b: own B = heapNew<B> { v -> v.hp = 2 }
+            }
+        """.trimIndent())
+        val dropB = out.indexOf("call void @\"app.main.B.drop$\"")
+        val mark = out.indexOf("call void @\"app.main.mark\$u8\"")
+        val dropA = out.indexOf("call void @\"app.main.A.drop$\"")
+        assertTrue(dropB >= 0, out)
+        assertTrue(dropB < mark, "drop(b) must come before the defer body:\n$out")
+        assertTrue(mark < dropA, "the defer body must come before drop(a):\n$out")
+    }
 }

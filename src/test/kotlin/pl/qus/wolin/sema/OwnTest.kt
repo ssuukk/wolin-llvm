@@ -26,6 +26,7 @@ class OwnTest {
             trait Drop { fun drop() {} }
             struct E { var hp: ubyte }
             impl E : Drop {}
+            external fun heapFree(ptr: uword)
             fun f(e: own E) {}
             external fun g(): own E
         """.trimIndent())
@@ -38,6 +39,7 @@ class OwnTest {
             trait Drop { fun drop() {} }
             struct E { var hp: ubyte }
             impl E : Drop {}
+            external fun heapFree(ptr: uword)
             external fun mk(): own E
             fun main() { var e: own E = mk(); var u: uword = e; while (true) {} }
         """.trimIndent(), "Attempt reassign")
@@ -73,11 +75,25 @@ class OwnTest {
         """.trimIndent(), "initializer")
     }
 
+    @Test fun `own without heapFree is rejected`() {
+        rejects("""
+            trait Drop { fun drop() {} }
+            struct E { var hp: ubyte }
+            impl E : Drop {}
+            external fun mk(): own E
+            fun main() {
+                val e: own E = mk()
+                while (true) {}
+            }
+        """.trimIndent(), "requires wolin.heapFree")
+    }
+
     @Test fun `own val binding still allows writing the object's fields`() {
         check("""
             trait Drop { fun drop() {} }
             struct E { var hp: ubyte }
             impl E : Drop {}
+            external fun heapFree(ptr: uword)
             external fun mk(): own E
             fun main() {
                 val e: own E = mk()

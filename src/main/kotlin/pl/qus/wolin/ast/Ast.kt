@@ -290,10 +290,9 @@ sealed interface Ast {
 
     /**
      * The two direct calls that release an `own T`: the mangled `T.drop` impl
-     * and the mangled `heapFree`. [freeSymbol] is null only before the checker
-     * has seen a `heapFree` declaration in the program.
+     * and the mangled `heapFree`.
      */
-    data class OwnCleanup(val dropSymbol: String, val freeSymbol: String?)
+    data class OwnCleanup(val dropSymbol: String, val freeSymbol: String)
     data class ReturnAt(val address: Int) : Ast
 
     sealed class Location : Ast

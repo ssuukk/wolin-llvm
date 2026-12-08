@@ -1019,9 +1019,7 @@ class ExprEmitter(
                     val handle = emitMove(a.value)
                     val cleanup = (resolved[target] as? Symbol.DataSymbol)?.ownCleanup
                         ?: error("Owner ${target.name} has no Drop cleanup")
-                    val freeSymbol = cleanup.freeSymbol
-                        ?: error("own T requires wolin.heapFree")
-                    stmt.emitDropHandle(slot, cleanup.dropSymbol, freeSymbol)
+                    stmt.emitDropHandle(slot, cleanup.dropSymbol, cleanup.freeSymbol)
                     storeVar(s, handle, IrType.Ptr)
                     return handle
                 }
