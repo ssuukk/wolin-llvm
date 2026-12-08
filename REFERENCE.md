@@ -1335,7 +1335,9 @@ fun main() {
   or loop back edge (`e may have been moved`) is a compile error. The check is
   best-effort; runtime correctness never depends on it, because every drop
   tests the null handle. Dereferencing a zeroed handle is a fault, as with any
-  unsafe pointer.
+  unsafe pointer. A move after a `defer` body captured a borrow can leave the
+  defer dereferencing a zero or moved handle, because the body runs later than
+  the borrow check.
 
 **`Drop` and exit order:**
 
@@ -1389,10 +1391,12 @@ fun main() {
   handlers. Locals and moves inside an inlined lambda are allowed; the body is
   spliced into the caller and shares its ownership state and drop stack.
 - An `interrupt fun` cannot declare, receive, or return `own`, and any direct
-  or transitive call that reaches heap allocation, heap free, an owner drop,
-  or a closure-environment allocation is rejected with
+  call to a non-external function that reaches heap allocation, heap free, an
+  owner drop, or a closure-environment allocation is rejected with
   `heap allocation is not allowed in an interrupt handler`. External
-  functions are assumed safe because their bodies are not visible.
+  functions are assumed safe because their bodies are not visible. Indirect
+  calls through function values or `uword` addresses are not analysed, so the
+  ban does not cover a heap operation reached that way.
 
 **Allocation failure:**
 
@@ -1923,11 +1927,13 @@ Errors are `SemaException`s with a message that names the problem:
 | `own T must come from a call or a variable move` | a composed `if`/`when` owner value, a block tail, or another non-call, non-variable move source |
 | `own T has no Drop impl` | `own T` where `T` has no visible `impl T : Drop` |
 | `use of moved value X` / `X may have been moved` | an owner used after a move, or after a branch join or loop back edge that may have moved it |
+| `cannot move X while it is borrowed` | moving an owner through a later argument or an inlined lambda body while a call borrows it |
+| `Operator == is not defined for own values` / `Operator != is not defined for own values` | comparing two owners, directly or as temporaries |
 | `own T is not allowed in struct fields` / `own T is not allowed in arrays` / `own T is not allowed in globals` / `own T is not allowed in non-inlined closures` / `own T is not allowed in non-inlined function types` / `own T is not allowed in an interrupt handler` | an `own` in a v1-unsupported position |
 | `Nested own type is not allowed` / `own T cannot be nullable` / `own T cannot have an explicit address` | invalid owner type form |
 | `own T requires wolin.heapFree` | an `own T` program whose scope does not see the heap module's `heapFree` |
 | `ownFromUword is only available in package wolin` | user code calling the owner bridge |
-| `heap allocation is not allowed in an interrupt handler` | direct or transitive heap allocation, heap free, owner drop, or closure-environment allocation from an `interrupt fun` |
+| `heap allocation is not allowed in an interrupt handler` | direct or transitive call to a non-external function that reaches heap allocation, heap free, owner drop, or closure-environment allocation from an `interrupt fun`; indirect calls through function values or `uword` addresses are not analysed |
 | `Borrow argument must be an owned variable, not a temporary owner` / `Borrow argument must be a variable, field, or array element` | a temporary owner or non-lvalue passed to a `T^` parameter |
 | `Cannot pass val ... to mutable var view parameter` | a `val` struct root, `val` field, or read-only view passed to `var T^`; a `val` owner binding is accepted |
 

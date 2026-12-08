@@ -1639,36 +1639,59 @@ class StmtEmitter(
     private fun emitDefersDownTo(base: Int) {
         while (activeDefers.size > base) {
             val scope = activeDefers.removeLast()
-            if (!terminated) emitDeferBody(scope)
+            if (!terminated) emitDeferScopeAndAppended(scope)
+        }
+    }
+
+    /**
+     * Emits [scope] and then any cleanup scopes its body registered, newest
+     * first. A defer body may declare an `own` local, whose drop is pushed
+     * onto [activeDefers] while the body runs; it must run as the body exits,
+     * before the next enclosing cleanup. Appended scopes are transient, so
+     * they are removed as they are emitted.
+     */
+    private fun emitDeferScopeAndAppended(scope: DeferScope) {
+        val base = activeDefers.size
+        emitDeferBody(scope)
+        while (activeDefers.size > base) {
+            emitDeferBody(activeDefers.removeLast())
         }
     }
 
     private fun emitDefersDownToNonDestructive(base: Int) {
         var idx = activeDefers.size - 1
         while (idx >= base) {
-            emitDeferBody(activeDefers[idx])
+            emitDeferScopeAndAppended(activeDefers[idx])
             idx--
         }
     }
 
     private fun emitAllDefers() {
-        for (scope in activeDefers.reversed()) {
-            emitDeferBody(scope)
+        var idx = activeDefers.size - 1
+        while (idx >= 0) {
+            emitDeferScopeAndAppended(activeDefers[idx])
+            idx--
         }
     }
 
     private fun emitLoopDefers(targetLoopDepth: Int) {
-        for (scope in activeDefers.reversed()) {
+        var idx = activeDefers.size - 1
+        while (idx >= 0) {
+            val scope = activeDefers[idx]
             if (scope.loopDepth < targetLoopDepth) break
-            emitDeferBody(scope)
+            emitDeferScopeAndAppended(scope)
+            idx--
         }
     }
 
     private fun emitDefersUntilLabel(labelName: String) {
         val targetScopes = labelDeferScopes[labelName] ?: emptySet()
-        for (scope in activeDefers.reversed()) {
+        var idx = activeDefers.size - 1
+        while (idx >= 0) {
+            val scope = activeDefers[idx]
             if (scope.scopeKey != null && scope.scopeKey in targetScopes) break
-            emitDeferBody(scope)
+            emitDeferScopeAndAppended(scope)
+            idx--
         }
     }
 

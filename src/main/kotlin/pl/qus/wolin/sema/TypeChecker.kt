@@ -3633,6 +3633,9 @@ class TypeChecker {
             }
 
             "==", "!=" -> {
+                if (leftType.kind == TypeKind.OWN || rightType.kind == TypeKind.OWN) {
+                    throw SemaException("Operator ${expr.op} is not defined for own values")
+                }
                 if (leftType.kind != rightType.kind) {
                     throw SemaException("Attempt reassign $leftType $rightType")
                 }
@@ -4038,6 +4041,17 @@ class TypeChecker {
     }
 
     private fun checkCall(expr: Call, expected: WolinType?): WolinType {
+        // A borrow taken by any argument lives until this call ends, including
+        // the spliced bodies of its inlined lambdas and callee.
+        ownership.beginBorrowScope()
+        try {
+            return checkCallArguments(expr, expected)
+        } finally {
+            ownership.endBorrowScope()
+        }
+    }
+
+    private fun checkCallArguments(expr: Call, expected: WolinType?): WolinType {
         val callee = expr.callee
         if (callee is MemberAccess) {
             val receiverType = checkExpr(callee.receiver, null, allowStruct = true)
@@ -4712,6 +4726,29 @@ class TypeChecker {
                 }
             }
         }
+        // The borrow stays live until the call ends, so moving the root owner
+        // through a later argument (or an inlined lambda body) is rejected.
+        borrowedOwnerRoot(argument)?.let(ownership::borrow)
+    }
+
+    /**
+     * The tracked owner at the root of a borrow lvalue: the owner variable
+     * itself, or the owner behind a field or array element. `this` and plain
+     * struct locals have no owner root.
+     */
+    private fun borrowedOwnerRoot(argument: Expr): Symbol.DataSymbol? {
+        var current: Expr = argument
+        while (true) {
+            current = when (current) {
+                is VarRef -> {
+                    val symbol = resolved[current] as? Symbol.DataSymbol
+                    return symbol?.takeIf { it.type.kind == TypeKind.OWN }
+                }
+                is MemberAccess -> current.receiver
+                is ArrayAccess -> current.array
+                else -> return null
+            }
+        }
     }
 
     /** Validates that [argument] is mutable struct storage matching [param]. */
@@ -5154,8 +5191,11 @@ class TypeChecker {
         if (element.kind == TypeKind.TYPE_PARAM) return null
         val struct = structDeclOf(element)
             ?: throw SemaException("own requires a struct type, not $element", line)
+        // `Drop` may arrive through an ancestor trait (`trait Base : Drop`), so
+        // check the struct's whole trait closure, not the impl's direct traits.
+        val implementsDrop = implementedTraits[struct]?.any { it.name == "Drop" } == true
         val binding = methodsByStruct[struct]?.get("drop")?.firstOrNull { binding ->
-            "Drop" in binding.traitNames && binding.decl.params.isEmpty()
+            implementsDrop && binding.decl.params.isEmpty()
         } ?: throw SemaException("own $element has no Drop impl", line)
         val free = ownHeapFreeOrNull()
             ?: throw SemaException("own T requires wolin.heapFree", line)

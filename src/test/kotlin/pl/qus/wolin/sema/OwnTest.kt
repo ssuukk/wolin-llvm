@@ -68,6 +68,22 @@ class OwnTest {
         """.trimIndent(), "has no Drop impl")
     }
 
+    @Test fun `own accepts a Drop inherited through an ancestor trait`() {
+        check("""
+            trait Drop { fun drop() {} }
+            trait Base : Drop {}
+            struct S { var n: ubyte }
+            impl S : Base {}
+            external fun heapFree(ptr: uword)
+            external fun mkS(): own S
+            fun take(s: own S) {}
+            fun main() {
+                val s: own S = mkS()
+                take(s)
+            }
+        """.trimIndent())
+    }
+
     @Test fun `own local requires an initializer`() {
         rejects("""
             trait Drop { fun drop() {} }
@@ -634,6 +650,74 @@ class OwnTest {
             }
             fun main() {}
         """))
+    }
+
+    @Test fun `an inlined lambda cannot move an owner borrowed by the same call`() {
+        rejects(program("""
+            inline fun peekRun(e: E^, body: () -> ubyte): ubyte { body(); return e.hp }
+            fun dropIt(o: own E): ubyte { return o.hp }
+            fun main() {
+                val x: own E = mk()
+                peekRun(x) { dropIt(x) }
+            }
+        """), "cannot move x while it is borrowed")
+    }
+
+    @Test fun `a later argument cannot move an owner borrowed earlier in the same call`() {
+        rejects(program("""
+            fun combine(e: E^, o: own E): ubyte { return e.hp }
+            fun take(o: own E): ubyte { return o.hp }
+            fun main() {
+                val x: own E = mk()
+                combine(x, take(x))
+            }
+        """), "cannot move x while it is borrowed")
+    }
+
+    @Test fun `a borrow of an owner field or element blocks moving the owner`() {
+        val prelude = """
+            trait Drop { fun drop() {} }
+            struct S { var n: ubyte; var arr: ubyte[4] }
+            impl S : Drop {}
+            external fun heapFree(ptr: uword)
+            external fun mkS(): own S
+            fun mix(var v: ubyte^, o: own S) {}
+        """.trimIndent()
+        rejects(prelude + "\n" + """
+            fun main() {
+                val e: own S = mkS()
+                mix(e.n, e)
+            }
+        """.trimIndent(), "cannot move e while it is borrowed")
+        rejects(prelude + "\n" + """
+            fun main() {
+                val e: own S = mkS()
+                mix(e.arr[0], e)
+            }
+        """.trimIndent(), "cannot move e while it is borrowed")
+    }
+
+    @Test fun `a borrow ends with the call so the owner can move afterwards`() {
+        check(program("""
+            inline fun peekRun(e: E^, body: () -> ubyte): ubyte { body(); return e.hp }
+            fun peek(e: E^): ubyte { return e.hp }
+            fun main() {
+                val x: own E = mk()
+                val a: ubyte = peek(x)
+                val b: ubyte = peekRun(x) { 0 }
+                val y: own E = x
+            }
+        """))
+    }
+
+    @Test fun `owners cannot be compared for equality`() {
+        rejects(program("""
+            fun main() {
+                val a: own E = mk()
+                val b: own E = mk()
+                val same: bool = a == b
+            }
+        """), "not defined for own values")
     }
 
     private fun rejectsProgram(files: List<SourceFile>, fragment: String) {

@@ -568,6 +568,81 @@ class OwnRunTest {
         assertEquals(0, bytes[2] or (bytes[3] shl 8), "heap bytes used after the drop")
     }
 
+    @Test fun `an owner declared in a defer body drops on every exit on 6502`() {
+        val mem = runProgram("""
+            package app
+            import wolin.*
+            var out: ubyte[16]^0x0400
+            var drops: ubyte = 0
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() { drops++ } }
+
+            fun onReturn(): ubyte {
+                defer { val e: own E = heapNew<E> { v -> v.hp = 1 } }
+                return 10
+            }
+
+            fun onBreak(): ubyte {
+                var n: ubyte = 0
+                for (i: ubyte in 0 until 4) {
+                    defer { val e: own E = heapNew<E> { v -> v.hp = 2 } }
+                    if (i == 1) break
+                    n += 1
+                }
+                return n
+            }
+
+            fun onContinue(): ubyte {
+                var n: ubyte = 0
+                for (i: ubyte in 0 until 4) {
+                    defer { val e: own E = heapNew<E> { v -> v.hp = 3 } }
+                    if (i == 1) continue
+                    n += 1
+                }
+                return n
+            }
+
+            fun onLabel(): ubyte {
+                var n: ubyte = 0
+                for (i: ubyte in 0 until 4) {
+                    defer { val e: own E = heapNew<E> { v -> v.hp = 4 } }
+                    if (i == 1) break@done
+                    n += 1
+                }
+                done@
+                return n
+            }
+
+            fun main() {
+                out[0] = onReturn()
+                out[1] = drops
+                out[2] = onBreak()
+                out[3] = drops
+                out[4] = onContinue()
+                out[5] = drops
+                out[6] = onLabel()
+                out[7] = drops
+                out[8] = heapBytesUsed().lo
+                out[9] = heapBytesUsed().hi
+                out[10] = 0x5d
+                while (true) {}
+            }
+        """.trimIndent())
+
+        val bytes = mem.take(12).map { it.toInt() and 0xff }
+        assertEquals(0x5d, bytes[10], "mem=$bytes")
+        assertEquals(10, bytes[0], "onReturn returns normally")
+        assertEquals(1, bytes[1], "the defer body owner drops on return")
+        assertEquals(1, bytes[2], "onBreak stops after i=1")
+        assertEquals(3, bytes[3], "fall-through plus break drops")
+        assertEquals(3, bytes[4], "onContinue skips i=1")
+        assertEquals(7, bytes[5], "fall-through plus continue drops")
+        assertEquals(1, bytes[6], "onLabel breaks after i=1")
+        assertEquals(9, bytes[7], "fall-through plus labelled break drops")
+        assertEquals(0, bytes[8] or (bytes[9] shl 8), "heap empty after every defer body owner drops")
+    }
+
     @Test fun `an OOM owner leaves scope harmlessly and the heap recovers`() {
         val mem = runProgram("""
             package app

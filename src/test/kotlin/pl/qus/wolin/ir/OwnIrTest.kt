@@ -3,6 +3,7 @@ package pl.qus.wolin.ir
 import org.junit.jupiter.api.Test
 import pl.qus.wolin.driver.ProgramBuilder
 import pl.qus.wolin.driver.SourceFile
+import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
@@ -467,6 +468,54 @@ class OwnIrTest {
         assertTrue(run.contains("store ptr null"), "the lambda tail must zero the moved source:\n$run")
         // b drops; the moved-from a drops as a null no-op.
         assertTrue(dropCallCount(run) == 2, "expected both owner drop sites:\n$run")
+    }
+
+    @Test fun `own declared inside a defer body drops on every exit path`() {
+        val out = irForMain("""
+            package app
+            import wolin.*
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() {} }
+
+            fun onReturn(): ubyte {
+                defer { val e: own E = heapNew<E> { v -> v.hp = 1 } }
+                return 0
+            }
+
+            fun onBreak(): ubyte {
+                for (i: ubyte in 0 until 3) {
+                    defer { val e: own E = heapNew<E> { v -> v.hp = 2 } }
+                    if (i == 1) break
+                }
+                return 0
+            }
+
+            fun onContinue(): ubyte {
+                for (i: ubyte in 0 until 3) {
+                    defer { val e: own E = heapNew<E> { v -> v.hp = 3 } }
+                    if (i == 1) continue
+                }
+                return 0
+            }
+
+            fun onLabel(): ubyte {
+                for (i: ubyte in 0 until 3) {
+                    defer { val e: own E = heapNew<E> { v -> v.hp = 4 } }
+                    if (i == 1) break@done
+                }
+                done@
+                return 0
+            }
+        """.trimIndent())
+        val ret = irFunction(out, "app.main.onReturn\$")
+        assertEquals(1, dropCallCount(ret), "return must drop the defer body owner:\n$ret")
+        val brk = irFunction(out, "app.main.onBreak\$")
+        assertEquals(2, dropCallCount(brk), "loop fall-through and break must each drop it:\n$brk")
+        val cont = irFunction(out, "app.main.onContinue\$")
+        assertEquals(2, dropCallCount(cont), "loop fall-through and continue must each drop it:\n$cont")
+        val label = irFunction(out, "app.main.onLabel\$")
+        assertEquals(2, dropCallCount(label), "loop fall-through and labelled break must each drop it:\n$label")
     }
 
     @Test fun `a zero OOM handle skips drop and heapFree behind the null test`() {

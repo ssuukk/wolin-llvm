@@ -24,6 +24,7 @@ enum class OwnState { OWNED, MOVED, MAYBE_MOVED }
 class Ownership {
     private val frames = ArrayDeque<MutableMap<Symbol.DataSymbol, OwnState>>()
     private val loopBases = ArrayDeque<Map<Symbol.DataSymbol, OwnState>>()
+    private val borrowScopes = ArrayDeque<MutableSet<Symbol.DataSymbol>>()
 
     init {
         frames.addLast(IdentityHashMap())
@@ -34,6 +35,7 @@ class Ownership {
         frames.clear()
         frames.addLast(IdentityHashMap())
         loopBases.clear()
+        borrowScopes.clear()
     }
 
     /** Enters a function or non-inlined lambda body: a fresh ownership frame. */
@@ -64,9 +66,39 @@ class Ownership {
         }
     }
 
-    /** Moves [symbol]: it must still be owned on this path, then becomes moved. */
+    /**
+     * Starts tracking the owners borrowed by the arguments of one call. The
+     * set is live from the borrow argument's position to the end of the call.
+     */
+    fun beginBorrowScope() {
+        borrowScopes.addLast(
+            java.util.Collections.newSetFromMap(IdentityHashMap<Symbol.DataSymbol, Boolean>()),
+        )
+    }
+
+    /** Ends the innermost call's borrow lifetime. */
+    fun endBorrowScope() {
+        if (borrowScopes.isNotEmpty()) borrowScopes.removeLast()
+    }
+
+    /** Records [symbol] as borrowed for the rest of the current call. */
+    fun borrow(symbol: Symbol.DataSymbol) {
+        borrowScopes.lastOrNull()?.add(symbol)
+    }
+
+    private fun isBorrowed(symbol: Symbol.DataSymbol): Boolean =
+        borrowScopes.any { it.contains(symbol) }
+
+    /**
+     * Moves [symbol]: it must still be owned on this path and must not be
+     * borrowed by the call whose arguments are being checked, then becomes
+     * moved.
+     */
     fun move(symbol: Symbol.DataSymbol, name: String) {
         use(symbol, name)
+        if (isBorrowed(symbol)) {
+            throw SemaException("cannot move $name while it is borrowed")
+        }
         setState(symbol, OwnState.MOVED)
     }
 
