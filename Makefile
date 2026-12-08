@@ -18,7 +18,7 @@ COMPILER_SRC := $(wildcard build.gradle.kts settings.gradle.kts gradle.propertie
                 $(shell find src/main -type f 2>/dev/null)
 SOURCES := $(wildcard examples/*.wtk)
 PROGRAMS := $(SOURCES:.wtk=.prg)
-REGULAR_PROGRAMS := $(filter-out examples/hires.prg examples/reu_heap.prg,$(PROGRAMS))
+REGULAR_PROGRAMS := $(filter-out examples/hires.prg examples/reu_heap.prg examples/heap.prg,$(PROGRAMS))
 
 .DEFAULT_GOAL := all
 .PHONY: all clean
@@ -41,6 +41,12 @@ REU_HEAP_STDLIB := $(STDLIB) stdlib/c64/reu.wtk stdlib/wolin/reu_heap.wtk
 examples/reu_heap.prg: examples/reu_heap.wtk $(REU_HEAP_STDLIB) $(COMPILER_SRC)
 	$(GRADLE) -q compileKotlin
 	java -cp "$$($(GRADLE) -q printClasspath)" $(MAIN) $(REU_HEAP_STDLIB) $< -o $@
+
+# The C64 RAM heap example links the allocator and its closure runtime.
+HEAP_STDLIB := $(STDLIB) stdlib/wolin/heap.wtk
+examples/heap.prg: examples/heap.wtk $(HEAP_STDLIB) $(COMPILER_SRC)
+	$(GRADLE) -q compileKotlin
+	java -cp "$$($(GRADLE) -q printClasspath)" $(MAIN) $(HEAP_STDLIB) $< -o $@
 
 # Float engine disabled (was: ... stdlib/wolin/math_float.wtk)
 PINBALL_STDLIB := $(STDLIB) stdlib/c64/sid.wtk stdlib/c64/ultimate.wtk stdlib/c64/reu.wtk stdlib/wolin/math_int.wtk
