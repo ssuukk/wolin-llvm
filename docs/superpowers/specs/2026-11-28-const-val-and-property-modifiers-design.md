@@ -248,7 +248,7 @@ enum-entry inline.
     constant is static data.
   - `StmtEmitter.startFunction` / `emitLocalDecl`: a constant gets no
     slot and no store.
-- **Docs**: `REFERENCE.md` (the `const val` rules and the new
+- **Docs**: `../../../reference/REFERENCE.md` (the `const val` rules and the new
   diagnostics), `README.md`, `TODO.md`.
 
 ## How the value reaches the emitter

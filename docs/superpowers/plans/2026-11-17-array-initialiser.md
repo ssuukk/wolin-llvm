@@ -19,7 +19,7 @@
 - `StringLit` initialiser: `ubyte`-element arrays only (any index type); the string's bytes plus the NUL terminator, prefix fill, remainder zero.
 - `[]` is legal = zero-init. No trailing comma (rejected in every form).
 - The grammar change is one line: `collectionLiteral` extended to `LSQUARE NL* expression? (COMMA NL* expression)* NL* RSQUARE`. On newline-free input it is token-identical to today's rule.
-- Do NOT touch the user's in-progress kernal-return-values work: `REFERENCE.md`, `TODO.md` are modified by the user, and `stdlib/c64-kernal.wtk`, `stdlib/std.wtk`, `stdlib/vic.wtk`, `src/main/kotlin/pl/qus/wolin/ir/CpuAccessors.kt`, `src/test/kotlin/pl/qus/wolin/ir/CpuAccessorTest.kt`, `src/test/kotlin/pl/qus/wolin/it/CpuRegisterTest.kt`, `src/test/kotlin/pl/qus/wolin/sema/FixedAddressFunctionTest.kt` are user-modified/untracked. Read-only for this plan.
+- Do NOT touch the user's in-progress kernal-return-values work: `../../../reference/REFERENCE.md`, `TODO.md` are modified by the user, and `stdlib/c64-kernal.wtk`, `stdlib/std.wtk`, `stdlib/vic.wtk`, `src/main/kotlin/pl/qus/wolin/ir/CpuAccessors.kt`, `src/test/kotlin/pl/qus/wolin/ir/CpuAccessorTest.kt`, `src/test/kotlin/pl/qus/wolin/it/CpuRegisterTest.kt`, `src/test/kotlin/pl/qus/wolin/sema/FixedAddressFunctionTest.kt` are user-modified/untracked. Read-only for this plan.
 - Scalar `FixedAddress` globals with initialisers stay silently dropped (the "adjacent gap"); this plan un-skips only `FixedArray` globals carrying an `ArrayValue`.
 - Commits go through `eval` `commit` namespace (`d = await commit.draft(); await d.commit("subject", ["- body"])`), never `git add`/`git commit`.
 
@@ -1067,14 +1067,14 @@ await d.commit("test(it): array initialisers on the real 6502", ["- fixed-addres
 ### Task 8: Docs — REFERENCE.md and TODO.md
 
 **Files:**
-- Modify: `REFERENCE.md` (Arrays section, ~line 183-196; Diagnostics table, ~line 427-437)
+- Modify: `../../../reference/REFERENCE.md` (Arrays section, ~line 183-196; Diagnostics table, ~line 427-437)
 - Modify: `TODO.md` (add a landed entry under `## This cycle — landed`)
 
 **Interfaces:**
 - Consumes: the shipped feature (Tasks 1-7).
 - Produces: user-facing docs that match the implementation.
 
-- [ ] **Step 1: Update the Arrays section in `REFERENCE.md`**
+- [ ] **Step 1: Update the Arrays section in `../../../reference/REFERENCE.md`**
 
 Replace the current Arrays section (lines 183-196) with:
 

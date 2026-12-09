@@ -49,11 +49,11 @@
 - [ ] **Step 2 (Green):** Implement `CpuAccessors.flagMask("CPU.V")`, `StmtEmitter` local `val` capture, `ExternalCalls` multi-output + flag capture, `ModuleEmitter.emitFixedFunction` (`CPU.C` branch, pair split, `out` `store volatile`), and `ExprEmitter.lvaluePtr` for `out` args.
 - [ ] **Step 3 (Verify):** Run targeted IR + VICE tests.
 
-### Task 3: Update `stdlib/c64/kernal.wtk`, `REFERENCE.md`, and run full verification
+### Task 3: Update `stdlib/c64/kernal.wtk`, `../../../reference/REFERENCE.md`, and run full verification
 **Files:**
 - Modify: `stdlib/c64/kernal.wtk`
-- Modify: `REFERENCE.md`
+- Modify: `../../../reference/REFERENCE.md`
 
 - [ ] **Step 1:** Update `stdlib/c64/kernal.wtk` declarations for `setnam`, `chkin`, `chkout`, `membot`, `memtop`, `plot`, and `rdtim`.
-- [ ] **Step 2:** Update `REFERENCE.md` (`### CPU registers`, `### ROM calls`, `## Diagnostics`).
+- [ ] **Step 2:** Update `../../../reference/REFERENCE.md` (`### CPU registers`, `### ROM calls`, `## Diagnostics`).
 - [ ] **Step 3:** Run full `./gradlew test` and `make clean && make`.

@@ -257,7 +257,7 @@ Create `it/ConstTest.kt`: compile a two-module program — a library file with a
 ### Task 6: The docs
 
 **Files:**
-- Modify: `REFERENCE.md`
+- Modify: `../../../reference/REFERENCE.md`
 - Modify: `README.md`
 - Modify: `TODO.md`
 

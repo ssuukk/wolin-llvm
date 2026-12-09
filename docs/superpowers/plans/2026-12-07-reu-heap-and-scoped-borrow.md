@@ -64,9 +64,9 @@
 - Modify: `src/test/kotlin/pl/qus/wolin/it/ItSupport.kt` (helper for multi-file stdlib + extra VICE args)
 - Create: `src/test/kotlin/pl/qus/wolin/it/ReuHeapItTest.kt`
 - Create: `examples/reu_heap.wtk`
-- Modify: `REFERENCE.md`
+- Modify: `../../../reference/REFERENCE.md`
 
 - [x] Step 1: Add `extraArgs` to `ViceRunner` (preserving all existing signatures/defaults).
 - [x] Step 2: Write VICE integration tests (`-reu -reusize 512`, `-reu -reusize 128`, and no-REU probe) testing alloc/free, BAM coalescing, cache thrashing (> 8 structs), dirty writeback, read-only non-dirty eviction, nested borrows, early `return`/`break`/`continue`, and multi-block (`> 256 B`) buffers.
 - [x] Step 3: Run `ReuHeapItTest` and verify all 6502+REU hardware tests PASS.
-- [x] Step 4: Add `examples/reu_heap.wtk`, document `sizeOf`, `reuRead`/`reuWrite`, and `wolin/reu_heap.wtk` in `REFERENCE.md`, and run the full test suite (`./gradlew test`) + `make` to verify nothing regressed.
+- [x] Step 4: Add `examples/reu_heap.wtk`, document `sizeOf`, `reuRead`/`reuWrite`, and `wolin/reu_heap.wtk` in `../../../reference/REFERENCE.md`, and run the full test suite (`./gradlew test`) + `make` to verify nothing regressed.

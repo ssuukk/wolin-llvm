@@ -117,7 +117,7 @@
 **Files:**
 - Modify: `src/main/kotlin/pl/qus/wolin/driver/ProgramBuilder.kt`, `src/main/kotlin/pl/qus/wolin/driver/Main.kt` (`SourceFile.baseDir`)
 - Modify: `src/main/kotlin/pl/qus/wolin/sema/AstBuilder.kt`, `src/main/kotlin/pl/qus/wolin/sema/TypeChecker.kt`
-- Modify: `REFERENCE.md`, `README.md`, `AUDIT.md`
+- Modify: `../../../reference/REFERENCE.md`, `README.md`, `AUDIT.md`
 - Create: `src/test/kotlin/pl/qus/wolin/sema/IncbinTest.kt`, `src/test/kotlin/pl/qus/wolin/ir/IncbinIrTest.kt`, `src/test/kotlin/pl/qus/wolin/it/IncbinItTest.kt`
 
 **Steps:**
@@ -126,7 +126,7 @@
   - Add `baseDir: Path? = null` to `SourceFile`, populated in `Main.kt` and passed to `AstBuilder`/`TypeChecker`.
   - Support `incbin(path[, offset[, length]])` in `AstBuilder` (raw ASCII path) and `TypeChecker` (loading bytes into `ConstValue.ArrayValue` and inferring `ubyte[]` length when omitted).
 - [ ] **Step 3 (Docs & Full Verify):**
-  - Update `REFERENCE.md` with thorough explanations, semantics, constraints, C64 rationale, and examples for all Phase 2 features:
+  - Update `../../../reference/REFERENCE.md` with thorough explanations, semantics, constraints, C64 rationale, and examples for all Phase 2 features:
     - `## Declarations` & `## Fixed addresses and hardware`: `addrOf(x)`, local `var x: T^expr`, and `@align(N)` / `@section("...")` / `@zeropage`.
     - `## Arrays` & `### Array initialisers`: `T[]` slice/view parameters, `slice(arr, offset)`, and `incbin(path[, offset[, length]])`.
     - `### Interrupts` & new `### Inline assembly and CPU intrinsics` subsection: `naked interrupt fun`, `asm(...)`, `nop()`, `brk()` (raw ASCII, `$hex` handling, clobber safety).

@@ -513,7 +513,7 @@ Expected: PASS.
 **Files:**
 - Modify: `stdlib/c64/hires_tables.wtk`
 - Create: `src/test/kotlin/pl/qus/wolin/it/ConstArrayTest.kt`
-- Modify: `REFERENCE.md`
+- Modify: `../../../reference/REFERENCE.md`
 - Modify: `TODO.md`
 
 **Interfaces:**
@@ -567,9 +567,9 @@ Verify every element of `rowTable`, `bitMask`, `leftMask`, `rightMask` in the em
 
 Expected: PASS.
 
-- [ ] **Step 4: Update `REFERENCE.md` and `TODO.md`**
+- [ ] **Step 4: Update `../../../reference/REFERENCE.md` and `TODO.md`**
 
-- In `REFERENCE.md` ("Constants" and "Arrays" sections): document file-scope `const val` arrays (immutable `.rodata`) and computed array initialisers `{ i -> ... }`.
+- In `../../../reference/REFERENCE.md` ("Constants" and "Arrays" sections): document file-scope `const val` arrays (immutable `.rodata`) and computed array initialisers `{ i -> ... }`.
 - In `TODO.md`: move `` `const val` arrays with computed elements `` from `Language gaps found in hi-res work` to `This cycle — landed` with links to the design spec and plan.
 
 - [ ] **Step 5: Run full test suite**

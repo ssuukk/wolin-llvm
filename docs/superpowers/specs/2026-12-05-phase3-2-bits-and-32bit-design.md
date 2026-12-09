@@ -77,7 +77,7 @@ Implement [AUDIT.md](../../../AUDIT.md) Items 13, 14, and 15 so low-level C64 co
 ## Documentation & Audit Cleanup
 
 * Remove Item 11 (completed in Phase 3.1) and Items 13–15 from [AUDIT.md](../../../AUDIT.md).
-* Document `~` / `.inv()`, `rol` / `ror`, `.lo` / `.hi`, `uword(hi, lo)` / `udword(hi, lo)`, `udword` / `dword` (with `.toUdword()` / `.toDword()` and interpolation), and new diagnostics in [REFERENCE.md](../../../REFERENCE.md).
+* Document `~` / `.inv()`, `rol` / `ror`, `.lo` / `.hi`, `uword(hi, lo)` / `udword(hi, lo)`, `udword` / `dword` (with `.toUdword()` / `.toDword()` and interpolation), and new diagnostics in [REFERENCE.md](../../../reference/REFERENCE.md).
 
 ## Review Focus
 

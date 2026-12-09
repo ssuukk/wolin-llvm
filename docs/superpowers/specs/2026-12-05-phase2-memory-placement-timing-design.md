@@ -144,9 +144,9 @@ Implement Phase 2 of [AUDIT.md](../../../AUDIT.md) (Items 5–10 and 12) so C64 
 
 ---
 
-## Documentation (`REFERENCE.md`)
+## Documentation (`../../../reference/REFERENCE.md`)
 
-Every Phase 2 feature must be thoroughly explained—with syntax, semantics, C64 rationale, restrictions, and runnable examples—in the corresponding sections of `REFERENCE.md`:
+Every Phase 2 feature must be thoroughly explained—with syntax, semantics, C64 rationale, restrictions, and runnable examples—in the corresponding sections of `../../../reference/REFERENCE.md`:
 
 - **`## Declarations` & `## Fixed addresses and hardware`:**
   - `addrOf(x)` (`uword` address of arrays, strings, structs, globals, locals, functions; why constants, parameters, and `CPU.*` flags are rejected).

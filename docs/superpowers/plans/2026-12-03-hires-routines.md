@@ -543,7 +543,7 @@ git commit -m "feat: add hires plot and line"
 - Create: `examples/hires.wtk`
 - Modify: `Makefile`
 - Modify: `README.md`
-- Modify: `REFERENCE.md`
+- Modify: `../../../reference/REFERENCE.md`
 
 **Interfaces:**
 - Consumes: `--hires`, `hiresInit`, `setKernal`, `clear`, `plot`, `line`.
@@ -618,7 +618,7 @@ Run the PRG under VICE (the existing test harness can autostart it) and confirm 
       --hires             link with the hi-res memory map
 ```
 
-`REFERENCE.md`, stdlib section: add `stdlib/c64/hires.wtk` and
+`../../../reference/REFERENCE.md`, stdlib section: add `stdlib/c64/hires.wtk` and
 `stdlib/c64/hires_tables.wtk`, with the public functions (`setKernal`
 included), the memory map (`$0801-$BFFF` code, `$C000-$CFFF` stack,
 `$D000-$DFFF` I/O, `$E000-$FFFF` bitmap), the VIC bank 3 setup, and the

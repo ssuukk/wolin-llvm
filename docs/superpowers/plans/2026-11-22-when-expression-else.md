@@ -131,7 +131,7 @@ Expected: `BUILD SUCCESSFUL`.
 
 - [ ] **Step 8: Update the docs**
 
-`REFERENCE.md`, the `if`/`when` expression bullet — append: "A `when` expression must have an `else` branch; without one it may not match and is rejected." Add a diagnostics-table row:
+`../../../reference/REFERENCE.md`, the `if`/`when` expression bullet — append: "A `when` expression must have an `else` branch; without one it may not match and is rejected." Add a diagnostics-table row:
 
 ```markdown
 | `this when expression may not match any branch` | a `when` expression with no `else` |

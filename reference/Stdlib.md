@@ -1,0 +1,265 @@
+## Standard library
+
+Nineteen `.wtk` modules and three linker scripts ship in `stdlib/`. Pass the
+modules you use on the command line before your own files; link order is the
+order they appear:
+
+```
+wolinc stdlib/c64/kernal.wtk stdlib/c64/petscii.wtk stdlib/c64/vic.wtk \
+  stdlib/c64/sid.wtk stdlib/c64/cia.wtk stdlib/c64/ultimate.wtk \
+  stdlib/c64/reu.wtk stdlib/wolin/mem.wtk stdlib/wolin/string.wtk \
+  stdlib/wolin/io.wtk stdlib/wolin/meatloaf.wtk stdlib/wolin/heap.wtk \
+  stdlib/wolin/reu_heap.wtk stdlib/wolin/screen.wtk stdlib/wolin/input.wtk \
+  stdlib/wolin/math_int.wtk stdlib/wolin/math_float.wtk \
+  myprog.wtk -o myprog.prg
+```
+
+`c64/hires.wtk` and `c64/hires_tables.wtk` need `--hires` (link the tables
+first); `c64/reu.wtk` must precede `wolin/reu_heap.wtk`; `wolin/io.wtk` needs
+`kernal.wtk`, `wolin/mem.wtk` and `wolin/string.wtk`; `wolin/meatloaf.wtk`
+needs `wolin/io.wtk` and `wolin/string.wtk`; `wolin/input.wtk` needs
+`wolin/screen.wtk`.
+
+### Runtime and text (`wolin/`, all `package wolin`)
+
+- `mem.wtk` — runtime memory access helpers built as `inline fun` wrappers
+  over dynamic `^expr` locals:
+  - `peek(addr: uword): ubyte` — volatile byte read at `addr`
+  - `poke(addr: uword, value: ubyte)` — volatile byte write to `addr`
+  - `peekWord(addr: uword): uword` — volatile 16-bit little-endian read
+  - `pokeWord(addr: uword, value: uword)` — volatile 16-bit write
+  All four are `inline fun`, so they compile to zero call overhead.
+
+- `string.wtk` — safe, length-bounded operations for NUL-terminated PETSCII
+  strings (`string` and mutable `ubyte[]` buffers). Every scanning function
+  takes a `maxLen`/`dstSize` bound. Read-only inputs accept either `string`
+  or `ubyte[]` (overloaded):
+  - `STR_NOT_FOUND` (`0xffff`) — sentinel returned by the search functions.
+  - Length and emptiness: `strLen(s, maxLen)`, `strIsEmpty(s)`.
+  - Copy, slice, concatenation (always NUL-terminated when `dstSize > 0`):
+    `strCopy(dst, src, dstSize)`, `strCopyN(dst, src, count, dstSize)`,
+    `strCat(dst, src, dstSize)`, `strSub(dst, src, start, count, dstSize)`.
+  - Bounded comparison and equality (`-1`/`0`/`1` as `byte`, or `bool`):
+    `strCmp(a, b, maxLen)`, `strEq(a, b, maxLen)`, `strCaseCmp(a, b, maxLen)`,
+    `strCaseEq(a, b, maxLen)`.
+  - Search, prefix and suffix: `strChr(s, ch, maxLen)`,
+    `strRChr(s, ch, maxLen)`, `strStr(haystack, needle, maxLen)`,
+    `strContains(haystack, needle, maxLen)`,
+    `strStartsWith(s, prefix, maxLen)`, `strEndsWith(s, suffix, maxLen)`.
+  - In-place `ubyte[]` edits: `strClear(dst, dstSize)`,
+    `strFill(dst, ch, count, dstSize)`, `strToUpper(buf, maxLen)`,
+    `strToLower(buf, maxLen)`, `strReverse(buf, maxLen)`,
+    `strTrimLeft(buf, maxLen)`, `strTrimRight(buf, maxLen)`,
+    `strTrim(buf, maxLen)`.
+  - PETSCII character helpers: `isDigit`, `isLower`, `isUpper`, `isAlpha`,
+    `isAlnum`, `isSpace`, `isHexDigit`, `toUpperChar`, `toLowerChar`,
+    `hexDigitChar`.
+  - Number formatting and parsing: `uwordToStr`, `wordToStr`, `ubyteToHex`,
+    `uwordToHex`, `strToUword(s, maxLen)`, `strToWord(s, maxLen)`.
+
+- `io.wtk` (requires `kernal.wtk`, `mem.wtk`, `string.wtk`) — trait-based
+  structured I/O over KERNAL logical files and RAM streams, using `uword`
+  bounds so reads, writes, and IEC filenames/URLs work beyond 255 bytes.
+  - Enums: `IoStatus` (the READST byte and its masks), `IoError` (the
+    library's error codes, `OK` = 0), `IoDevice` (KEYBOARD, TAPE, RS232,
+    SCREEN, PRINTER, DISK), `SecondaryAddr` (READ, WRITE, DATA, CMD).
+  - Trait hierarchy: `Channel` (`close`, `isOpen`, `isEof`, `status`,
+    `error`, `hasError`, `clearError`, `resetEof`) → `Reader`
+    (`readByte(): word`, `readBytes`, `readDelimited`, `readString`,
+    `readLine`, `readUntil`, `skip`, `drain`) and `Writer` (`writeByte`,
+    `writeBytes`, `writeString`, `writeLine`, `writeCrLf`) → `IoStream :
+    Reader, Writer` (`flush`).
+  - `File` (`impl File : IoStream`) with inherent `open` overloads (auto-LFN
+    or explicit LFN; `string` or `ubyte[]` name; `SETNAM` up to 255 bytes,
+    direct IEC `LISTEN`/`SECOND`/`CIOUT` for longer names/URLs on `dev >= 4`),
+    per-operation `chkin`/`chkout` plus `clrchn`, `$0090` status clearing,
+    EOI-on-last-byte tracking, and `beginInput`/`beginOutput`.
+  - `MemStream` (`impl MemStream : IoStream`) over a caller-supplied RAM
+    buffer: `attach(addr, cap)`, `attachRead(addr, len)`, `reset()`,
+    `rewind()`, `length()`, `remaining()`.
+  - `copyStream(src: Reader, dst: Writer, buf, bufSize): uword`.
+
+- `meatloaf.wtk` (requires `io.wtk` and `string.wtk`) — Meatloaf ESP32 IEC
+  clients built on `IoStream`:
+  - `HttpClient` (secondary address `2`, full-mode HTTP/HTTPS plus RFC 6901
+    JSON Pointer): `open`, `attach`, `close`, `isOpen`, `isEof`, `error`,
+    `hasError`, `httpStatus`, `stream`, `clear`, `method`, `header` (`string`
+    and `ubyte[]` overloads), `addHeader`, `body`/`bodyString`,
+    `appendBody`/`appendBodyString`, `send`, `readStatus`, `readByte`,
+    `beginHeaders`/`readHeaderLine`, `beginBody`/`readBody`/`readBodyString`,
+    `beginJson`/`readJsonString`/`json`.
+  - `DosChannel` (secondary address `15`, DOS command/status channel): `open`,
+    `attach`, `close`, `isOpen`, `error`, `code`, `stream`, `send`,
+    `readStatus`, `command`, `query`.
+  - JSON request helpers: `jsonWriteEscapedByte`, `jsonWriteEscaped` (write
+    JSON-escaped `string` or `ubyte[]` text to any `Writer`).
+  - Error constants: `ML_HTTP_IO_ERR` (`-100`), `ML_JSON_ERR` (`-99`),
+    `ML_DOS_IO_ERR` (`255`).
+
+- `screen.wtk` — C64 KERNAL screen output and direct screen RAM access:
+  - `SCREEN_COLS` (40), `SCREEN_ROWS` (25), `SCREEN_SIZE` (1000).
+  - Fixed-address windows `screen` (`$0400`) and `colorRam` (`$d800`).
+  - `print(x: string)` writes every byte up to the NUL terminator through
+    `chrout`; `println(x: string)` appends `\r` (`0x0D`). The index is a
+    `ubyte`, so strings longer than 255 bytes wrap and print forever (the v1
+    string-indexing limit).
+  - `screenCode(p: ubyte): ubyte` converts PETSCII to screen code (screen
+    RAM holds screen codes, not PETSCII — see [PETSCII](#petscii)).
+  - `printAt(row, col, s, color)` writes a PETSCII string straight into
+    screen RAM and colour RAM.
+  - `clearScreen^0xe544()` clears the screen through the KERNAL.
+
+- `input.wtk` (requires `kernal.wtk` and `screen.wtk`) — keyboard input:
+  - `waitKey(): ubyte` polls `getin` (`GETIN`, `$FFE4`) until a non-zero
+    PETSCII byte arrives from the keyboard buffer and returns it.
+  - `inputLine(buf: ubyte[], maxLen: uword): uword` reads a line into `buf`
+    (capacity `maxLen` bytes including the NUL terminator) at the current
+    KERNAL cursor position, so call it after `println` to get a field on the
+    next line. Reverse-video block cursor, insert-at-cursor typing, cursor
+    left/right, delete/backspace, Return, and a scrolling window when the
+    text is wider than the screen from the cursor column. Returns the stored
+    length and always NUL-terminates; on Return the KERNAL cursor moves to
+    the start of the next line.
+
+- `math_int.wtk` — xorshift32 integer pseudo-random generator: 32-bit state,
+  period 2^32 − 1, shifts and xors only. The sequence is deterministic;
+  `seedRandomInt(seed: udword)` selects it and maps a zero seed to a nonzero
+  default (zero is a fixed point). Draw with `randomUdword()`,
+  `randomUword()` (high 16 bits), or `randomUbyte()` (high 8 bits).
+  Not cryptographic.
+
+- `math_float.wtk` — the same xorshift32 core with its own state.
+  `seedRandomFloat(seed: udword)` seeds it; `randomFloat(): float` returns a
+  uniform value in `[0, 1)` with 23 mantissa bits, without an
+  integer-to-float conversion or a division: the top 23 state bits become
+  the significand of a float in `[1, 2)` and `1.0` is subtracted. Not
+  cryptographic.
+
+- `heap.wtk` — C64 RAM free-list allocator and the compiler's closure/owner
+  runtime. `heapInit()` manages free RAM between the end of static BSS and
+  `HEAP_STACK_RESERVE` (`4096`) bytes below the software stack;
+  `heapInitRange(start, end)` selects an explicit arena.
+  `heapAlloc(bytes: uword): uword` / `heapFree(ptr: uword)` split and
+  coalesce 2-byte-aligned blocks (minimum 4 bytes), with
+  `heapIsAllocated(ptr)`, `heapAvailable()`, `heapBytesFree()`,
+  `heapBytesUsed()`, `heapLargestFreeBlock()`. Generic helpers
+  `heapAllocFor<T>()`, `heapNew<T> { v -> … }`, `heapRead<T>(addr) { … }`
+  and `heapWrite<T>(addr) { … }` are `inline fun`s with no call overhead.
+  `heapNew<T>` returns `own T` from a zeroed block; a failed allocation
+  returns a zero owner whose drop is a no-op. The file also declares the
+  `Drop` trait, the package-private `__ownFromUword<T>` bridge, and the
+  compiler's heap-closure ABI (`__closureAllocEnv`, `__closureFreeEnv`,
+  `__closureBoxAlloc`, `__closureBoxRetain`, `__closureBoxRelease`).
+
+- `reu_heap.wtk` (requires `c64/reu.wtk`) — 24-bit REU heap allocator and
+  C64 RAM cache manager for 128 KiB–16 MiB REUs. `reuHeapInit(): bool`
+  probes REU presence and installed bank count, and initialises a two-level
+  BAM in REU Bank 0 (reserving block 0 at `0x000000` for `reuScratch` and
+  blocks `1..bamPages` for the BAM). `reuAlloc(bytes: uword): udword`
+  allocates contiguous 256-byte blocks and packs `(bytes, startBlock)` into
+  a `udword` handle (`REU_NULL = 0` on failure). `reuFree(handle: udword):
+  bool` coalesces freed blocks in the BAM (refusing while the block is
+  pinned). An 8-slot (`2048`-byte) C64 LRU/pin cache backs `reuPinRead`,
+  `reuPinWrite`, `reuUnpin`, `reuFlush`, `reuFlushAll`, and the `inline fun`
+  scoped-borrow helpers `reuRead<T>`/`reuWrite<T>` (plus `reuAllocFor<T>`,
+  `reuAllocInit<T>`, `reuForEach<T>`, `reuForEachWrite<T>`,
+  `reuWithTemp<T>`). Status queries: `reuHeapAvailable()`, `reuTotalBanks()`,
+  `reuTotalBlocks()`, `reuFreeBlocks()`. Constants: `REU_NULL`,
+  `REU_BLOCK_SIZE` (256), `REU_CACHE_SLOTS` (8), `REU_CACHE_BYTES` (2048).
+  Not IRQ-reentrant.
+
+### Hardware (`c64/`)
+
+- `kernal.wtk` (`package c64.kernal`) — KERNAL entry points as fixed-address
+  declarations: `readst`, `setlfs`, `setnam`, `second`, `kopen`, `close`,
+  `clrchn`, `chkin`, `chkout`, `chrin`, `chrout`, `ciout`, `acptr`,
+  `listen`, `talk`, `tksa`, `unlsn`, `untalk`, `load`, `save`, `membot`,
+  `memtop`, `ramtas`, `iobase`, `ioinit`, `cint`, `clall`, `screen`,
+  `plot`, `getin`, `scnkey`, `stop`, `rdtim`, `settim`, `udtim`, `setmsg`.
+  Parameters and return values name their CPU register; overloads expose the
+  Carry result (`bool`, or `out err: bool^CPU.C`) and the secondary
+  register (`out hi`).
+- `petscii.wtk` (`package c64.petscii`) — the PETSCII control codes returned
+  by `GETIN` and accepted by `CHROUT`, as `ubyte` constants in `enum
+  Petscii`: `Petscii.RETURN`, `Petscii.DELETE`, the cursor keys, `HOME`,
+  `CLEAR`, `INSERT`, `REVERSE_ON`/`REVERSE_OFF`, the character-set
+  switches, the colour codes, the function keys, and `STOP`/`RUN`. Every
+  use inlines the value; the enum occupies no storage.
+- `vic.wtk` (`package c64.vic`) — the VIC-II register map (`$d000-$d02f`) as
+  fixed-address `ubyte` windows: `sprite0X`…`sprite7Y`, `spriteXHigh`,
+  `controlRegister1`/`controlRegister2`, `rasterCounter`, `lightPenX`/`Y`,
+  `spriteEnable`, `spriteYExpansion`, `screenAddressHigh`/`Low`,
+  `interruptStatus`/`interruptEnable`, `spriteDataPriority`,
+  `spriteMulticolor`, `spriteXExpansion`, the two read-only collision
+  registers, `borderColor`, `backgroundColor0`–`backgroundColor3`,
+  `multicolorBackground0`/`1`, and `spriteColor0`–`spriteColor7`. Enums name
+  the values: `Color` (the 16 palette entries), `SpriteMask`,
+  `InterruptSource`, `InterruptFlag`, `Control1`, `Control2`.
+- `sid.wtk` (`package c64.sid`) — the SID register map (`$d400-$d41f`) as
+  fixed-address windows: the three voices (frequency, pulse width, control,
+  attack/decay, sustain/release), the filter (cutoff, resonance and routing,
+  mode and volume), and the read-only `paddle1X`/`paddle1Y`,
+  `oscillator3Random`, `envelope3`. Enums: `Waveform`, `VoiceControl`,
+  `FilterRouting`, `FilterMode`, `Volume`.
+- `cia.wtk` (`package c64.cia`) — both MOS 6526 interface adapters: CIA 1 at
+  `$dc00` (`cia1*`) and CIA 2 at `$dd00` (`cia2*`), each with the sixteen
+  registers (ports and directions, the two timers, the time-of-day clock,
+  the serial data register, interrupt control, the two control registers).
+  Enums: `CiaControl`, `TimerBClock`, `CiaInterruptSource`, `InterruptMask`,
+  `JoystickButton`, `VicBank`. The control registers read back the timers'
+  running state, and the interrupt control register clears its flags when
+  read.
+- `ultimate.wtk` (`package c64.ultimate`) — the Ultimate 64 turbo control
+  registers: `turboControl` (`$d031`, speed index in bits 3-0, badline
+  timing in bit 7), `turboEnableBit` (`$d030`), the write-only SuperCPU
+  speed-select registers (`$d07a` normal, `$d07b` turbo), and the read-only
+  `superCpuModeDetect` (`$d0bc`). The registers are only decoded when the
+  Ultimate menu's Turbo Mode selector is set to `U64 Turbo Registers` or
+  `Turbo Enable Bit`; otherwise they read `$FF`. Enums: `TurboBadline`,
+  `TurboSpeedU64`, `TurboSpeedU64E2`, `TurboEnableWrite`, `TurboEnableRead`.
+  `setTurbo(speed, badline)` writes the speed index and badline bit in one
+  store.
+- `reu.wtk` (`package c64.reu`) — the RAM Expansion Unit controller registers
+  (`$df00-$df0a`) and DMA helpers for 1700/1764/1750-compatible units.
+  `swapIn(c64Addr, reuAddr, length)` copies REU → C64, `swapOut` copies
+  C64 → REU, `fill(c64Addr, length, value)` fills through a fixed REU byte,
+  and `copy(dest, src, length)` stages a block in the REU, which makes it
+  safe for overlapping ranges. `transfer(...)` runs any `ReuCommand`
+  (`STASH`, `FETCH`, `SWAP`, `COMPARE`) and `setReuAddress(...)` loads the
+  three REU address registers; `ReuAddressControl` names the fixed-address
+  modes. `length` is the hardware transfer length: 0 means 65536 bytes, and
+  a range may wrap at the end of C64 RAM or the REU. `fill` and `copy` use
+  `reuScratch` (bank 0 by default); set it to an unused area first, leaving
+  `length` bytes free for `copy`. The helpers restore counting mode when
+  they finish.
+- `hires.wtk` and `hires_tables.wtk` (`package c64.hires`) — the hi-res
+  bitmap library and its lookup tables, linked with `--hires` (which selects
+  `stdlib/link/c64-hires.ld`): code lives in `$0801-$bfff`, the stack in
+  `$c000-$cfff`, I/O at `$d000-$dfff`, and the bitmap at `$e000-$ffff`
+  (8000 bytes, with `$ff40-$ffff` reserved). `hiresInit(border, background,
+  foreground)` selects VIC bank 3 and standard bitmap mode, fills the screen
+  matrix with the cell colours, and saves `$01`, `$d011`, `$d015`, `$d016`,
+  `$d018`, `$d020`, `$d021`, `$dd00` and `$cc`; `hiresDone()` restores
+  them. `clear()` zeroes the bitmap. `plot`, `hline`, `vline` and `line`
+  read the bitmap, so the KERNAL must be out: wrap a drawing batch with
+  `setKernal(false)` / `setKernal(true)`. Coordinates are not clipped;
+  valid X is 0-319 and Y is 0-199. `waitVblank()` spins until the raster
+  reaches line 250, which is vertical blank on PAL and past the visible rows
+  on NTSC. Constants: `HIRES_WIDTH`,
+  `HIRES_HEIGHT`, `HIRES_BITMAP_BYTES`, `HIRES_CELLS`, `HIRES_MEM_POINTERS`.
+  The tables are `rowTable`, `bitMask`, `leftMask`, `rightMask`.
+
+### Linker scripts (`link/`)
+
+Not source files; pass them to the compiler with `-T`/`--linker-script`
+(or through `--hires`/`--all-ram`, which select the first two):
+
+- `c64-hires.ld` — the hi-res map: RAM ends at `$c000`, stack at
+  `$c000-$cfff`, I/O at `$d000-$dfff`, bitmap under the KERNAL at
+  `$e000-$ffff`.
+- `c64-allram.ld` — the all-RAM map: code and data across `$0801-$ffff`,
+  stack growing down from `$d000`.
+- `c64-pinball.ld` — the `examples/pinball` map: code/LUTs/BSS in
+  `$0801-$afff`, VIC bank 2 screen/sprite/charset at `$b000-$bfff`, tile
+  buffers in `$c000-$cc7f`, stack at `$cc80-$cfff`, playfield buffers at
+  `$e000-$f8ff`, and the hardware vectors at `$fffa-$ffff`.

@@ -51,7 +51,7 @@ Add `data class Struct(val fields: List<IrType>) : IrType` to `IrType.kt`, rende
      - `BOOL`: `icmp ne i8 <index 0>, 0`.
 
 ### 4. Documentation
-Update `REFERENCE.md` ("ROM calls") to note that fixed-address calls conservatively declare `A`, `X`, `Y`, `C`, `V`, and `memory` clobbers to LLVM.
+Update `../../../reference/REFERENCE.md` ("ROM calls") to note that fixed-address calls conservatively declare `A`, `X`, `Y`, `C`, `V`, and `memory` clobbers to LLVM.
 
 ## Verification
 

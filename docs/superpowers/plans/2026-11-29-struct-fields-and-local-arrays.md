@@ -131,7 +131,7 @@ declaration, fixed-address roots volatile.
 ### Task 4: Docs and full verification
 
 **Files:**
-- Modify: `REFERENCE.md`
+- Modify: `../../../reference/REFERENCE.md`
 - Modify: `TODO.md`
 
 - [ ] **Step 1: Update the reference**

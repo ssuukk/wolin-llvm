@@ -1,12 +1,40 @@
 # wolinc — the Wolin compiler, rebuilt on LLVM
 
-`wolinc` compiles a subset of Kotlin — the "Wolin" dialect the Commodore 64
-scene used — to 6502 machine code. It emits LLVM IR and hands it to the
-LLVM-MOS toolchain, so the backend, the optimiser and the linker are the
-upstream ones rather than a hand-written code generator.
+Wolin is a Kotlin-inspired language for the Commodore 64. The compiler, `wolinc`
+emits LLVM IR and hands it to the LLVM-MOS toolchain, so the backend, the optimiser 
+and the linker are the upstream ones rather than a hand-written code generator.
 
-The compiler is a Kotlin program: the grammar is the Kotlin grammar, the
-parser is ANTLR, the type checker and the emitter are plain Kotlin.
+Wolin looks like Kotlin, but it compiles for a 6502. The syntax is Kotlin-shaped; the semantics are 6502. It adds hardware and memory mechanisms Kotlin has no equivalent for.
+
+## Close to hardware
+
+- **Hardware variables.** `var border: ubyte^0xd020` *is* the VIC-II border register
+- **CPU registers as named locals.** `fun foo(a: ubyte^CPU.A, b: ubyte^CPU.X): ubyte^CPU.A` names the registers each argument arrives in and the return register; `out` parameters capture secondary results (`out hi: ubyte^CPU.Y`) around the `jsr`.
+- **Interrupt functions.** `interrupt fun` and `naked interrupt fun` are 6502 ISRs; `return@0xea31` tail-jumps into the KERNAL; 
+- **Inline assembly.** write a whole block of assembly or use just Wolin functions `asm(...)`, `nop()`, and `brk()` to emit raw instructions; 
+- **ROM routines are declarations.** `fun chrout^0xffd2(c: ubyte^CPU.A)` names the register each argument arrives in, and `out` parameters capture secondary results (`out hi: ubyte^CPU.Y`) around the `jsr`.
+- **6502-oriented operators.** `shl`, `shr`, `ushr`, `rol`, `ror`, `xor`, `~`, plus in-place bit mutations (`:=` sets, `.=` clears, `&=`/`|=` mask). Precedence differs from Kotlin: `&` is multiplicative, `|` additive, and shifts are infix.
+- **Memory maps as build flags.** `--hires` selects the bitmap map, `--all-ram` exposes the full `$0801-$ffff`, and `-T` takes a custom linker script.
+- **PETSCII strings.** Source strings and character literals are converted to PETSCII at compile time; `"${expr}"` interpolation has a static 256-byte buffer per template site.
+- **An exact-width numeric model.** `ubyte`/`byte`, `uword`/`word`, `udword`/`dword`, and IEEE-754 `float`; no implicit promotion, mixed types are a compile error, and explicit `to*()` conversions are the only way across widths. `.lo`/`.hi` and `uword(hi, lo)`/`udword(hi, lo)` split and join words.
+- **Powerful and architecture-optimized arrays.** `ubyte[ubyte]` optimizes for 6510 architecture. Unsized `T[]` views accept any array or `slice(arr, offset)`;
+
+## Your C compiler can't do these
+
+- **Closures without mandatory heap allocation.** Immutable captures up to two bytes pack into the closure cell's 2-byte environment slot and escape freely; mutable `var` upvalues and larger captures are heap-boxed with refcounted upvalues. Higher-order `inline fun` and trailing lambdas splice at the call site, and `return` inside them is a non-local return.
+- **`trait` + `impl`, bringing Rust to Kotlin.** A struct opts in with `impl Type : Trait`; traits may have default bodies and supertraits. A trait is also a type: its value is a 4-byte `(data, vtable)` cell, dispatch goes through a static per-`(struct, trait)` vtable, and upcasts are O(1).
+
+## Heap without pointers?
+
+- **No general-purpose pointers; three explicit memory mechanisms.** Fixed-address `T^0xADDR` names storage at an address; a borrow parameter `T^` / `var T^` passes caller storage by reference with no copy and cannot escape the call; `own T` is a 2-byte move-only owner. Kotlin has none of these.
+- **Ownership with compiler-inserted cleanup.** `own T` requires `impl T : Drop`; at every scope exit the compiler emits a null test, `drop()`, then `heapFree()`. Moves zero the source, and the checker rejects use after move. Drops and `defer` share one LIFO stack.
+
+## Goodies
+
+- **Compile-time tables and typed enums.** `const val` scalars and arrays fold at compile time, global arrays can use `{ i -> ... }` generators, and enums take an underlying integer type, autonumber, and constant-expression entries. `@zeropage`, `@align(n)`, and `@section("name")` control placement.
+- **Flexible array initializers.** initialisers may be lists, strings, compile-time generators `{ i -> ... }`, or `incbin("file.bin")`. Declare a sprite at a specific address and load its shape from a file? No problem!
+- **Rust interop.** `external fun` declares a symbol from a linked Rust archive; a symbol map (`--rust-map`) bridges Wolin's mangled names and the Rust exports.
+- **A C64 standard library.** KERNAL calls, VIC-II, SID, CIA, Ultimate 64 turbo registers, REU DMA, hi-res graphics, screen/keyboard, bounded string functions, trait-based I/O, and Meatloaf HTTP/DOS clients.
 
 ## Requirements
 
@@ -79,172 +107,6 @@ Several input files compile into one program: each file becomes its own LLVM
 module, and the driver module calls them. The files are checked together, so
 a name from another package resolves through an import.
 
-## Calling Rust from Wolin
-
-A Wolin program can call a function whose body is in a Rust archive. The
-Wolin side declares the function `external`; the Rust side exports it with
-`#[no_mangle]`. A symbol map ties the two names together, so the Rust
-library never has to learn Wolin's mangling.
-
-```kotlin
-// game.wtk
-external fun wol_add(a: uword, b: uword): uword
-
-fun main() {
-    var sum: uword = wol_add(20, 22)
-    var border: ubyte^0xd020 = sum.toUbyte()
-    while (true) {}
-}
-```
-
-```rust
-// lib.rs
-#![no_std]
-
-#[panic_handler]
-fn panic(_: &core::panic::PanicInfo) -> ! { loop {} }
-
-#[no_mangle]
-pub extern "C" fn wol_add(a: u16, b: u16) -> u16 { a.wrapping_add(b) }
-```
-
-```bash
-cargo build --target mos-c64-none --release
-```
-
-```
-# map.txt — the Wolin symbol is <package>.<file>.<name>; here the file
-# is game.wtk with no package, so the symbol is game.wol_add.
-game.wol_add = wol_add
-```
-
-```bash
-java -cp "$(./gradlew -q printClasspath)" pl.qus.wolin.driver.MainKt \
-    --rust-archive target/mos-c64-none/release/libwollib.a \
-    --rust-map map.txt \
-    -o game.prg game.wtk
-```
-
-The calling convention matches the Rust side's for scalars and pointers. A
-struct is **not** passed by value — the two backends disagree on that — so
-pass a pointer or the fields. See
-[REFERENCE.md](REFERENCE.md#external-functions) for the details.
-
-## The language, v1
-
-### Types
-
-| Type | LLVM | Notes |
-|---|---|---|
-| `ubyte` | `i8` | the primary 8-bit type |
-| `byte` | `i8` | signed two's complement, −128..127; comparisons, `/` and `%` are signed; arithmetic wraps modulo 256 |
-| `uword`, `word` | `i16` | 16-bit |
-| `bool` | `i1` | |
-| `float` | `float` | 4 bytes, IEEE-754 |
-| `string` | `ptr i8` | NUL-terminated |
-| `ubyte[ubyte]` | `ptr` | array; the index type is part of the type |
-| `ubyte[ubyte, 16]` | `ptr` | array with an explicit length; `ubyte[16]` uses a `ubyte` index |
-
-A declaration without a type takes the type of its initialiser. A declaration
-with neither a type nor an initialiser is an error.
-
-### Declarations
-
-```kotlin
-var x: ubyte                  // local, a stack slot
-var x: ubyte^0xd020           // fixed-address variable: direct loads and stores
-var x: bool^CPU.I             // CPU-register-backed variable
-var arr: ubyte[ubyte] // array in the data section, 256 elements
-var arr: ubyte[ubyte, 16] // 16 elements; `ubyte[16]` is the same
-var arr: ubyte[ubyte]^0x3000 // array at a fixed address
-struct Point { var x: ubyte; var y: uword } // packed layout
-var p: Point // global struct instance
-var points: Point[ubyte, 4] // array of structs, contiguous
-trait Sum { fun sum(): uword } // method contract, no state
-impl Point { fun bump() { this.x++ } } // inherent method
-impl Point : Sum { fun sum(): uword { return this.x.toUword() + this.y } } // static impl
-val x: ubyte = 5              // cannot be assigned to
-enum { PENDING = 0, RUNNING = 5 }       // anonymous ubyte constants
-enum Status { PENDING, RUNNING = 5 }    // Status.PENDING; Status is a ubyte alias
-fun f(): ubyte { ... }        // function
-interrupt fun handler() { }   // 6502 interrupt handler
-fun chrout^0xffd2(c: ubyte^CPU.A)  // fixed-address function: a ROM call
-```
-
-### Statements and expressions
-
-`if` / `else`, `when` (with or without a subject), `while`, `do..while`,
-`break`, `continue`, `return`. Labels (`name@`) are named jump points, with
-`break@name` / `continue@name` / `return@name` jumping to one, and
-`return@0xea31` a tail jump to a fixed address, for the "continue with the
-ROM routine" idiom.
-
-Assignments: `=`, `+=`, `-=`, `*=`, `/=`, `%=`, and the bit-assignment
-operators `:=` (or), `.=` (and), `&=`, `|=`.
-
-Bitwise expressions: `&`, `|`, `xor` — any integer type, no promotion.
-Shift expressions: `shl`, `shr`, `ushr` — same-width operands; the result
-is the value's type; a variable count is masked to the width.
-
-### Conversions
-
-The explicit conversions: `toByte()`, `toUbyte()`, `toWord()`, `toUword()`,
-`toDword()`, `toUdword()`. They are the only way a value changes integer
-type — there is no implicit promotion. A conversion to the same width
-reinterprets the bits (no code is emitted), a widening one sign- or
-zero-extends according to the source's signedness, and a narrowing one
-truncates. Conversions chain, so `b.toUbyte().toUword()` widens in two steps.
-
-`toFloat()` converts any integer or float to `float`. The integer conversions
-also accept a `float` source: the value truncates toward zero, `NaN` becomes
-`0`, and out-of-range values saturate to the target bound.
-
-### Two things that differ from the old Wolin
-
-- **`float` is IEEE-754**, not the old Wozniak FFP format. Old float data is
-  not byte-compatible and has to be converted.
-- **Literals are typed contextually.** `var x: uword = 0` is fine — the
-  literal takes the destination's type. A literal that does not fit the
-  destination type is an error, and there is no implicit promotion between
-  the integer types.
-
-## Examples
-
-`examples/` holds programs to run on a C64 (or under VICE). Each is built
-the same way, with the stdlib files it needs:
-
-```bash
-java -cp "$(./gradlew -q printClasspath)" pl.qus.wolin.driver.MainKt \
-    stdlib/c64/kernal.wtk stdlib/c64/vic.wtk stdlib/wolin/screen.wtk \
-    examples/petscii.wtk -o petscii.prg
-```
-
-The stdlib ships `c64/kernal.wtk` (the KERNAL entry points),
-`c64/vic.wtk` (the VIC-II registers and the enums that name their
-values), `c64/sid.wtk` (the SID registers, note-frequency tables and
-their enums), `c64/cia.wtk` (both CIA chips and their enums),
-`c64/ultimate.wtk` (the Ultimate 64 turbo control registers and their
-enums), `c64/reu.wtk` (the RAM Expansion Unit controller and DMA helpers
-for swapping, filling and copying memory), `wolin/screen.wtk` (screen
-output), and `wolin/math_int.wtk` / `wolin/math_float.wtk` (integer and
-float pseudo-random generators).
-
-- `hello.wtk` — print text, then cycle the border and background through
-  all 16 palette colours.
-- `sprites.wtk` — move a 1-colour and a multicolour sprite.
-- `petscii.wtk` — draw frames with the Unicode box-drawing characters.
-  A source string is mapped to PETSCII at compile time, so `┌─┐` reaches
-  the screen as the C64's own corner glyphs (see
-  [REFERENCE.md](REFERENCE.md#petscii)).
-- `raster_irq.wtk` — an open-border sprite and a raster-interrupt
-  colour band.
-- `labels.wtk` — a border-colour cycle driven by labels: `return@` skips a
-  colour, `continue@` retries the loop, `break@` leaves it.
-- `enums.wtk` — simple enums: anonymous `ubyte` constants and a named enum
-  whose entries are `Status.ENTRY`, with `Status` as a `ubyte` alias.
-- `constants.wtk` — `const val` constants: the value lives in no memory and
-  is inlined at every use.
-
 ## Tests
 
 ```bash
@@ -254,3 +116,5 @@ float pseudo-random generators).
 The integration tests compile a program, run it under VICE and read the
 memory back, so they test the generated code on a real 6502 — not just the
 IR's shape.
+
+

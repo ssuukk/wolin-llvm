@@ -581,17 +581,17 @@ Expected: PASS.
 
 ---
 
-### Task 5: IR tests, VICE 6502 integration tests, and documentation (`REFERENCE.md`, `TODO.md`)
+### Task 5: IR tests, VICE 6502 integration tests, and documentation (`../../../reference/REFERENCE.md`, `TODO.md`)
 
 **Files:**
 - Create: `src/test/kotlin/pl/qus/wolin/ir/OverloadIrTest.kt`
 - Create: `src/test/kotlin/pl/qus/wolin/it/OverloadTest.kt`
-- Modify: `REFERENCE.md`
+- Modify: `../../../reference/REFERENCE.md`
 - Modify: `TODO.md`
 
 **Interfaces:**
 - Consumes: `CompilerPipeline`, `ProgramBuilder`, `ViceRunner`.
-- Produces: verified LLVM IR output for overloaded functions/methods/traits/foreign declarations, verified 6502 execution under VICE, and updated `REFERENCE.md` + `TODO.md`.
+- Produces: verified LLVM IR output for overloaded functions/methods/traits/foreign declarations, verified 6502 execution under VICE, and updated `../../../reference/REFERENCE.md` + `TODO.md`.
 
 - [ ] **Step 1: Write IR tests in `src/test/kotlin/pl/qus/wolin/ir/OverloadIrTest.kt`**
 
@@ -617,9 +617,9 @@ Verify real 6502 execution (`ViceRunner`):
 
 Expected: PASS.
 
-- [ ] **Step 4: Update `REFERENCE.md` and `TODO.md`**
+- [ ] **Step 4: Update `../../../reference/REFERENCE.md` and `TODO.md`**
 
-- In `REFERENCE.md`:
+- In `../../../reference/REFERENCE.md`:
   - Document free-function, inherent-method, and trait-method overloading, overload resolution rules (arity + parameter types, contextual integer literals, ambiguity errors), non-overloadable `external fun` / `interrupt fun`, and parameter-type name mangling (keeping `main` and `external fun` unmangled).
   - Remove `method overloading` from the "Not supported" list on line ~529.
 - In `TODO.md`:

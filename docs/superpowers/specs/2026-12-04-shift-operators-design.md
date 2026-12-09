@@ -600,7 +600,7 @@ low 16 bits.
 - The four source changes in §7.1–§7.4, in this order: the analyser, the
   checker, the const folder, the emitter.
 - The tests in §8.
-- The documentation: `REFERENCE.md` (the operators table, the precedence
+- The documentation: `../../../reference/REFERENCE.md` (the operators table, the precedence
   list, and the diagnostics table) and `README.md` (the bitwise-expressions
   paragraph).
 - `TODO.md`: mark the shift-operator item done.

@@ -90,7 +90,7 @@ rejected: which register must be named).
 
 A function returns one value; routines like RDTIM (A, X, Y) or PLOT (X, Y)
 leave the rest in their registers. The caller reads them through the
-documented-but-unwired CPU location variable mechanism (`REFERENCE.md`
+documented-but-unwired CPU location variable mechanism (`../../../reference/REFERENCE.md`
 "Registers"): `var x: ubyte^CPU.X`, then `val minutes = x` after the call.
 
 This is a second implementation part: `CpuAccessors` (backend-verified
@@ -119,7 +119,7 @@ Register variables already exist in the documented syntax and in the corpus
 
   My call, flagged: writes included in v1 because the write primitive
   (`call void asm "", "c"(i8 %v)`) is already proven and a read-only
-  register variable is a half-feature; `REFERENCE.md` documents writes.
+  register variable is a half-feature; `../../../reference/REFERENCE.md` documents writes.
 
 ## The change, part by part
 
@@ -166,7 +166,7 @@ Register variables already exist in the documented syntax and in the corpus
 
 ### Docs
 
-- `REFERENCE.md` "ROM calls": return-type annotation + the secondary-register
+- `../../../reference/REFERENCE.md` "ROM calls": return-type annotation + the secondary-register
   readback, with the RDTIM example.
 - `TODO.md`: the crash entry is resolved; a new entry for the deferred v2
   scope (flags, pairs, 16-bit returns).

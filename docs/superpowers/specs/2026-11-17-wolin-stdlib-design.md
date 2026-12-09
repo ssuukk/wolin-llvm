@@ -41,7 +41,7 @@ indexing.
    IrBuilder.kt:183–186). Kernal routines that return a value in A
    (`readst^0xffc7(): ubyte`) therefore cannot be declared; this blocks the
    kernal file from growing past void functions.
-5. `REFERENCE.md` — a short "Standard library" section: the two files, the
+5. `../../../reference/REFERENCE.md` — a short "Standard library" section: the two files, the
    command line, the package names.
 
 ## Usage

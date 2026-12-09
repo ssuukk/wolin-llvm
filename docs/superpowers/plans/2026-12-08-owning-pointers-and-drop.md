@@ -464,7 +464,7 @@ git commit -m "feat: guard own against interrupt heap use and OOM"
 ### Task 7: Docs, example, full regression, and `make`
 
 **Files:**
-- Modify: `REFERENCE.md` (owning pointers, borrows, Drop, OOM, heapNew signature)
+- Modify: `../../../reference/REFERENCE.md` (owning pointers, borrows, Drop, OOM, heapNew signature)
 - Modify: `TODO.md` (ownership item)
 - Create: `examples/own.wtk`
 - Modify: `Makefile` (exclude `examples/own.prg` from `REGULAR_PROGRAMS`; add `OWN_STDLIB := $(STDLIB) stdlib/wolin/heap.wtk` and an explicit build rule, like `examples/heap.prg`)
@@ -484,7 +484,7 @@ Run: `make examples/own.prg` then run under VICE and confirm the expected screen
 
 - [ ] **Step 3: Update docs**
 
-`REFERENCE.md`: `own T` syntax/semantics, `T^` borrow params, Drop ordering, move rules, diagnostics, OOM, `heapNew` return type. `TODO.md`: mark ownership implemented; leave `Rc`, own fields/arrays, REU ownership, nullable owners open.
+`../../../reference/REFERENCE.md`: `own T` syntax/semantics, `T^` borrow params, Drop ordering, move rules, diagnostics, OOM, `heapNew` return type. `TODO.md`: mark ownership implemented; leave `Rc`, own fields/arrays, REU ownership, nullable owners open.
 
 - [ ] **Step 4: Full verification**
 

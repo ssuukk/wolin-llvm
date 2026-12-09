@@ -117,4 +117,4 @@ In `TypeChecker.checkStmt(stmt: LocalDecl)` when `stmt.isConst`:
 ## Documentation & Audit Cleanup
 
 * Remove Item 17 from [AUDIT.md](../../../AUDIT.md).
-* Document scalar `const val` constant expressions, typed enums (`enum Name : uword`, `enum : uword`), constant-expression enum entries (including bare same-enum entry references like `BOTH = SPRITE0 | SPRITE1`), and updated diagnostics in [REFERENCE.md](../../../REFERENCE.md).
+* Document scalar `const val` constant expressions, typed enums (`enum Name : uword`, `enum : uword`), constant-expression enum entries (including bare same-enum entry references like `BOTH = SPRITE0 | SPRITE1`), and updated diagnostics in [REFERENCE.md](../../../reference/REFERENCE.md).

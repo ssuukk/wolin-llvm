@@ -1,6 +1,6 @@
 # Phase 3.3 — Hardware-Map Struct Ergonomics Implementation Plan
 
-**Goal:** Implement `AUDIT.md` Item 16 (`val` struct fields, `@offset(N)` / `pad(N)` layout controls, and `volatile struct` separation from ordinary RAM `impl` methods), remove Item 16 from `AUDIT.md`, and update `REFERENCE.md`.
+**Goal:** Implement `AUDIT.md` Item 16 (`val` struct fields, `@offset(N)` / `pad(N)` layout controls, and `volatile struct` separation from ordinary RAM `impl` methods), remove Item 16 from `AUDIT.md`, and update `../../../reference/REFERENCE.md`.
 
 **Tech Stack:** Kotlin 21, ANTLR 4.13, hand-rolled LLVM-IR text, LLVM-MOS (`mos-c64-clang`), JUnit 5, VICE (`x64sc`).
 
@@ -47,11 +47,11 @@
 - [ ] **Step 1:** Update `ExprEmitter.isVolatileStorage` so `ThisRef` checks `structOf(expr.type).isVolatile`, `MemberAccess` checks `expr.owner?.isVolatile == true`, and `VarRef` propagates `struct.isVolatile`.
 - [ ] **Step 2:** Propagate `decl.isVolatile` through `emitStructDefaults`, `emitArrayStructDefaults`, `GlobalInitEmitter`, and `StmtEmitter`.
 
-### Task 5: Update `AUDIT.md`, `REFERENCE.md`, and run full verification
+### Task 5: Update `AUDIT.md`, `../../../reference/REFERENCE.md`, and run full verification
 **Files:**
 - Modify: `AUDIT.md`
-- Modify: `REFERENCE.md`
+- Modify: `../../../reference/REFERENCE.md`
 
 - [ ] **Step 1:** Remove completed Item 16 from `AUDIT.md`.
-- [ ] **Step 2:** Document `val` struct fields, `@offset(N)`, `pad(N)`, `volatile struct`, non-volatile `this` optimization, and new diagnostics in `REFERENCE.md`.
+- [ ] **Step 2:** Document `val` struct fields, `@offset(N)`, `pad(N)`, `volatile struct`, non-volatile `this` optimization, and new diagnostics in `../../../reference/REFERENCE.md`.
 - [ ] **Step 3:** Run full `./gradlew test` and `make clean && make`.

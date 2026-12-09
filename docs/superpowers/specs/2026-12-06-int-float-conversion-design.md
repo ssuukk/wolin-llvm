@@ -79,7 +79,7 @@ the existing same-width integer conversions.
   `value.toFloat()` so compile-time and runtime results match. Fold
   float → integer with the same truncate/clamp rules.
 - `ConstFolder` / `ConstEvaluator` — follow the widened return type.
-- `REFERENCE.md` — update the conversions section, type table notes, and the
+- `../../../reference/REFERENCE.md` — update the conversions section, type table notes, and the
   diagnostic catalogue.
 - Tests: sema acceptance/rejection, IR golden tests for the emitted
   instructions, and a VICE integration test covering negative, fractional,

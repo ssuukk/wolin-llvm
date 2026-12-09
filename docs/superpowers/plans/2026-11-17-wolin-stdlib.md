@@ -23,8 +23,8 @@ screen back through the binary monitor.
 - No compiler changes: the only files created or modified are
   `stdlib/c64-kernal.wtk`, `stdlib/std.wtk`,
   `src/test/kotlin/pl/qus/wolin/it/StdlibTest.kt`, `TODO.md`,
-  `REFERENCE.md`.
-- v1 language surface (`REFERENCE.md`): no `for` loop — `print` uses a
+  `../../../reference/REFERENCE.md`.
+- v1 language surface (`../../../reference/REFERENCE.md`): no `for` loop — `print` uses a
   manual index in a while loop; no import aliases; `string` is
   NUL-terminated and indexed with integer types.
 - Kernal entry points are bodyless fixed-address declarations:
@@ -48,7 +48,7 @@ screen back through the binary monitor.
    256 the index wraps and the function loops forever re-printing from
    byte 0. This is a v1 property of *all* `string` indexing, not a
    `print` defect; no test can usefully pin the hang, so Task 2 documents
-   the limit in `REFERENCE.md` instead.
+   the limit in `../../../reference/REFERENCE.md` instead.
 4. **User file defines its own `print`** — the file's own declaration
    shadows the import (documented same-file shadowing); the stdlib files
    must not depend on their names being unique program-wide. No test: this
@@ -219,7 +219,7 @@ git commit -m "feat(stdlib): kernal chrout declaration and wolin.print"
 
 **Files:**
 - Modify: `TODO.md` (the "Known gaps found in the code audit" list)
-- Modify: `REFERENCE.md` (new section after "Packages, imports, multiple
+- Modify: `../../../reference/REFERENCE.md` (new section after "Packages, imports, multiple
   files", before "Diagnostics")
 
 **Interfaces:**
@@ -240,7 +240,7 @@ Append to the bullet list under `## Known gaps found in the code audit
       stdlib kernal file from growing past void functions.
 ```
 
-- [ ] **Step 2: Add the "Standard library" section to `REFERENCE.md`**
+- [ ] **Step 2: Add the "Standard library" section to `../../../reference/REFERENCE.md`**
 
 Insert between the "Packages, imports, multiple files" section and the
 "Diagnostics" section:

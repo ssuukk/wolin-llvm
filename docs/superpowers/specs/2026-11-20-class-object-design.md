@@ -772,7 +772,7 @@ Six tasks, each independently testable:
 5. **The emitter** — the three `VarStorage` cases, the blob, the field GEPs,
    the attached-field access, the method functions, and the object singleton.
 6. **The tests and the docs** — the golden IR, the VICE integration tests, and
-   the `REFERENCE.md` / `TODO.md` / `README.md` updates.
+   the `../../../reference/REFERENCE.md` / `TODO.md` / `README.md` updates.
 
 ## 14. Verification
 

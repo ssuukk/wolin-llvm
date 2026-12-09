@@ -22,7 +22,7 @@
 - **An attached field contributes zero bytes** to the instance size.
 - **A memory-attached instance may not have a plain field** — it has no inside to hold one. Error: "Field <name> of a memory-attached class instance must be memory-attached".
 - **The `^` suffix on a class type is a location on the *instance*, not on the fields.** Each field's own `^` is what places it at an address.
-- **Do NOT touch the user's in-progress work.** `REFERENCE.md`, `TODO.md`, `README.md`, `stdlib/`, `examples/`, and the `CpuAccessors.kt` / `FixedAddressFunctionTest.kt` / `CpuRegisterTest.kt` files are user-modified. Read-only for this plan except where a task explicitly says to update `REFERENCE.md` / `TODO.md` / `README.md`.
+- **Do NOT touch the user's in-progress work.** `../../../reference/REFERENCE.md`, `TODO.md`, `README.md`, `stdlib/`, `examples/`, and the `CpuAccessors.kt` / `FixedAddressFunctionTest.kt` / `CpuRegisterTest.kt` files are user-modified. Read-only for this plan except where a task explicitly says to update `../../../reference/REFERENCE.md` / `TODO.md` / `README.md`.
 - **Commits go through the `eval` `commit` namespace** (`d = await commit.draft(); await d.commit("subject", ["- body"])`), never `git add`/`git commit`.
 
 ## Review Focus
@@ -2195,7 +2195,7 @@ Expected: PASS — no test regressed. The `UnsupportedTest` re-pinning
 
 - [ ] **Step 8: Update the documentation**
 
-In `REFERENCE.md`, add a section "## Classes and objects" after the
+In `../../../reference/REFERENCE.md`, add a section "## Classes and objects" after the
 "## Arrays" section, documenting:
 
 - the syntax of `class` and `object`;

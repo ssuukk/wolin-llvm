@@ -58,9 +58,9 @@
 
 **Files:**
 - Create: `src/test/kotlin/pl/qus/wolin/it/CapturingLambdaRunTest.kt`
-- Modify: `REFERENCE.md` (update "Functions and function pointers", `sizeOf`, and `TODO.md`)
+- Modify: `../../../reference/REFERENCE.md` (update "Functions and function pointers", `sizeOf`, and `TODO.md`)
 - Modify: `TODO.md` (update capturing closures status for Phase 1 / note Phase 2 escaping closures)
 
 - [x] Step 1: Write VICE 6502 execution tests covering: `val` capture, mutable `var` counter mutated by both lambda and outer scope, struct & array capture, `this` capture in `impl` method, nested capturing lambdas, passing capturing lambdas to callbacks, and mixing named functions + non-capturing + capturing lambdas in one `(ubyte)->ubyte` slot/array.
 - [x] Step 2: Run `CapturingLambdaRunTest` and the full `./gradlew test` suite to verify all unit, IR, and VICE integration tests pass.
-- [x] Step 3: Update `REFERENCE.md` and `TODO.md`.
+- [x] Step 3: Update `../../../reference/REFERENCE.md` and `TODO.md`.

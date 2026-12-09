@@ -42,7 +42,7 @@
 
 ### Task 3: Documentation & full verification
 **Files:**
-- Modify: `REFERENCE.md`
+- Modify: `../../../reference/REFERENCE.md`
 
-- [ ] **Step 1:** Update `REFERENCE.md` ("ROM calls") to document register/flag/memory clobber protection.
+- [ ] **Step 1:** Update `../../../reference/REFERENCE.md` ("ROM calls") to document register/flag/memory clobber protection.
 - [ ] **Step 2:** Run full `./gradlew test` and `make`.

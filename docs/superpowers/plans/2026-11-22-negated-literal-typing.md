@@ -202,7 +202,7 @@ Expected: PASS, including the pre-existing `comparison of mixed operand types is
 
 - [ ] **Step 7: Update the docs**
 
-`REFERENCE.md`, negative-integer bullet — append one sentence:
+`../../../reference/REFERENCE.md`, negative-integer bullet — append one sentence:
 
 > A sign-prefixed literal takes the other operand's type in a binary operation, so `w == -1` on a `word` compares `word`s; without a context `-1` is a `byte`.
 

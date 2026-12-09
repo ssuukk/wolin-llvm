@@ -62,7 +62,7 @@
 ### Task 4: Documentation & full test verification
 
 **Files:**
-- Modify: `REFERENCE.md`, `AUDIT.md` (status note if desired — wait: leave `AUDIT.md` untouched unless asked, update `REFERENCE.md`!)
+- Modify: `../../../reference/REFERENCE.md`, `AUDIT.md` (status note if desired — wait: leave `AUDIT.md` untouched unless asked, update `../../../reference/REFERENCE.md`!)
 
-- [ ] **Step 1:** Update `REFERENCE.md` to document `volatile var`, volatile fixed-address array accesses, array `++`/`--`, and the fixed `interrupt fun` `return` / `return@<addr>` behavior + new diagnostics.
+- [ ] **Step 1:** Update `../../../reference/REFERENCE.md` to document `volatile var`, volatile fixed-address array accesses, array `++`/`--`, and the fixed `interrupt fun` `return` / `return@<addr>` behavior + new diagnostics.
 - [ ] **Step 2:** Run `make` to rebuild all `examples/*.prg` and `./gradlew test` for the full test suite.

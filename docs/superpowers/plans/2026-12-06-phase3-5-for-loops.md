@@ -1,6 +1,6 @@
 # Phase 3.5 — Counted `for` Loops Implementation Plan
 
-**Goal:** Implement `AUDIT.md` Item 18 (counted `for (i in a..b)` / `until` / `downTo` / `step` with safe inclusive end-bound handling), remove Item 18 from `AUDIT.md`, and update `REFERENCE.md`.
+**Goal:** Implement `AUDIT.md` Item 18 (counted `for (i in a..b)` / `until` / `downTo` / `step` with safe inclusive end-bound handling), remove Item 18 from `AUDIT.md`, and update `../../../reference/REFERENCE.md`.
 
 **Tech Stack:** Kotlin 21, ANTLR 4.13, hand-rolled LLVM-IR text, LLVM-MOS (`mos-c64-clang`), JUnit 5, VICE (`x64sc`).
 
@@ -58,13 +58,13 @@
 - [ ] **Step 2:** Implement `ConstEvaluator.evalFor`.
 - [ ] **Step 3:** Update `StmtEmitter` (`forVarSlots`, `forEndSlots`, `forStepSlots`, `emitFor`, `collectLocalDecls`, `collectTraitCellsIn`, `collectLabelNamesIn`) and `ModuleEmitter` (`collectStmtVarRefs`, `usesStack`, `containsReturnStmt`, `containsBreak`).
 
-### Task 4: Update `UnsupportedTest.kt`, `AUDIT.md`, `REFERENCE.md`, and run full verification
+### Task 4: Update `UnsupportedTest.kt`, `AUDIT.md`, `../../../reference/REFERENCE.md`, and run full verification
 **Files:**
 - Modify: `src/test/kotlin/pl/qus/wolin/sema/UnsupportedTest.kt`
 - Modify: `AUDIT.md`
-- Modify: `REFERENCE.md`
+- Modify: `../../../reference/REFERENCE.md`
 
 - [ ] **Step 1:** Update `UnsupportedTest.kt` so supported `for` loops stay supported and unsupported `for` variants stay rejected.
 - [ ] **Step 2:** Remove Item 18 from `AUDIT.md`.
-- [ ] **Step 3:** Document `for` loops (`..`, `until`, `downTo`, `step`, `: Type`, safe end-bound semantics, diagnostics) in `REFERENCE.md`.
+- [ ] **Step 3:** Document `for` loops (`..`, `until`, `downTo`, `step`, `: Type`, safe end-bound semantics, diagnostics) in `../../../reference/REFERENCE.md`.
 - [ ] **Step 4:** Run full `./gradlew test --offline` and `make clean && make` to verify everything passes.

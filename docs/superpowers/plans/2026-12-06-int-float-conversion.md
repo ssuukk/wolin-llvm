@@ -75,9 +75,9 @@
 ### Task 4: Documentation and integration
 
 **Files:**
-- Modify: `REFERENCE.md`
+- Modify: `../../../reference/REFERENCE.md`
 - Test: `src/test/kotlin/pl/qus/wolin/it/SignedByteTest.kt` or a new `IntFloatConversionTest.kt`
 
 - [x] Step 1: Add a VICE test for fractional truncation, negative saturation, `NaN`, and a 32-bit bound.
-- [x] Step 2: Update `REFERENCE.md` conversions, type notes, and diagnostic catalogue.
+- [x] Step 2: Update `../../../reference/REFERENCE.md` conversions, type notes, and diagnostic catalogue.
 - [x] Step 3: Run the focused tests and the project's check task.

@@ -47,6 +47,6 @@
 
 ### Task 5: Documentation, Full Verification & Code Review
 
-- Update `REFERENCE.md` and `TODO.md`.
+- Update `../../../reference/REFERENCE.md` and `TODO.md`.
 - Run full test suite (`./gradlew test`), including all unit, IR, and VICE integration tests.
 - Run two-axis code review (Standards + Spec) and fix any findings.

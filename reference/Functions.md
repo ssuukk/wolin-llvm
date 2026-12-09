@@ -1,0 +1,264 @@
+## Functions and function pointers
+
+```kotlin
+fun add(a: ubyte, b: ubyte): ubyte { return a + b }
+inline fun inc(x: ubyte): ubyte = x + 1
+noinline fun heavy(x: ubyte): ubyte { return x * 3 }
+```
+
+**Inlining modifiers (`inline` / `noinline`):**
+
+- `inline fun` attaches LLVM's `alwaysinline` attribute to the function, forcing
+  direct calls to be inlined (within a module and across modules during LTO).
+- `noinline fun` attaches LLVM's `noinline` attribute, keeping calls out-of-line
+  even under LTO.
+- Both modifiers work on top-level functions, fixed-address functions, and
+  struct/trait methods with bodies.
+- A function cannot be both `inline` and `noinline`. `external` functions and
+  abstract trait methods cannot be `inline` or `noinline`, and an `interrupt`
+  handler cannot be `inline`.
+
+**Generic functions (`fun <T>`) and borrowed view parameters (`T^`):**
+
+- `fun <T>` and `inline fun <T>` declare type parameters. Type arguments are
+  **explicit at every call** (`f<ubyte>(x)`); there is no inference. Each
+  instantiation is monomorphised, including across files. Type parameters are
+  unbounded — bounded parameters (`fun <T : Shape>`) and generic traits are
+  rejected.
+- Borrowed view parameters use the same type syntax as function-type
+  parameters: `(val view: T^) -> R` / `(var view: T^) -> R` inside an
+  `inline fun` parameter type, and `fun peek(e: T^)` /
+  `fun damage(var e: T^)` on ordinary functions and methods. `T^` is not a
+  first-class type: no local, field, global, or return value may have it.
+  A call passes an lvalue (local, field, array element, `^expr` view, or
+  `own T`), which the body sees as storage of the instantiated type — no copy
+  is made. Elements seen through `val T^` are read-only; `var T^` requires
+  writable storage, so a `val` struct root, a `val` field, or a read-only view
+  is rejected (`Cannot pass val ... to mutable var view parameter`). A `val`
+  binding of an `own T` is accepted: the handle is immutable, the object is
+  not. See *Owning pointers (`own T`), borrows (`T^`), and `Drop`* for
+  auto-borrow rules.
+- A capturing closure that captures a `T^` view cannot escape its borrow
+  scope, and `this` cannot be captured by a non-inlined escaping closure.
+- `sizeOf<T>()` and `sizeOf(expr)` yield a compile-time `uword` byte size
+  (see Fixed addresses).
+
+**Overloading and mangling:**
+
+- Free functions, inherent struct methods, and trait methods may be overloaded
+  by parameter count and parameter types (including across same-package files
+  and explicit or wildcard imports). Overloading by return type alone is a
+  compile error, and named enum aliases compare as `ubyte`.
+- `external fun` and `interrupt fun` cannot be overloaded.
+- When multiple overloads share an arity, non-lambda arguments are typed first
+  without an expected type (`1` → `ubyte`, `-1` → `byte`, `300` → `uword`); if
+  no exact match exists, a single overload whose parameter types fit any
+  contextual integer literals is chosen, and multiple matches are rejected as
+  ambiguous (e.g. `f(1)` when `f(byte)` and `f(uword)` exist).
+- Taking a bare function address (`var p: uword = f`) is rejected when `f` has
+  multiple overloads.
+- User functions and methods mangle their parameter types into the LLVM symbol
+  (e.g. `@"t.add$u8$u8"`, `@"t.Box.set$u8"`), except 0-argument `main()`
+  (`@"t.main"`) and `external fun` (`@"t.wol_add"`), which stay unmangled for
+  the runtime entry point and `--rust-map`.
+
+Two distinct function-value forms exist:
+
+```kotlin
+// A uword holding a raw 16-bit code address: direct call through it.
+var addr: uword = add
+// (the call through a uword is unchecked: arguments are well-formedness-checked only)
+
+// A typed closure variable (4-byte cell: fn_ptr + env_ptr) with a known signature.
+var f: (ubyte, ubyte) -> ubyte = add
+var r: ubyte = f(2, 3)
+```
+
+**Function literals (`{ a, b -> ... }`)** support **stack-scoped (`noescape`)
+closures**:
+
+- Parameter types are inferred from the expected `(A, ...)->R` type at the
+  literal's site; a literal with no expected type is an error (`"cannot infer
+  the parameter types of this function literal; give it an explicit type"`).
+- Immutable scalar `val`s and parameters are captured **by value**; mutable
+  `var`s, structs, arrays, and dynamic `^(expr)` views are captured **by
+  reference** (`ptr`) into a stack-allocated environment struct (so mutations
+  are shared with the enclosing scope). Nested lambdas propagate outer captures.
+- `this` is not available inside a non-inlined function literal. Inside an
+  inlined lambda in an `impl` method it refers to the method receiver. `CPU.*`
+  flag registers cannot be captured.
+- **Non-escaping (`noescape`) & small inline escaping closures:**
+  - Captures that are all immutable `val`/parameter scalars (non-`^expr`)
+    totaling `<= 2` bytes are packed inline directly into the 2-byte `env_ptr`
+    slot of the 4-byte closure cell, so they can freely escape via `return`,
+    globals, or arrays with zero heap allocation (e.g.
+    `fun makeAdder(k: ubyte): (ubyte) -> ubyte = { x -> x + k }`).
+  - Mutable (`var`), struct/array/`^expr` by-reference, and larger (`> 2`-byte)
+    capturing closures cannot use the inline slot. When `../stdlib/wolin/heap.wtk`
+    is linked they are **heap-boxed**: mutable `var` upvalues become refcounted
+    boxes and the environment is allocated in the C64 RAM heap, so they may
+    escape via `return`, globals, struct fields, or arrays.
+  - `freeClosure(f)` releases a heap-boxed environment and its boxes. It is a
+    safe no-op on inline closures and named functions, and a repeated call is
+    safe. `reuRead`/`reuWrite` views, local stack structs/arrays, and `this`
+    still cannot escape (compile error).
+- **Higher-order `inline fun` splicing & trailing lambdas:**
+  - Trailing lambda arguments (`repeat(n) { idx -> ... }`, or `repeat { ... }`
+    when the only argument is a lambda) are supported on function calls
+    (without type arguments or lambda annotations/labels).
+  - Calling a higher-order `inline fun` (an `inline fun` with one or more
+    function-typed parameters) splices both the `inline fun` body and its `{ ... }`
+    lambda arguments directly at the call site across modules as well as within
+    a file — eliminating closure cells, indirect calls, and capture
+    environments. Passing a runtime closure variable still invokes it through its
+    closure cell inside the spliced body.
+  - `return` inside an inlined lambda performs a **non-local return** from the
+    enclosing non-inlined function (running any active `reuRead`/`reuWrite`
+    cleanups). Recursive higher-order `inline fun` cycles are compile errors.
+
+```kotlin
+var suma: (ubyte, ubyte) -> ubyte
+fun main() {
+    suma = { a, b -> a + b }
+    var r: ubyte = suma(2, 3)
+}
+```
+## External functions
+
+An `external fun` declares a function whose body lives outside the program —
+in a Rust archive linked into it, for instance. The declaration has no body:
+
+```kotlin
+external fun wol_add(a: uword, b: uword): uword
+```
+
+The compiler emits a declaration of the symbol, not a definition, so the
+link resolves it against whatever is linked in. A declaration with a body is
+a compile error ("An external function has no body").
+
+The symbol the declaration is emitted under is the file's usual mangled
+name: `<package>.<file>.<name>`. For a file `t.wtk` with no package that is
+`t.wol_add`. The symbol map ties that name to the one the linked archive
+exports, so the Rust library needs no knowledge of Wolin's naming:
+
+```
+# map.txt
+t.wol_add = wol_add
+```
+
+```
+wolinc --rust-archive libwollib.a --rust-map map.txt -o game.prg game.wtk
+```
+
+Each map line is `<wolin symbol> = <rust symbol>`. Blank lines and lines
+starting with `#` are ignored. A map entry naming a symbol the program does
+not declare as an external function is a compile error.
+
+An external function cannot be an interrupt handler, and its arguments are
+type-checked like any other function's.
+
+### Calling convention
+
+The external function is called with the LLVM-MOS C64 convention: arguments
+and results are passed in registers, integers by width, and a pointer as a
+16-bit address. The scalar widths match the Rust side's — `ubyte` is `i8`,
+`uword` is `i16`, `bool` is `i1`, `float` is `float`.
+
+**A struct is not passed by value.** The two backends disagree on how a
+small struct is passed, so a struct crosses the boundary as a pointer, or as
+its fields. Struct *layout* agrees: `#[repr(C)]` in Rust and a `struct` in
+Wolin have the same size and alignment.
+
+### Passing a pointer
+
+Wolin has no pointer type. A pointer is an array at a fixed address, which
+is passed as an address:
+
+```kotlin
+external fun wol_store(p: ubyte[ubyte]^0x3000, v: ubyte): ubyte
+
+fun main() {
+    var buffer: ubyte[ubyte]^0x3000 = [0, 0, 0]
+    var stored: ubyte = wol_store(buffer, 99)
+}
+```
+
+A `ubyte^0x3000` is a *value* at an address, not the address: it loads the
+byte. `ubyte[ubyte]^0x3000` is the array at that address, and passing it
+passes the address.
+
+### The Rust side
+
+The library is a `no_std` staticlib built for the MOS C64 target:
+
+```rust
+#![no_std]
+
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo) -> ! {
+    loop {}
+}
+
+#[no_mangle]
+pub extern "C" fn wol_add(a: u16, b: u16) -> u16 {
+    a.wrapping_add(b)
+}
+```
+
+```bash
+cargo build --target mos-c64-none --release
+```
+
+The archive must not export a `main` symbol: the driver's `main` would
+collide with it.
+
+## Calling Rust from Wolin
+
+A Wolin program can call a function whose body is in a Rust archive. The
+Wolin side declares the function `external`; the Rust side exports it with
+`#[no_mangle]`. A symbol map ties the two names together, so the Rust
+library never has to learn Wolin's mangling.
+
+```kotlin
+// game.wtk
+external fun wol_add(a: uword, b: uword): uword
+
+fun main() {
+    var sum: uword = wol_add(20, 22)
+    var border: ubyte^0xd020 = sum.toUbyte()
+    while (true) {}
+}
+```
+
+```rust
+// lib.rs
+#![no_std]
+
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo) -> ! { loop {} }
+
+#[no_mangle]
+pub extern "C" fn wol_add(a: u16, b: u16) -> u16 { a.wrapping_add(b) }
+```
+
+```bash
+cargo build --target mos-c64-none --release
+```
+
+```
+# map.txt — the Wolin symbol is <package>.<file>.<name>; here the file
+# is game.wtk with no package, so the symbol is game.wol_add.
+game.wol_add = wol_add
+```
+
+```bash
+java -cp "$(./gradlew -q printClasspath)" pl.qus.wolin.driver.MainKt \
+    --rust-archive target/mos-c64-none/release/libwollib.a \
+    --rust-map map.txt \
+    -o game.prg game.wtk
+```
+
+The calling convention matches the Rust side's for scalars and pointers. A
+struct is **not** passed by value — the two backends disagree on that — so
+pass a pointer or the fields. See
+[External functions](#external-functions) for the details.

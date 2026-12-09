@@ -1,6 +1,6 @@
 # Phase 3.4 — `const val` Constant Expressions & Typed/Expression Enums Implementation Plan
 
-**Goal:** Implement `AUDIT.md` Item 17 (constant expressions in scalar `const val`, constant expressions and optional integer underlying types like `: uword` in `enum`), remove Item 17 from `AUDIT.md`, and update `REFERENCE.md`.
+**Goal:** Implement `AUDIT.md` Item 17 (constant expressions in scalar `const val`, constant expressions and optional integer underlying types like `: uword` in `enum`), remove Item 17 from `AUDIT.md`, and update `../../../reference/REFERENCE.md`.
 
 **Tech Stack:** Kotlin 21, ANTLR 4.13, hand-rolled LLVM-IR text, LLVM-MOS (`mos-c64-clang`), JUnit 5, VICE (`x64sc`).
 
@@ -55,11 +55,11 @@
 - [ ] **Step 3:** Implement `prepareConstantsAndEnums`, on-demand `ensureNamedEnumResolved` / `ensureAnonymousEnumResolved` / `ensureConstGlobalResolved` with cycle detection, `isConstantExpr`, `constMapForExpr`, `varRefs(MemberAccess)`, `checkMemberAccess` type/value resolution, `resolveType` enum underlying type resolution, `checkStmt` local `const val` folding, and imported anonymous enum `constSoFar` support.
 - [ ] **Step 4:** Update `ExprEmitter.emitVarRef` and `ExprEmitter.emitMemberAccess` to emit enum entries using `ConstValue.IntValue(value, e.type).spelling` and `TypeMapper.ir(e.type)`.
 
-### Task 4: Update `AUDIT.md`, `REFERENCE.md`, and run full verification
+### Task 4: Update `AUDIT.md`, `../../../reference/REFERENCE.md`, and run full verification
 **Files:**
 - Modify: `AUDIT.md`
-- Modify: `REFERENCE.md`
+- Modify: `../../../reference/REFERENCE.md`
 
 - [ ] **Step 1:** Remove completed Item 17 from `AUDIT.md`.
-- [ ] **Step 2:** Update `REFERENCE.md` (Constants, Enums, and Diagnostics sections).
+- [ ] **Step 2:** Update `../../../reference/REFERENCE.md` (Constants, Enums, and Diagnostics sections).
 - [ ] **Step 3:** Run full `./gradlew test` and `make clean && make` (or verify examples build cleanly).

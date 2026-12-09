@@ -89,8 +89,8 @@
 ### Task 6: Documentation, Examples, Makefile, and Full Regression Verification
 
 **Files:**
-- Modify: `Makefile`, `REFERENCE.md`, `TODO.md`, `examples/reu_heap.wtk`
+- Modify: `Makefile`, `../../../reference/REFERENCE.md`, `TODO.md`, `examples/reu_heap.wtk`
 - Create: `examples/heap_closures.wtk` (optional / verify `make` builds)
 
-- [x] Step 1: Update `REFERENCE.md`, `TODO.md`, `Makefile`, and `examples/reu_heap.wtk`.
+- [x] Step 1: Update `../../../reference/REFERENCE.md`, `TODO.md`, `Makefile`, and `examples/reu_heap.wtk`.
 - [x] Step 2: Run full `gradle test` and `make` (`examples/*.prg`) and verify all checks pass.

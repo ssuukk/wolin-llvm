@@ -694,7 +694,7 @@ git commit -m "feat(ir): inline simple enum entries as i8 constants"
 **Files:**
 - Create: `src/test/kotlin/pl/qus/wolin/it/EnumTest.kt`
 - Modify: `src/test/kotlin/pl/qus/wolin/it/MultiFileTest.kt`
-- Modify: `REFERENCE.md`
+- Modify: `../../../reference/REFERENCE.md`
 - Modify: `README.md`
 - Modify: `TODO.md`
 
@@ -790,7 +790,7 @@ In `MultiFileTest`, add:
 Run: `./gradlew test --tests 'pl.qus.wolin.it.MultiFileTest' --tests 'pl.qus.wolin.ir.EnumIrTest'`
 Expected: PASS; the import links with no undefined symbol.
 
-- [ ] **Step 5: Document `REFERENCE.md`**
+- [ ] **Step 5: Document `../../../reference/REFERENCE.md`**
 
 In the Declarations code block add:
 

@@ -118,4 +118,4 @@ Combining two lightweight compiler primitives (`sizeOf` and scoped borrow loweri
    - Extends `ViceRunner` with optional `extraArgs: List<String>` to boot `x64sc` with `-reu -reusize 512` (and `-reusize 128` / no-REU probe fallback).
    - Verifies: probe/size detection, `alloc`/`free` + coalescing, `reuWrite<Struct>` + `reuRead<Struct>` persistence across cache eviction (> 8 objects thrashing the 8-slot cache!), nested borrows, early `return` / `break` / `continue` auto-unpinning, and multi-slot array (`> 256 B`) round-trip.
 4. **Docs & Example:**
-   - Update `REFERENCE.md`, `Makefile` (`STDLIB` or pinball/new example `examples/reu_heap.wtk`).
+   - Update `../../../reference/REFERENCE.md`, `Makefile` (`STDLIB` or pinball/new example `examples/reu_heap.wtk`).

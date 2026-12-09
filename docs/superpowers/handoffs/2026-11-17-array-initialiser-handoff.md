@@ -57,7 +57,7 @@ Implement **array initialisers** for the Wolin C64 compiler (`/home/qus/dev/_c64
 - [ ] Execute Task 5: `ModuleEmitter.kt:103-108` array branch spells constant array from `ArrayValue` (remove the throw at `:104`, keep `zeroinit` for empty); `GlobalInitEmitter.kt:34-39` un-skips `FixedArray` globals carrying an `ArrayValue` (emits volatile element stores via new `storeArray` helper); `StmtEmitter.kt:187-190` `FixedArray` branch emits per-element volatile stores via new `emitArrayInit` helper; `ArrayInitIrTest.kt`; commit.
 - [ ] Execute Task 6: golden IR pair `src/test/resources/golden/array_init.wtk` + `.ll`; add `"array_init"` to `GoldenIrTest.kt:13` `@ValueSource`; commit.
 - [ ] Execute Task 7: integration test `src/test/kotlin/pl/qus/wolin/it/ArrayInitTest.kt` (VICE, fixed-address array from list and from string, read back through the `^0x400` out-pattern); commit.
-- [ ] Execute Task 8: docs — `REFERENCE.md` Arrays section (replace lines 183-196) + Diagnostics table (replace line 437, add the six new messages); `TODO.md` landed entry under `## This cycle — landed`; commit.
+- [ ] Execute Task 8: docs — `../../../reference/REFERENCE.md` Arrays section (replace lines 183-196) + Diagnostics table (replace line 437, add the six new messages); `TODO.md` landed entry under `## This cycle — landed`; commit.
 - [ ] Delete throwaway probe files `/tmp/p.wtk` / `/tmp/p.ll` (in /tmp, not tracked) — clean up at the end.
 
 ## Key Decisions
@@ -89,7 +89,7 @@ Implement **array initialisers** for the Wolin C64 compiler (`/home/qus/dev/_c64
 ## Critical Context
 
 - **Repo state (do not `git add`):**
-  - `REFERENCE.md`, `TODO.md`, `src/main/kotlin/pl/qus/wolin/ast/Ast.kt`, `src/main/kotlin/pl/qus/wolin/ir/CpuAccessors.kt`, `src/main/kotlin/pl/qus/wolin/ir/ModuleEmitter.kt`, `src/main/kotlin/pl/qus/wolin/sema/AstBuilder.kt`, `src/main/kotlin/pl/qus/wolin/sema/TypeChecker.kt`, `src/test/kotlin/pl/qus/wolin/ir/CpuAccessorTest.kt`, `stdlib/c64-kernal.wtk`, `stdlib/std.wtk` — all `M` (user's in-progress kernal-return-values work, UNRELATED; do not touch).
+  - `../../../reference/REFERENCE.md`, `TODO.md`, `src/main/kotlin/pl/qus/wolin/ast/Ast.kt`, `src/main/kotlin/pl/qus/wolin/ir/CpuAccessors.kt`, `src/main/kotlin/pl/qus/wolin/ir/ModuleEmitter.kt`, `src/main/kotlin/pl/qus/wolin/sema/AstBuilder.kt`, `src/main/kotlin/pl/qus/wolin/sema/TypeChecker.kt`, `src/test/kotlin/pl/qus/wolin/ir/CpuAccessorTest.kt`, `stdlib/c64-kernal.wtk`, `stdlib/std.wtk` — all `M` (user's in-progress kernal-return-values work, UNRELATED; do not touch).
   - Untracked: `.codebase-memory/`, `docs/superpowers/specs/2026-11-17-array-initialiser-design.md` (THIS task's doc), `docs/superpowers/specs/2026-11-17-kernal-return-values-design.md` (user's other work), `examples/`, `src/test/kotlin/pl/qus/wolin/it/CpuRegisterTest.kt`, `src/test/kotlin/pl/qus/wolin/sema/FixedAddressFunctionTest.kt`, `stdlib/vic.wtk`, `docs/superpowers/plans/2026-11-17-array-initialiser.md` (THIS task's plan — new untracked file).
   - `src/main/antlr/KotlinParser.g4` is CLEAN (my probe edit was reverted via `git checkout -- src/main/antlr/KotlinParser.g4`).
   - `./gradlew build -x test` is green (last run: `BUILD SUCCESSFUL in 293ms`).
@@ -142,7 +142,7 @@ Implement **array initialisers** for the Wolin C64 compiler (`/home/qus/dev/_c64
    5. `ModuleEmitter.kt:103-108`: `emitGlobals` array branch spells the constant array from `ArrayValue` (remove the throw at `:104`, keep `zeroinit` for empty). `GlobalInitEmitter.kt:34-39`: un-skip `FixedArray` globals carrying an `ArrayValue`, emit volatile element stores via new `storeArray` helper. `StmtEmitter.kt:187-190`: `FixedArray` branch emits per-element volatile stores via new `emitArrayInit` helper. Add `src/test/kotlin/pl/qus/wolin/ir/ArrayInitIrTest.kt`; commit.
    6. Golden IR: create `src/test/resources/golden/array_init.wtk` + `.ll`; add `"array_init"` to `GoldenIrTest.kt:13` `@ValueSource`; commit.
    7. Integration: create `src/test/kotlin/pl/qus/wolin/it/ArrayInitTest.kt` (VICE, fixed-address array from list and from string, read back through the `^0x400` out-pattern); commit.
-   8. Docs: `REFERENCE.md` Arrays section (replace lines 183-196) + Diagnostics table (replace line 437, add the six new messages); `TODO.md` landed entry; commit.
+   8. Docs: `../../../reference/REFERENCE.md` Arrays section (replace lines 183-196) + Diagnostics table (replace line 437, add the six new messages); `TODO.md` landed entry; commit.
 4. **After all tasks:** delete throwaway probe files `/tmp/p.wtk` / `/tmp/p.ll` (in /tmp, not tracked — clean up).
 
 ## Key Decisions (repeated for the successor, since these drive the whole plan)
@@ -152,6 +152,6 @@ Implement **array initialisers** for the Wolin C64 compiler (`/home/qus/dev/_c64
 - **`[]` is legal** and identical to no initialiser.
 - **Function-address elements in a global array initialiser** are rejected through the existing "global initialiser must be a constant expression" error.
 - **No trailing comma** — rejected in every form (verified), matches today's single-line behaviour.
-- **Multi-line literal** — `NL*` extension to the existing production, one-line isolated grammar change, precedented (binary literals `0b…`, `&`/`|` precedence are already Wolin-specific deviations from the Kotlin grammar; see `REFERENCE.md` "Precedence, highest to lowest" §118-149).
+- **Multi-line literal** — `NL*` extension to the existing production, one-line isolated grammar change, precedented (binary literals `0b…`, `&`/`|` precedence are already Wolin-specific deviations from the Kotlin grammar; see `../../../reference/REFERENCE.md` "Precedence, highest to lowest" §118-149).
 - **Local fixed-address array elements are runtime expressions** (NOT restricted to constants) — consistent with the existing local fixed-address scalar initialiser behaviour (`StmtEmitter.kt:180-184`).
 - **The "adjacent gap"** (scalar `FixedAddress` global initialisers silently dropped) is FLAGGED, NOT FIXED, in this plan — fixing it is a separate decision and would change existing programs' startup behaviour.

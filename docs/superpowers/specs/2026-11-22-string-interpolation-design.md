@@ -223,7 +223,7 @@ screen.
 - A template expression has type `string`.
 - Parts are evaluated left to right, like Kotlin.
 - The result is a borrowed pointer into the site's buffer, not a fresh
-  string. Document this in `REFERENCE.md` next to the string section.
+  string. Document this in `../../../reference/REFERENCE.md` next to the string section.
 - Distinct sites are independent; nested templates and several
   interpolations in one expression are safe because each part is consumed
   immediately (copied into the enclosing buffer).

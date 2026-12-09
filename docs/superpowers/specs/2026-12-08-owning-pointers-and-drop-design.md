@@ -214,7 +214,7 @@ kind: statement-defer or drop-handle.
 | `ExprEmitter` | base address for `own` receiver; move lowering (copy + zero) for assignment/return/argument |
 | `StmtEmitter` | `DeferScope` gains a drop kind; emit null test, `drop()`, `heapFree`; register at declaration |
 | `stdlib/wolin/heap.wtk` | `heapNew<T>` returns `own T`; add `__ownFromUword<T>`; `Drop` trait file chosen during planning; update `examples/heap.wtk`, `C64HeapItTest`, `HeapClosureRunTest` call sites |
-| `REFERENCE.md` | new owning-pointer section, diagnostics, OOM note |
+| `../../../reference/REFERENCE.md` | new owning-pointer section, diagnostics, OOM note |
 
 ## 7. Diagnostics (new)
 

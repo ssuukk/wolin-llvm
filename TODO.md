@@ -1,21 +1,12 @@
 # TODO — features not yet implemented
 
-Wolin v2 (this compiler) implements the language surface shipped in
-`REFERENCE.md`. Working target is v2. This list tracks v2 items plus known
+Wolin v2 (this compiler) implements the language surface documented in
+`reference/`. Working target is v2. This list tracks v2 items plus known
 gaps moved from the code audit (2026-11-15).
 
 Sources: spec §3 (v1 non-goals), §12 (out of scope), the diagnostic
 catalogue in `UnsupportedTest`, and a code audit of 2026-11-15.
-
-
-## Implemented this cycle
-
-- [x] **Owning pointers (`own T`), borrows (`T^`, `var T^`), and `Drop`** —
-      heap-allocated struct owners with move semantics, best-effort move
-      checking, automatic `Drop` at every scope exit, auto-borrowed view
-      parameters, and OOM/interrupt guards. `heapNew<T>` returns `own T`.
-      Implemented 2026-12-08; see `REFERENCE.md` and `examples/own.wtk`.
-
+\
 ## This cycle — open
 
 - [ ] **Reference counting (`Rc<T>`)** — shared ownership as a separate

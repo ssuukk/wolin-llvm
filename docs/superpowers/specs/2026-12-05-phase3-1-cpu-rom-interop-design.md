@@ -92,14 +92,14 @@ Close the remaining gaps in [AUDIT.md](../../../AUDIT.md) Item 11 so all C64 KER
 * **Call sites (`ExprEmitter.kt`):**
   * Extract `lvaluePtr(target: Expr): IrValue` shared by `emitAddrOf` and `emitCall` (for `out` arguments of `Symbol.FunSymbol`).
 
-### 4. Standard Library (`stdlib/c64/kernal.wtk`) & Docs (`REFERENCE.md`)
+### 4. Standard Library (`stdlib/c64/kernal.wtk`) & Docs (`../../../reference/REFERENCE.md`)
 * Update `stdlib/c64/kernal.wtk`:
   * `fun setnam^0xffbd(len: ubyte^CPU.A, name: uword^CPU.XY)`
   * `fun chkin^0xffc6(lfn: ubyte^CPU.X, out err: bool^CPU.C): ubyte^CPU.A` (and 1-arg overload `fun chkin^0xffc6(lfn: ubyte^CPU.X): ubyte^CPU.A`)
   * `fun chkout^0xffc9(lfn: ubyte^CPU.X, out err: bool^CPU.C): ubyte^CPU.A` (and 1-arg overload)
   * `fun membot^0xff9c(read: bool^CPU.C, addr: uword^CPU.XY): uword^CPU.XY` (and 0-arg read overload? Wait: keep 0-arg or replace? Keeping `membot(read: bool^CPU.C, addr: uword^CPU.XY): uword^CPU.XY` AND `membot(read: bool^CPU.C): uword^CPU.XY`? Actually `membot(read: bool^CPU.C, addr: uword^CPU.XY): uword^CPU.XY` + `membot(): uword^CPU.XY` or `membot(read: bool^CPU.C, addr: uword^CPU.XY)` — let's check if anything in tests imports `c64.kernal.membot`: nothing does, and keeping 0-arg `membot`/`memtop`/`plot` with `read=true` via `sec` or as documented read-mode overloads won't break callers!)
   * `fun rdtim^0xffde(out lo: ubyte^CPU.Y): uword^CPU.AX` (plus 0-arg `rdtim^0xffde(): uword^CPU.AX` overload).
-* Update `REFERENCE.md` sections `### CPU registers`, `### ROM calls`, and `## Diagnostics`.
+* Update `../../../reference/REFERENCE.md` sections `### CPU registers`, `### ROM calls`, and `## Diagnostics`.
 
 ## Review Focus
 

@@ -490,7 +490,7 @@ Expected: PASS, including the existing float arithmetic tests.
 ### Task 4: Reference, TODO, and regression pass
 
 **Files:**
-- Modify: `REFERENCE.md` (string/literal section, around lines 179-186)
+- Modify: `../../../reference/REFERENCE.md` (string/literal section, around lines 179-186)
 - Modify: `TODO.md` (design-level item and landed section)
 - Modify: `docs/superpowers/specs/2026-11-22-string-interpolation-design.md` (status)
 - Modify: `docs/superpowers/plans/2026-11-22-string-interpolation.md` (check boxes as tasks land)
@@ -499,7 +499,7 @@ Expected: PASS, including the existing float arithmetic tests.
 - Consumes: the implemented behaviour from Tasks 1-3.
 - Produces: user-facing documentation and the tracked TODO state.
 
-- [ ] **Step 1: Document interpolation in `REFERENCE.md`**
+- [ ] **Step 1: Document interpolation in `../../../reference/REFERENCE.md`**
 
 Add a subsection next to **Strings**:
 

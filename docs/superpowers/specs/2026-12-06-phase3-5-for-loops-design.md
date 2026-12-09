@@ -148,5 +148,5 @@ This guarantees zero wraparound bugs at `255` (`ubyte`), `65535` (`uword`), `429
 ## Documentation & Audit Cleanup
 
 - Remove Item 18 from [AUDIT.md](../../../AUDIT.md).
-- Document `for` loops (`..`, `until`, `downTo`, `step`, optional `: Type`, read-only loop variable, safe inclusive bounds) and new diagnostics in [REFERENCE.md](../../../REFERENCE.md).
+- Document `for` loops (`..`, `until`, `downTo`, `step`, optional `: Type`, read-only loop variable, safe inclusive bounds) and new diagnostics in [REFERENCE.md](../../../reference/REFERENCE.md).
 - Update `UnsupportedTest.kt` (replace `for loops are rejected` with tests pinning that `for` loops work while unsupported `for` forms / standalone ranges remain rejected).

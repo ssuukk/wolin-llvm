@@ -1,6 +1,6 @@
 # Phase 3.2 — Bit Manipulation, Byte Splitting, and 32-Bit Integers Implementation Plan
 
-**Goal:** Implement `AUDIT.md` Items 13, 14, and 15 (`~`/`inv()`, `rol`/`ror`, `.lo`/`.hi` + `uword(hi, lo)`/`udword(hi, lo)`, and `udword`/`dword`), clean up completed items in `AUDIT.md`, and update `REFERENCE.md`.
+**Goal:** Implement `AUDIT.md` Items 13, 14, and 15 (`~`/`inv()`, `rol`/`ror`, `.lo`/`.hi` + `uword(hi, lo)`/`udword(hi, lo)`, and `udword`/`dword`), clean up completed items in `AUDIT.md`, and update `../../../reference/REFERENCE.md`.
 
 **Tech Stack:** Kotlin 21, ANTLR 4.13, hand-rolled LLVM-IR text, LLVM-MOS (`mos-c64-clang`), JUnit 5, VICE (`x64sc`).
 
@@ -46,11 +46,11 @@
 - Modify: `src/main/kotlin/pl/qus/wolin/sema/TypeChecker.kt`
 - Modify: `src/main/kotlin/pl/qus/wolin/ir/ExprEmitter.kt`
 
-### Task 4: Update `AUDIT.md`, `REFERENCE.md`, and run full verification
+### Task 4: Update `AUDIT.md`, `../../../reference/REFERENCE.md`, and run full verification
 **Files:**
 - Modify: `AUDIT.md`
-- Modify: `REFERENCE.md`
+- Modify: `../../../reference/REFERENCE.md`
 
 - [ ] **Step 1:** Remove completed Items 11, 13, 14, and 15 from `AUDIT.md`.
-- [ ] **Step 2:** Document all Phase 3.2 features and diagnostics in `REFERENCE.md`.
+- [ ] **Step 2:** Document all Phase 3.2 features and diagnostics in `../../../reference/REFERENCE.md`.
 - [ ] **Step 3:** Run full `./gradlew test` and `make clean && make`.

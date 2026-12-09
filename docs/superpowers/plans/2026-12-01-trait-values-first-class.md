@@ -1279,7 +1279,7 @@ git commit -m "feat(lang): unify struct branches to the expected trait type"
 ### Task 7: Documentation
 
 **Files:**
-- Modify: `REFERENCE.md` (the *Traits and impls* and *Trait values* sections)
+- Modify: `../../../reference/REFERENCE.md` (the *Traits and impls* and *Trait values* sections)
 - Modify: `TODO.md` (tick the item)
 - Modify: `README.md` if it shows trait usage that changed
 
@@ -1287,7 +1287,7 @@ git commit -m "feat(lang): unify struct branches to the expected trait type"
 - Consumes: the behaviour implemented by Tasks 1-6.
 - Produces: the reference states the two representations and the rules.
 
-- [ ] **Step 1: Update `REFERENCE.md`**
+- [ ] **Step 1: Update `../../../reference/REFERENCE.md`**
 
 In the *Traits and impls* section, the line
 
@@ -1328,7 +1328,7 @@ becomes:
 
 - [ ] **Step 2: Update the diagnostics table**
 
-In `REFERENCE.md`'s diagnostics table, remove the row
+In `../../../reference/REFERENCE.md`'s diagnostics table, remove the row
 
 ```
 | `A trait value cannot be returned` | trait used as function or method return type |

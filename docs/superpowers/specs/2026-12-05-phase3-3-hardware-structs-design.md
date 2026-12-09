@@ -87,7 +87,7 @@ Implement [AUDIT.md](../../../AUDIT.md) Item 16 so hardware register maps (VIC-I
 ## Documentation & Audit Cleanup
 
 * Remove Item 16 from [AUDIT.md](../../../AUDIT.md).
-* Document `val` struct fields, `@offset(N)`, `pad(N)`, `volatile struct`, non-volatile `this` in ordinary `struct` `impl` methods, and new diagnostics in [REFERENCE.md](../../../REFERENCE.md).
+* Document `val` struct fields, `@offset(N)`, `pad(N)`, `volatile struct`, non-volatile `this` in ordinary `struct` `impl` methods, and new diagnostics in [REFERENCE.md](../../../reference/REFERENCE.md).
 
 ## Review Focus
 

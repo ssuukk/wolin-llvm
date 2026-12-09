@@ -323,4 +323,4 @@ Following the codebase's existing test seams (`src/test/kotlin/pl/qus/wolin/`):
      - Queue pre-canned Meatloaf responses (`"200\r"`, headers, body, JSON Pointer values) in a `MemStream` or verify exact command lines written (`m post`, `h ...`, `b <300-byte JSON>`, `s`, `status`, `j /path`, `c`) and parsed `statusCode` (`200`, `-1`, `-99`, `IO_ERR_*`) and `DosChannel.command` (`0`, `62`, `t-ra` colons preserved).
 
 3. **Documentation & Build:**
-   - Update `Makefile` (`STDLIB`) if appropriate and document `wolin/io.wtk` and `wolin/meatloaf.wtk` in `REFERENCE.md` under **Standard library**.
+   - Update `Makefile` (`STDLIB`) if appropriate and document `wolin/io.wtk` and `wolin/meatloaf.wtk` in `../../../reference/REFERENCE.md` under **Standard library**.
