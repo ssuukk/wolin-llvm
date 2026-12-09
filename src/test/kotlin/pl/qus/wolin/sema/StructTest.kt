@@ -419,4 +419,23 @@ class StructTest {
             "Struct field x initialiser has type uword, not ubyte",
         )
     }
+
+    @Test fun `a global struct array initialiser must be a list`() {
+        assertRejected(
+            "struct P { var x: ubyte }\n" +
+                "var src: P[ubyte, 1]\n" +
+                "var dst: P[ubyte, 1] = src\n" +
+                "fun main() {}",
+            "Struct array initialiser must be a list",
+        )
+    }
+
+    @Test fun `a struct array initialiser rejects an integer literal for a float field`() {
+        assertRejected(
+            "struct P { var f: float }\n" +
+                "var ps: P[ubyte, 1] = [[1]]\n" +
+                "fun main() {}",
+            "initialiser has type",
+        )
+    }
 }

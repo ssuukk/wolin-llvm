@@ -97,10 +97,11 @@ fun main() {
   Each inner list maps values to fields in declaration order; a nested struct
   field takes another inner list. Fewer values than fields is allowed, and
   omitted fields keep their declared initialiser; a local field without one
-  stays uninitialised, while a global field without one is zero. Array, trait,
-  and function fields cannot be named. Global and fixed-address initialisers
-  must be compile-time constants; local initialisers may use runtime
-  expressions. Defaults run before the explicit values.
+  stays uninitialised, while a module-storage global field without one is
+  zero. Array, trait, and function fields cannot be named. Global initialisers
+  must be compile-time constants; local initialisers, including local
+  fixed-address ones, may use runtime expressions. Defaults run before the
+  explicit values.
 - Not supported: constructors, struct literals, copying, assignment of one
   struct to another, struct return values, and per-field `^0x...` fixed
   addresses (use `@offset(N)` and `pad(N)` with a fixed-address struct

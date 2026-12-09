@@ -256,4 +256,13 @@ class StructIrTest {
         assertTrue(out.contains("store volatile i8 1"), out)
         assertTrue(out.contains("store volatile i8 4"), out)
     }
+
+    @Test fun `a nested volatile struct field in a struct array initialiser stays volatile`() {
+        val out = ir(
+            "volatile struct H { var status: ubyte }\n" +
+                "struct O { var h: H }\n" +
+                "fun main() { var os: O[ubyte, 1] = [[[7]]]; while (true) {} }",
+        )
+        assertTrue(out.contains("store volatile i8 7"), out)
+    }
 }

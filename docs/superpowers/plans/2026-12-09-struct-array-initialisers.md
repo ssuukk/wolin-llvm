@@ -13,10 +13,10 @@
 ## Global Constraints
 
 - Syntax is a positional nested list: `[[v0, v1], [v2, v3]]`. Inner lists are field lists, never array literals or values.
-- Fields map in declaration order. Fewer values than fields is allowed; omitted fields keep their declared initialiser or zero.
+- Fields map in declaration order. Fewer values than fields is allowed; omitted fields keep their declared initialiser. A local field without a default stays uninitialised; a module-storage global field without one is zero.
 - Array, trait, and function fields cannot be named in a field list; naming one is a compile error.
-- Local field expressions may be runtime expressions. Global and fixed-address field expressions must fold at compile time.
-- Global storage remains zero-initialised; the init function applies defaults, then explicit field values. Fixed-address stores are volatile.
+- Global field expressions must fold at compile time. Local field expressions, including local fixed-address ones, may be runtime expressions.
+- Module-storage globals remain zero-initialised; the init function applies defaults, then explicit field values. Fixed-address global storage is not zero-filled, and fixed-address stores are volatile.
 - No struct values, copying, comparison, assignment, returns, parameters-by-value, named-field literals, or ABI changes. `const val` struct arrays remain rejected.
 - Do not change scalar array initialiser behaviour.
 

@@ -3338,7 +3338,7 @@ class TypeChecker {
                         "Struct field ${field.name} cannot be initialised in a struct array initialiser",
                     )
                 else -> {
-                    checkExpr(value, field.type)
+                    checkExpr(value, field.type.takeIf { it.isInteger })
                     if (!sameType(value.type, field.type)) {
                         throw SemaException(
                             "Struct field ${field.name} initialiser has type ${value.type}, not ${field.type}",
@@ -3355,7 +3355,8 @@ class TypeChecker {
      */
     private fun foldStructArrayInit(init: Expr, arrayType: WolinType): Expr {
         val decl = structDeclOf(arrayType.elementType!!)!!
-        val outer = init as Ast.ArrayLiteral
+        val outer = init as? Ast.ArrayLiteral
+            ?: throw SemaException("Struct array initialiser must be a list")
         return Ast.ArrayLiteral(
             outer.elements.map { element ->
                 val values = (element as Ast.ArrayLiteral).elements

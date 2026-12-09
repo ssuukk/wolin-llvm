@@ -1748,6 +1748,7 @@ class ExprEmitter(
     ) {
         val values = (list as? ArrayLiteral)?.elements
             ?: error("Struct array initialiser element must be a field list")
+        val structVolatile = volatile || decl.isVolatile
         values.forEachIndexed { index, value ->
             val field = decl.fields[index]
             val offset = decl.fieldOffsets[field.name]
@@ -1756,7 +1757,7 @@ class ExprEmitter(
                 IrType.Ptr,
                 "getelementptr i8, ptr ${base.name}, i16 $offset",
             )
-            val fieldVolatile = volatile || field.isVolatile
+            val fieldVolatile = structVolatile || field.isVolatile
             when (field.type.kind) {
                 TypeKind.STRUCT ->
                     emitStructFieldValues(value, fieldBase, structOf(field.type), fieldVolatile)
