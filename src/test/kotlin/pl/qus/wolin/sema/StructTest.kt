@@ -336,4 +336,87 @@ class StructTest {
             "both an enum and a struct or trait",
         )
     }
+
+    @Test fun `a struct array list initialiser is accepted globally and locally`() {
+        typeChecker(
+            "struct P { var x: ubyte; var y: ubyte }\n" +
+                "var ps: P[ubyte, 2] = [[1, 2], [3, 4]]\n" +
+                "fun main() { var ls: P[ubyte, 2] = [[5, 6]]; while (true) {} }",
+        )
+    }
+
+    @Test fun `a struct array list initialiser prefix-fills and keeps omitted defaults`() {
+        typeChecker(
+            "struct P { var x: ubyte = 7; var y: ubyte }\n" +
+                "var ps: P[ubyte, 2] = [[9]]\n" +
+                "fun main() {}",
+        )
+    }
+
+    @Test fun `a nested struct array list initialiser recurses`() {
+        typeChecker(
+            "struct I { var x: ubyte }\n" +
+                "struct O { var i: I; var y: ubyte }\n" +
+                "var os: O[ubyte, 1] = [[[7], 8]]\n" +
+                "fun main() {}",
+        )
+    }
+
+    @Test fun `a global struct array initialiser accepts const entries`() {
+        typeChecker(
+            "enum E { A, B }\n" +
+                "const val K: ubyte = 9\n" +
+                "struct P { var x: ubyte; var y: ubyte }\n" +
+                "var ps: P[ubyte, 2] = [[K, E.B], [1, 2]]\n" +
+                "fun main() {}",
+        )
+    }
+
+    @Test fun `a struct array initialiser element must be a field list`() {
+        assertRejected(
+            "struct P { var x: ubyte }\nvar ps: P[ubyte, 1] = [1]\nfun main() {}",
+            "Struct array initialiser element must be a field list",
+        )
+    }
+
+    @Test fun `a struct array initialiser rejects too many fields`() {
+        assertRejected(
+            "struct P { var x: ubyte }\nvar ps: P[ubyte, 1] = [[1, 2]]\nfun main() {}",
+            "Too many fields for struct P",
+        )
+    }
+
+    @Test fun `a struct array initialiser rejects an explicit array field`() {
+        assertRejected(
+            "struct P { var xs: ubyte[4] }\nvar ps: P[ubyte, 1] = [[[1, 2]]]\nfun main() {}",
+            "Struct field xs cannot be initialised in a struct array initialiser",
+        )
+    }
+
+    @Test fun `a struct array initialiser rejects an explicit trait field`() {
+        assertRejected(
+            "trait T { fun f() }\nstruct P { var t: T }\nvar ps: P[ubyte, 1] = [[x]]\nfun main() {}",
+            "Struct field t cannot be initialised in a struct array initialiser",
+        )
+    }
+
+    @Test fun `a global struct array initialiser rejects a runtime field expression`() {
+        assertRejected(
+            "var g: ubyte = 1\n" +
+                "struct P { var x: ubyte }\n" +
+                "var ps: P[ubyte, 1] = [[g]]\n" +
+                "fun main() {}",
+            "global initialiser must be a constant expression",
+        )
+    }
+
+    @Test fun `a struct array initialiser rejects a wrong field type`() {
+        assertRejected(
+            "var w: uword = 1\n" +
+                "struct P { var x: ubyte }\n" +
+                "var ps: P[ubyte, 1] = [[w]]\n" +
+                "fun main() {}",
+            "Struct field x initialiser has type uword, not ubyte",
+        )
+    }
 }

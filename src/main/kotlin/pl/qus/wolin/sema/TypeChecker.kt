@@ -1965,7 +1965,12 @@ class TypeChecker {
                 global.line,
             )
         }
-        if (global.init is FunctionLit && type.kind == TypeKind.ARRAY) {
+        if (type.kind == TypeKind.ARRAY && type.elementType?.kind == TypeKind.STRUCT) {
+            global.init = global.init?.let { foldStructArrayInit(it, type) }
+        }
+        if (type.kind == TypeKind.ARRAY && type.elementType?.kind == TypeKind.STRUCT) {
+            // Field values were folded individually; a struct array has no ConstValue.
+        } else if (global.init is FunctionLit && type.kind == TypeKind.ARRAY) {
             global.constValue = ConstEvaluator.evaluateArray(global.init as FunctionLit, type, constSoFar)
         } else if (global.init != null && type.kind != TypeKind.TRAIT) {
             global.constValue = ConstFolder.fold(global.init!!, constSoFar, functionNames)
@@ -3276,10 +3281,17 @@ class TypeChecker {
      */
     private fun checkArrayInit(init: Expr, type: WolinType?): Expr {
         val ety = type?.elementType ?: throw SemaException("Array literal needs an array type")
-        if (ety.kind == TypeKind.STRUCT) {
-            throw SemaException("Struct array initialisers are not supported")
-        }
         val length = arrayLength(type)
+        if (ety.kind == TypeKind.STRUCT) {
+            val decl = structDeclOf(ety) ?: throw SemaException("Unknown struct $ety")
+            val outer = init as? Ast.ArrayLiteral
+                ?: throw SemaException("Struct array initialiser must be a list")
+            if (outer.elements.size > length) {
+                throw SemaException("Too many array elements: ${outer.elements.size} for a $length-element array")
+            }
+            outer.elements.forEach { checkStructArrayElement(it, decl) }
+            return Ast.ArrayLiteral(outer.elements, type!!)
+        }
         val elements: List<Expr> = when (init) {
             is Ast.ArrayLiteral -> {
                 if (init.elements.size > length) {
@@ -3303,6 +3315,85 @@ class TypeChecker {
             else -> throw SemaException("Array literal needs an array type")
         }
         return Ast.ArrayLiteral(elements, type!!)
+    }
+
+    /** Validates one positional field list for an array of structs. */
+    private fun checkStructArrayElement(element: Expr, decl: StructDecl) {
+        val values = (element as? Ast.ArrayLiteral)?.elements
+            ?: throw SemaException("Struct array initialiser element must be a field list")
+        checkStructFieldList(values, decl)
+    }
+
+    /** Validates values against [decl]'s fields in declaration order. */
+    private fun checkStructFieldList(values: List<Expr>, decl: StructDecl) {
+        if (values.size > decl.fields.size) {
+            throw SemaException("Too many fields for struct ${decl.name} in array initialiser")
+        }
+        values.forEachIndexed { index, value ->
+            val field = decl.fields[index]
+            when (field.type.kind) {
+                TypeKind.STRUCT -> checkStructArrayElement(value, structDeclOf(field.type)!!)
+                TypeKind.ARRAY, TypeKind.TRAIT, TypeKind.FUNCTION ->
+                    throw SemaException(
+                        "Struct field ${field.name} cannot be initialised in a struct array initialiser",
+                    )
+                else -> {
+                    checkExpr(value, field.type)
+                    if (!sameType(value.type, field.type)) {
+                        throw SemaException(
+                            "Struct field ${field.name} initialiser has type ${value.type}, not ${field.type}",
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Rewrites every scalar field value of a global struct-array initialiser
+     * to a literal, so the init emitter never evaluates a runtime expression.
+     */
+    private fun foldStructArrayInit(init: Expr, arrayType: WolinType): Expr {
+        val decl = structDeclOf(arrayType.elementType!!)!!
+        val outer = init as Ast.ArrayLiteral
+        return Ast.ArrayLiteral(
+            outer.elements.map { element ->
+                val values = (element as Ast.ArrayLiteral).elements
+                Ast.ArrayLiteral(foldStructFieldList(values, decl), Types.unit)
+            },
+            arrayType,
+        )
+    }
+
+    private fun foldStructFieldList(values: List<Expr>, decl: StructDecl): List<Expr> =
+        values.mapIndexed { index, value ->
+            val field = decl.fields[index]
+            when (field.type.kind) {
+                TypeKind.STRUCT ->
+                    Ast.ArrayLiteral(
+                        foldStructFieldList(
+                            (value as Ast.ArrayLiteral).elements,
+                            structDeclOf(field.type)!!,
+                        ),
+                        Types.unit,
+                    )
+                else -> foldStructFieldValue(value, field)
+            }
+        }
+
+    private fun foldStructFieldValue(value: Expr, field: GlobalDecl): Expr {
+        if (value is StringLit) return value
+        if (!isConstantExpr(value)) {
+            throw SemaException("global initialiser must be a constant expression", field.line)
+        }
+        val folded = ConstFolder.fold(value, constMapForExpr(value), emptyMap())
+            ?: throw SemaException("global initialiser must be a constant expression", field.line)
+        return when (folded) {
+            is ConstValue.IntValue -> IntLit(ConstOps.signedOrUnsigned(folded), field.type)
+            is ConstValue.FloatValue -> RealLit(folded.value, field.type)
+            is ConstValue.BoolValue -> BoolLit(folded.value, field.type)
+            else -> throw SemaException("global initialiser must be a constant expression", field.line)
+        }
     }
 
     /**
