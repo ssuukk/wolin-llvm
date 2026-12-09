@@ -225,4 +225,35 @@ class StructIrTest {
         assertTrue(out.contains("store volatile i8 1"), out)
         assertTrue(out.contains("store volatile i8 4"), out)
     }
+
+    @Test fun `a global struct array list initialiser stores fields in the init function`() {
+        val out = ir(
+            "struct P { var x: ubyte; var y: ubyte }\n" +
+                "var ps: P[ubyte, 2] = [[1, 2], [3, 4]]\n" +
+                "fun main() { while (true) {} }",
+        )
+        assertTrue(out.contains("@\"t.ps\" = global [2 x [2 x i8]] zeroinitializer"), out)
+        assertTrue(out.contains("define void @__wolin_init_file_t"), out)
+        assertTrue(out.contains("store i8 1"), out)
+        assertTrue(out.contains("store i8 4"), out)
+    }
+
+    @Test fun `a global struct array initialiser runs defaults before explicit fields`() {
+        val out = ir(
+            "struct P { var x: ubyte = 5; var y: ubyte }\n" +
+                "var ps: P[ubyte, 1] = [[9]]\n" +
+                "fun main() { while (true) {} }",
+        )
+        assertTrue(out.indexOf("store i8 5") < out.indexOf("store i8 9"), out)
+    }
+
+    @Test fun `a fixed-address global struct array initialiser is volatile`() {
+        val out = ir(
+            "struct P { var x: ubyte; var y: ubyte }\n" +
+                "var ps: P[ubyte, 2]^0x3000 = [[1, 2], [3, 4]]\n" +
+                "fun main() { while (true) {} }",
+        )
+        assertTrue(out.contains("store volatile i8 1"), out)
+        assertTrue(out.contains("store volatile i8 4"), out)
+    }
 }

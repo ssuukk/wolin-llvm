@@ -71,9 +71,13 @@ class GlobalInitEmitter(
             }
             if (g.type.kind == TypeKind.ARRAY && g.type.elementType?.kind == TypeKind.STRUCT) {
                 val decl = structOf(g.type.elementType!!)
-                if (expr.structNeedsInitialisation(decl)) {
+                val volatile = isFixed(g) || g.isVolatile
+                if (g.init != null || expr.structNeedsInitialisation(decl)) {
                     val base = storageBase(g, mangledName)
-                    expr.emitArrayStructDefaults(base, g.type, volatile = isFixed(g) || g.isVolatile)
+                    if (expr.structNeedsInitialisation(decl)) {
+                        expr.emitArrayStructDefaults(base, g.type, volatile)
+                    }
+                    g.init?.let { expr.emitStructArrayInit(it, base, g.type, volatile) }
                 }
                 continue
             }
