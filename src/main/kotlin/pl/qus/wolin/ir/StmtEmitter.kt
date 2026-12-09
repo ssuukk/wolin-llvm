@@ -656,8 +656,6 @@ class StmtEmitter(
                 }
             }
             is FixedArray -> {
-                d.init?.let { init -> emitArrayInit(init, loc.address, d.type) }
-                vars.declare(d.name, VarStorage.Fixed(loc.address))
                 val element = d.type.elementType
                 if (element?.kind == TypeKind.STRUCT) {
                     val decl = structOf(element)
@@ -666,6 +664,8 @@ class StmtEmitter(
                         expr.emitArrayStructDefaults(base, d.type, volatile = true)
                     }
                 }
+                d.init?.let { init -> emitArrayInit(init, loc.address, d.type) }
+                vars.declare(d.name, VarStorage.Fixed(loc.address))
             }
             is CpuRegister -> {
                 if (d.isVal) {
@@ -691,6 +691,13 @@ class StmtEmitter(
                 val addr = expr.emit(loc.expr)
                 val ptr = b.instr(IrType.Ptr, "inttoptr i16 ${addr.name} to ptr")
                 vars.declare(d.name, VarStorage.Dynamic(ptr))
+                val element = d.type.elementType
+                if (d.type.kind == TypeKind.ARRAY && element?.kind == TypeKind.STRUCT) {
+                    val decl = structOf(element)
+                    if (expr.structNeedsInitialisation(decl)) {
+                        expr.emitArrayStructDefaults(ptr, d.type, volatile = true)
+                    }
+                }
                 d.init?.let { init ->
                     if (d.type.kind == TypeKind.ARRAY) {
                         emitLocalArrayInit(init, ptr, d.type, volatile = true)
@@ -700,16 +707,10 @@ class StmtEmitter(
                         b.instr(IrType.Void, "store volatile ${ty.llvmName()} ${v.name}, ptr ${ptr.name}")
                     }
                 }
-                val element = d.type.elementType
                 if (d.type.kind == TypeKind.STRUCT) {
                     val decl = structOf(d.type)
                     if (expr.structNeedsInitialisation(decl)) {
                         expr.emitStructDefaults(ptr, decl, volatile = true)
-                    }
-                } else if (d.type.kind == TypeKind.ARRAY && element?.kind == TypeKind.STRUCT) {
-                    val decl = structOf(element)
-                    if (expr.structNeedsInitialisation(decl)) {
-                        expr.emitArrayStructDefaults(ptr, d.type, volatile = true)
                     }
                 }
             }
@@ -789,8 +790,8 @@ class StmtEmitter(
                         return
                     }
                     vars.declare(d.name, localStorage)
-                    d.init?.let { init -> emitLocalArrayInit(init, ptr, d.type, d.isVolatile) }
                     expr.emitArrayStructDefaults(ptr, d.type, volatile = d.isVolatile)
+                    d.init?.let { init -> emitLocalArrayInit(init, ptr, d.type, d.isVolatile) }
                     return
                 }
                 if (d.type.kind == TypeKind.STRUCT) {
@@ -844,6 +845,10 @@ class StmtEmitter(
     /** Stores a local stack array's list or string initialiser at [base]. */
     private fun emitLocalArrayInit(init: Expr, base: IrValue, type: WolinType, volatile: Boolean = false) {
         val element = type.elementType ?: throw error("Array $type has no element type")
+        if (element.kind == TypeKind.STRUCT) {
+            expr.emitStructArrayInit(init, base, type, volatile)
+            return
+        }
         val ty = TypeMapper.ir(element)
         val vol = if (volatile) "volatile " else ""
         val elements: List<Expr> = when (init) {
@@ -863,6 +868,11 @@ class StmtEmitter(
 
     private fun emitArrayInit(init: Expr, address: Int, type: WolinType) {
         val ety = type.elementType ?: throw error("Array ${type} has no element type")
+        if (ety.kind == TypeKind.STRUCT) {
+            val base = b.instr(IrType.Ptr, "inttoptr i64 $address to i8*")
+            expr.emitStructArrayInit(init, base, type, volatile = true)
+            return
+        }
         val ity = TypeMapper.ir(ety)
         val elemSize = when (ity) {
             IrType.I32, IrType.Float -> 4

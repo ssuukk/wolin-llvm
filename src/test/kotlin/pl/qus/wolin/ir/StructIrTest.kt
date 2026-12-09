@@ -188,4 +188,41 @@ class StructIrTest {
         assertTrue(!out.contains("Status"), out)
         assertTrue(!out.contains("VicReg"), out)
     }
+
+    @Test fun `a local struct array list initialiser stores each field`() {
+        val out = ir(
+            "struct P { var x: ubyte; var y: ubyte }\n" +
+                "fun main() { var ps: P[ubyte, 2] = [[1, 2], [3, 4]]; while (true) {} }",
+        )
+        assertTrue(out.contains("getelementptr [2 x i8], ptr %"), out)
+        assertTrue(out.contains("store i8 1"), out)
+        assertTrue(out.contains("store i8 4"), out)
+    }
+
+    @Test fun `a local struct array initialiser runs defaults before explicit fields`() {
+        val out = ir(
+            "struct P { var x: ubyte = 5; var y: ubyte }\n" +
+                "fun main() { var ps: P[ubyte, 1] = [[9]]; while (true) {} }",
+        )
+        assertTrue(out.indexOf("store i8 5") < out.indexOf("store i8 9"), out)
+    }
+
+    @Test fun `a nested local struct array initialiser stores nested fields`() {
+        val out = ir(
+            "struct I { var x: ubyte }\n" +
+                "struct O { var i: I; var y: ubyte }\n" +
+                "fun main() { var os: O[ubyte, 1] = [[[7], 8]]; while (true) {} }",
+        )
+        assertTrue(out.contains("store i8 7"), out)
+        assertTrue(out.contains("store i8 8"), out)
+    }
+
+    @Test fun `a fixed-address local struct array initialiser is volatile`() {
+        val out = ir(
+            "struct P { var x: ubyte; var y: ubyte }\n" +
+                "fun main() { var ps: P[ubyte, 2]^0x3000 = [[1, 2], [3, 4]]; while (true) {} }",
+        )
+        assertTrue(out.contains("store volatile i8 1"), out)
+        assertTrue(out.contains("store volatile i8 4"), out)
+    }
 }

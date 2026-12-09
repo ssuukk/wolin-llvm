@@ -1716,6 +1716,55 @@ class ExprEmitter(
         }
     }
 
+    /**
+     * Stores the positional field lists of a struct-array initialiser into
+     * [base]. Field defaults have already been applied by the caller.
+     */
+    internal fun emitStructArrayInit(
+        init: Expr,
+        base: IrValue,
+        arrayType: WolinType,
+        volatile: Boolean = false,
+    ) {
+        val element = arrayType.elementType ?: error("Array $arrayType has no element type")
+        val decl = structOf(element)
+        val elements = (init as? ArrayLiteral)?.elements
+            ?: error("Struct array initialiser must be a list")
+        val elemVolatile = volatile || decl.isVolatile
+        elements.forEachIndexed { index, elementInit ->
+            val elementBase = b.instr(
+                IrType.Ptr,
+                "getelementptr [${decl.size} x i8], ptr ${base.name}, i16 $index",
+            )
+            emitStructFieldValues(elementInit, elementBase, decl, elemVolatile)
+        }
+    }
+
+    private fun emitStructFieldValues(
+        list: Expr,
+        base: IrValue,
+        decl: StructDecl,
+        volatile: Boolean,
+    ) {
+        val values = (list as? ArrayLiteral)?.elements
+            ?: error("Struct array initialiser element must be a field list")
+        values.forEachIndexed { index, value ->
+            val field = decl.fields[index]
+            val offset = decl.fieldOffsets[field.name]
+                ?: error("Struct field ${field.name} has no offset")
+            val fieldBase = b.instr(
+                IrType.Ptr,
+                "getelementptr i8, ptr ${base.name}, i16 $offset",
+            )
+            val fieldVolatile = volatile || field.isVolatile
+            when (field.type.kind) {
+                TypeKind.STRUCT ->
+                    emitStructFieldValues(value, fieldBase, structOf(field.type), fieldVolatile)
+                else -> storeField(fieldBase, field.type, emit(value), fieldVolatile)
+            }
+        }
+    }
+
     private fun storeField(base: IrValue, type: WolinType, value: IrValue, volatile: Boolean) {
         val ty = TypeMapper.ir(type)
         val vol = if (volatile) "volatile " else ""
