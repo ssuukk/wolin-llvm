@@ -233,4 +233,55 @@ class StructTest {
         assertEquals(44, bytes[1].toInt() and 0xFF) // 20 + (20 + 4)
         assertEquals(18, bytes[2].toInt() and 0xFF) // 8 + (8 + 2)
     }
+
+    @Test fun `a global struct array list initialiser runs on 6502`() {
+        val bytes = runProgram("""
+            struct P {
+                var x: ubyte
+                var y: ubyte
+            }
+            var ps: P[ubyte, 2] = [[10, 20], [30, 40]]
+            fun main() {
+                var out: ubyte^0x400 = 0
+                out = ps[1].x + ps[1].y
+                while (true) {}
+            }
+        """)
+        assertEquals(70, bytes[0].toInt() and 0xFF)
+    }
+
+    @Test fun `a local struct array list initialiser keeps defaults and explicit fields`() {
+        val bytes = runProgram("""
+            struct P {
+                var x: ubyte = 5
+                var y: ubyte = 3
+            }
+            fun main() {
+                var ps: P[ubyte, 2] = [[9]]
+                var out: ubyte^0x400 = 0
+                out = ps[0].x + ps[0].y + ps[1].x
+                while (true) {}
+            }
+        """)
+        assertEquals(17, bytes[0].toInt() and 0xFF)
+    }
+
+    @Test fun `a nested struct array list initialiser runs on 6502`() {
+        val bytes = runProgram("""
+            struct I {
+                var x: ubyte
+            }
+            struct O {
+                var i: I
+                var y: ubyte
+            }
+            var os: O[ubyte, 1] = [[[7], 8]]
+            fun main() {
+                var out: ubyte^0x400 = 0
+                out = os[0].i.x + os[0].y
+                while (true) {}
+            }
+        """)
+        assertEquals(15, bytes[0].toInt() and 0xFF)
+    }
 }

@@ -27,9 +27,9 @@ fun main() {
 ## 2. Decisions
 
 - **Syntax.** A nested list is a positional field list. Inner lists are not array literals; they are never values and cannot appear outside a struct-array initialiser.
-- **Field order.** Values map to fields in declaration order. Nested struct fields take another nested list. Fewer values than fields is allowed: omitted fields keep their declared initialiser, or the zero value when they have none.
+- **Field order.** Values map to fields in declaration order. Nested struct fields take another nested list. Fewer values than fields is allowed: omitted fields keep their declared initialiser. A local field without an initialiser stays uninitialised, matching existing local struct semantics; a global field without an initialiser is zero because global storage is zero-initialised.
 - **Explicitly uninitialisable fields.** Array, trait, and function fields cannot be named in a field list. They are omitted and keep their defaults/zero. Naming one is a compile error: those types are storage or references, not scalar values.
-- **Local arrays.** Field expressions may be runtime expressions. The element's field defaults are applied first, then the explicit field values, in field and element order.
+- **Local arrays.** Field expressions may be runtime expressions. The element's field defaults are applied first, then the explicit field values, in field and element order. Fields without a default stay uninitialised, as in any local struct.
 - **Global and fixed-address arrays.** Field expressions must fold at compile time. Storage stays zero-initialised at module level; field defaults and then the explicit values are stored by the file's init function. Fixed-address stores are volatile.
 - **`const val` struct arrays** remain rejected: `const` arrays require scalar elements.
 - **No copy.** The initialiser writes fields directly into the element's storage. No struct value is formed, loaded, or stored.

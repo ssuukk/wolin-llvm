@@ -92,7 +92,16 @@ fun main() {
   caller's storage with no copy. Struct parameters are rejected on fixed-address
   (`^0xADDR`) functions, and `volatile struct` parameters emit LLVM `volatile`
   loads and stores.
+- **Struct array list initialisers.** An array of structs may be initialised
+  from a positional nested list: `var ps: P[ubyte, 2] = [[1, 2], [3, 4]]`.
+  Each inner list maps values to fields in declaration order; a nested struct
+  field takes another inner list. Fewer values than fields is allowed, and
+  omitted fields keep their declared initialiser; a local field without one
+  stays uninitialised, while a global field without one is zero. Array, trait,
+  and function fields cannot be named. Global and fixed-address initialisers
+  must be compile-time constants; local initialisers may use runtime
+  expressions. Defaults run before the explicit values.
 - Not supported: constructors, struct literals, copying, assignment of one
-  struct to another, struct return values, struct array list
-  initialisers, and per-field `^0x...` fixed addresses (use `@offset(N)` and
-  `pad(N)` with a fixed-address struct variable instead).
+  struct to another, struct return values, and per-field `^0x...` fixed
+  addresses (use `@offset(N)` and `pad(N)` with a fixed-address struct
+  variable instead).

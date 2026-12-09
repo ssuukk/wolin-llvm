@@ -41,6 +41,11 @@ fun main() {
 
 - **Prefix fill.** Element *i* of the list goes to index *i*; the rest of
   the array stays zero. The list does not name the array's length.
+- **Struct elements.** An array whose element type is a struct uses a list of
+  positional field lists: `var ps: P[ubyte, 2] = [[1, 2], [3, 4]]`. Each
+  inner list is not an array value; it initialises fields in declaration
+  order. Prefix fill, defaults, and the global constant rule are the same as
+  for scalar arrays; a local field without an initialiser stays uninitialised.
 - **Computed generators (`{ i -> ... }`).** Accepted on global arrays
   (`const val`, `val`, and `var`) with scalar element types. The parameter
   takes the array's index type and runs from `0` to `length - 1` at compile
