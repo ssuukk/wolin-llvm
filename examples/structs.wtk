@@ -24,8 +24,9 @@ struct Sprite {
     var colors: ubyte[3] = [1, 5, 7]
 }
 
-// An array of structs: element i starts at i * sizeof(Point).
-var points: Point[ubyte, 3]
+// An array of structs: element i starts at i * sizeof(Point). The nested
+// list is positional; omitted fields keep the Point defaults.
+var points: Point[ubyte, 3] = [[10, 20], [30, 40], [42]]
 
 // A trait is a set of method signatures. `borderValue` is required;
 // `backgroundValue` has a default body, copied into each implementor.
@@ -80,13 +81,11 @@ var palette: PaletteColor[ubyte, 4]
 
 fun main() {
     // A local struct gets its field defaults; a local array of structs lives
-    // on the stack, with no fixed address.
+    // on the stack and may use the same positional initialiser.
     var sprite: Sprite
-    var local: Point[ubyte, 3]
-    local[1].x = 42
+    var local: Point[ubyte, 3] = [[0, 0], [42]]
     sprite.pos.x = local[1].x
     sprite.colors[0] = 9
-    points[2].x = sprite.pos.x
     println("sprite ${sprite.pos.x} ${sprite.pos.y} ${sprite.colors[0]} ${sprite.colors[1]} point=${points[2].x}")
 
     colors[0].set(1, 0)
