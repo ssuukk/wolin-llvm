@@ -1,4 +1,4 @@
-# wolinc — the Wolin compiler, rebuilt on LLVM
+# wolinc — the Wolin compiler
 
 Wolin is a Kotlin-inspired language for the Commodore 64. The compiler, `wolinc`
 emits LLVM IR and hands it to the LLVM-MOS toolchain, so the backend, the optimiser 
@@ -23,6 +23,7 @@ Wolin looks like Kotlin, but it compiles for a 6502. The syntax is Kotlin-shaped
 
 - **Closures without mandatory heap allocation.** Immutable captures up to two bytes pack into the closure cell's 2-byte environment slot and escape freely; mutable `var` upvalues and larger captures are heap-boxed with refcounted upvalues. Higher-order `inline fun` and trailing lambdas splice at the call site, and `return` inside them is a non-local return.
 - **`trait` + `impl`, bringing Rust to Kotlin.** A struct opts in with `impl Type : Trait`; traits may have default bodies and supertraits. A trait is also a type: its value is a 4-byte `(data, vtable)` cell, dispatch goes through a static per-`(struct, trait)` vtable, and upcasts are O(1).
+- **String interpolation.** Outputting text was never easier: `println("Hello, ${name}!")` compiles to a single `chrout` call with a PETSCII string in a static buffer. The compiler generates the buffer and the code to fill it at compile time.
 
 ## Heap without pointers?
 
