@@ -84,6 +84,34 @@ java -cp "$(./gradlew -q printClasspath)" pl.qus.wolin.driver.MainKt \
 fixed-address variable: it is the VIC-II border register, and the compiler
 emits a direct load or store — no address is loaded first.
 
+## Build a program with wolin-build
+
+`tools/wolin-build` is a small Rust helper that resolves imports and invokes
+the compiler with the right file list. Build it once:
+
+```bash
+cargo build --release --manifest-path tools/wolin-build/Cargo.toml
+```
+
+A program directory carries a YAML config:
+
+```yaml
+name: main.kt
+linker: ../../stdlib/link/c64-pinball.ld   # optional
+output: ../pinball.prg                     # optional
+```
+
+Run it with the config path:
+
+```bash
+tools/wolin-build/target/release/wolin-build examples/pinball/build.yml
+```
+
+Every example has a config in `examples/`. The tool scans the config
+directory and the stdlib (`WOLIN_STDLIB`, else `<repo>/stdlib`), resolves the
+import closure, and runs the compiler with absolute paths. See
+`tools/wolin-build/README.md` for the full config reference.
+
 ## CLI
 
 ```
