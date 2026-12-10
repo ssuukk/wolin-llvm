@@ -4,6 +4,8 @@ import org.junit.jupiter.api.Test
 import pl.qus.wolin.ast.Ast
 import pl.qus.wolin.ast.Visibility
 import pl.qus.wolin.driver.Diagnostics
+import pl.qus.wolin.driver.ProgramBuilder
+import pl.qus.wolin.driver.SourceFile
 import pl.qus.wolin.parser.ParserFacade
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -77,5 +79,101 @@ class VisibilityTest {
 
     @Test fun `protected is still rejected`() {
         rejects("protected fun f() { }", "Unsupported construct")
+    }
+
+    private fun compileFiles(vararg files: Pair<String, String>): Ast.Program =
+        ProgramBuilder().build(files.map { (name, src) -> SourceFile(name, src) })
+
+    private fun rejectsFiles(vararg files: Pair<String, String>, fragment: String = "") {
+        val e = assertFailsWith<SemaException> { compileFiles(*files) }
+        if (fragment.isNotEmpty()) assertTrue(e.message!!.contains(fragment), "got: ${e.message}")
+    }
+
+    @Test fun `private function is visible in its own file`() {
+        compileFiles(
+            "lib.wtk" to "package lib\nprivate fun helper(): ubyte { return 7 }\nfun use(): ubyte { return helper() }",
+        )
+    }
+
+    @Test fun `private function is hidden from another file in the same package`() {
+        rejectsFiles(
+            "lib.wtk" to "package lib\nprivate fun helper(): ubyte { return 7 }",
+            "main.wtk" to "package lib\nfun main() { val x = helper() }",
+        )
+    }
+
+    @Test fun `internal function is visible across files in one package`() {
+        compileFiles(
+            "lib.wtk" to "package lib\ninternal fun helper(): ubyte { return 7 }",
+            "main.wtk" to "package lib\nfun main() { val x = helper() }",
+        )
+    }
+
+    @Test fun `internal function is hidden through a wildcard import`() {
+        rejectsFiles(
+            "lib.wtk" to "package lib\ninternal fun helper(): ubyte { return 7 }",
+            "main.wtk" to "package app\nimport lib.*\nfun main() { val x = helper() }",
+        )
+    }
+
+    @Test fun `internal function is hidden through an explicit import`() {
+        rejectsFiles(
+            "lib.wtk" to "package lib\ninternal fun helper(): ubyte { return 7 }",
+            "main.wtk" to "package app\nimport lib.helper\nfun main() { val x = helper() }",
+        )
+    }
+
+    @Test fun `public function is visible from another package`() {
+        compileFiles(
+            "lib.wtk" to "package lib\nfun helper(): ubyte { return 7 }",
+            "main.wtk" to "package app\nimport lib.helper\nfun main() { val x = helper() }",
+        )
+    }
+
+    @Test fun `private globals and constants are hidden from another file`() {
+        rejectsFiles(
+            "lib.wtk" to "package lib\nprivate var g: ubyte = 1\nprivate const val K: ubyte = 2",
+            "main.wtk" to "package lib\nfun main() { val x = g; val y = K }",
+        )
+    }
+
+    @Test fun `internal globals and constants are visible in the package`() {
+        compileFiles(
+            "lib.wtk" to "package lib\ninternal var g: ubyte = 1\ninternal const val K: ubyte = 2",
+            "main.wtk" to "package lib\nfun main() { val x = g; val y = K }",
+        )
+    }
+
+    @Test fun `private and internal types obey the same boundary`() {
+        rejectsFiles(
+            "lib.wtk" to "package lib\nprivate struct Hidden { var x: ubyte }",
+            "main.wtk" to "package lib\nvar h: Hidden",
+        )
+        compileFiles(
+            "lib.wtk" to "package lib\ninternal struct Shared { var x: ubyte }",
+            "main.wtk" to "package lib\nvar s: Shared",
+        )
+        rejectsFiles(
+            "lib.wtk" to "package lib\ninternal struct Shared { var x: ubyte }",
+            "main.wtk" to "package app\nimport lib.*\nvar s: Shared",
+        )
+    }
+
+    @Test fun `two private same-signature helpers in one package are allowed`() {
+        compileFiles(
+            "a.wtk" to "package lib\nprivate fun helper(): ubyte { return 1 }\nfun a(): ubyte { return helper() }",
+            "b.wtk" to "package lib\nprivate fun helper(): ubyte { return 2 }\nfun b(): ubyte { return helper() }",
+        )
+    }
+
+    @Test fun `a private helper is visible to its own monomorphised inline function`() {
+        compileFiles(
+            "lib.wtk" to """
+                package lib
+                private fun helper(): ubyte { return 1 }
+                inline fun <T> marker(x: T): T { helper(); return x }
+            """.trimIndent(),
+            "main.wtk" to "package app\nimport lib.marker\nfun main() { val x: ubyte = marker<ubyte>(1) }",
+        )
     }
 }

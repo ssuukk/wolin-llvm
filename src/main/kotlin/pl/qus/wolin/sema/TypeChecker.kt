@@ -123,6 +123,9 @@ class TypeChecker {
     /** Package of the file whose declarations are being checked. */
     private var currentPackage: String = ""
 
+    /** The file whose declarations are being checked, for visibility. */
+    private var currentFile: FileScope? = null
+
     /** Package of each function, including monomorphised copies. */
     private val funPackages = IdentityHashMap<FunDecl, String>()
 
@@ -192,6 +195,7 @@ class TypeChecker {
         heapClosureRuntime = null
         ownHeapFree = null
         currentPackage = ""
+        currentFile = null
         funPackages.clear()
         callEdges.clear()
         ownUsingFuns.clear()
@@ -296,24 +300,37 @@ class TypeChecker {
             visible[decl.name] = decl
         }
         program.files.filter { it.packageName == fileScope.packageName && it !== fileScope }
-            .forEach { other -> other.structs.forEach { add(it) } }
+            .forEach { other ->
+                other.structs.forEach {
+                    if (isVisibleFrom(it.visibility, other, fileScope)) add(it)
+                }
+            }
         fileScope.structs.forEach { add(it) }
         fileScope.imports.forEach { import ->
             val path = import.path
-            val imported = if (path.endsWith(".*")) {
+            if (path.endsWith(".*")) {
                 val packageName = path.removeSuffix(".*")
-                program.files.filter { it.packageName == packageName }.flatMap { it.structs }
+                program.files.filter { it.packageName == packageName }.forEach { other ->
+                    other.structs.forEach {
+                        if (isVisibleFrom(it.visibility, other, fileScope)) {
+                            visible.putIfAbsent(it.name, it)
+                        }
+                    }
+                }
             } else {
                 val separator = path.lastIndexOf('.')
-                if (separator < 0) emptyList() else {
+                if (separator >= 0) {
                     val packageName = path.substring(0, separator)
                     val name = path.substring(separator + 1)
-                    program.files.filter { it.packageName == packageName }
-                        .flatMap { it.structs }
-                        .filter { it.name == name }
+                    program.files.filter { it.packageName == packageName }.forEach { other ->
+                        other.structs.forEach {
+                            if (it.name == name && isVisibleFrom(it.visibility, other, fileScope)) {
+                                visible.putIfAbsent(it.name, it)
+                            }
+                        }
+                    }
                 }
             }
-            imported.forEach { visible.putIfAbsent(it.name, it) }
         }
         return visible
     }
@@ -332,24 +349,37 @@ class TypeChecker {
             visible[decl.name] = decl
         }
         program.files.filter { it.packageName == fileScope.packageName && it !== fileScope }
-            .forEach { other -> other.traits.forEach { add(it) } }
+            .forEach { other ->
+                other.traits.forEach {
+                    if (isVisibleFrom(it.visibility, other, fileScope)) add(it)
+                }
+            }
         fileScope.traits.forEach { add(it) }
         fileScope.imports.forEach { import ->
             val path = import.path
-            val imported = if (path.endsWith(".*")) {
+            if (path.endsWith(".*")) {
                 val packageName = path.removeSuffix(".*")
-                program.files.filter { it.packageName == packageName }.flatMap { it.traits }
+                program.files.filter { it.packageName == packageName }.forEach { other ->
+                    other.traits.forEach {
+                        if (isVisibleFrom(it.visibility, other, fileScope)) {
+                            visible.putIfAbsent(it.name, it)
+                        }
+                    }
+                }
             } else {
                 val separator = path.lastIndexOf('.')
-                if (separator < 0) emptyList() else {
+                if (separator >= 0) {
                     val packageName = path.substring(0, separator)
                     val name = path.substring(separator + 1)
-                    program.files.filter { it.packageName == packageName }
-                        .flatMap { it.traits }
-                        .filter { it.name == name }
+                    program.files.filter { it.packageName == packageName }.forEach { other ->
+                        other.traits.forEach {
+                            if (it.name == name && isVisibleFrom(it.visibility, other, fileScope)) {
+                                visible.putIfAbsent(it.name, it)
+                            }
+                        }
+                    }
                 }
             }
-            imported.forEach { visible.putIfAbsent(it.name, it) }
         }
         return visible
     }
@@ -369,24 +399,37 @@ class TypeChecker {
             visible[name] = decl
         }
         program.files.filter { it.packageName == fileScope.packageName && it !== fileScope }
-            .forEach { other -> other.enums.forEach { add(it) } }
+            .forEach { other ->
+                other.enums.forEach {
+                    if (isVisibleFrom(it.visibility, other, fileScope)) add(it)
+                }
+            }
         fileScope.enums.forEach { add(it) }
         fileScope.imports.forEach { import ->
             val path = import.path
-            val imported = if (path.endsWith(".*")) {
+            if (path.endsWith(".*")) {
                 val packageName = path.removeSuffix(".*")
-                program.files.filter { it.packageName == packageName }.flatMap { it.enums }
+                program.files.filter { it.packageName == packageName }.forEach { other ->
+                    other.enums.forEach {
+                        if (it.name != null && isVisibleFrom(it.visibility, other, fileScope)) {
+                            visible.putIfAbsent(it.name, it)
+                        }
+                    }
+                }
             } else {
                 val separator = path.lastIndexOf('.')
-                if (separator < 0) emptyList() else {
+                if (separator >= 0) {
                     val packageName = path.substring(0, separator)
                     val name = path.substring(separator + 1)
-                    program.files.filter { it.packageName == packageName }
-                        .flatMap { it.enums }
-                        .filter { it.name == name }
+                    program.files.filter { it.packageName == packageName }.forEach { other ->
+                        other.enums.forEach {
+                            if (it.name == name && isVisibleFrom(it.visibility, other, fileScope)) {
+                                visible.putIfAbsent(it.name, it)
+                            }
+                        }
+                    }
                 }
             }
-            imported.forEach { if (it.name != null) visible.putIfAbsent(it.name, it) }
         }
         return visible
     }
@@ -1201,11 +1244,13 @@ class TypeChecker {
         val savedTraits = traitTypes
         val savedEnums = enumTypes
         val savedResolving = resolvingConstantsScope
+        val savedFile = currentFile
         scope = blockScope
         fileImports = fileScope.imports
         structTypes = structsByScope.getValue(fileScope)
         traitTypes = traitsByScope.getValue(fileScope)
         enumTypes = enumsByScope.getValue(fileScope)
+        currentFile = fileScope
         resolvingConstantsScope = fileScope
         return try {
             block()
@@ -1215,6 +1260,7 @@ class TypeChecker {
             structTypes = savedStructs
             traitTypes = savedTraits
             enumTypes = savedEnums
+            currentFile = savedFile
             resolvingConstantsScope = savedResolving
         }
     }
@@ -1228,17 +1274,19 @@ class TypeChecker {
         if (prog != null) {
             prog.files.filter { it.packageName == fileScope.packageName && it !== fileScope }
                 .forEach { other ->
-                    other.functions.forEach { fn -> registerFunction(s, fn, other.mangledPrefix) }
+                    other.functions
+                        .filter { isVisibleFrom(it.visibility, other, fileScope) }
+                        .forEach { fn -> registerFunction(s, fn, other.mangledPrefix) }
                 }
             fileScope.imports.forEach { import ->
                 if (!import.path.endsWith(".*")) {
                     val imported = import.path.substringAfterLast('.')
                     if (imported.isNotEmpty() && imported != import.path) {
-                        importResolver.resolveFunctions(imported, listOf(import), prog)
+                        importResolver.resolveFunctions(imported, listOf(import), prog, fileScope)
                             .forEach { registerFunction(s, it.decl, it.prefix) }
-                        importResolver.resolveStruct(imported, listOf(import), prog)
+                        importResolver.resolveStruct(imported, listOf(import), prog, fileScope)
                             ?.let { s.declare(imported, it) }
-                        importResolver.resolveEnum(imported, listOf(import), prog)
+                        importResolver.resolveEnum(imported, listOf(import), prog, fileScope)
                             ?.let { s.declare(imported, it) }
                     }
                 }
@@ -1263,21 +1311,27 @@ class TypeChecker {
         fileScope.globals.firstOrNull { it.name == name }?.let { return it to fileScope }
         val prog = program ?: return null
         prog.files.filter { it.packageName == fileScope.packageName && it !== fileScope }.forEach { other ->
-            other.globals.firstOrNull { it.name == name }?.let { return it to other }
+            other.globals.firstOrNull {
+                it.name == name && isVisibleFrom(it.visibility, other, fileScope)
+            }?.let { return it to other }
         }
         for (import in fileScope.imports) {
             val path = import.path
             if (path.endsWith(".*")) {
                 val pkg = path.removeSuffix(".*")
                 prog.files.filter { it.packageName == pkg }.forEach { other ->
-                    other.globals.firstOrNull { it.name == name }?.let { return it to other }
+                    other.globals.firstOrNull {
+                        it.name == name && isVisibleFrom(it.visibility, other, fileScope)
+                    }?.let { return it to other }
                 }
             } else {
                 val sep = path.lastIndexOf('.')
                 if (sep >= 0 && path.substring(sep + 1) == name) {
                     val pkg = path.substring(0, sep)
                     prog.files.filter { it.packageName == pkg }.forEach { other ->
-                        other.globals.firstOrNull { it.name == name }?.let { return it to other }
+                        other.globals.firstOrNull {
+                            it.name == name && isVisibleFrom(it.visibility, other, fileScope)
+                        }?.let { return it to other }
                     }
                 }
             }
@@ -1706,6 +1760,7 @@ class TypeChecker {
         val globals = Scope()
         scope = globals
         currentPackage = fileScope.packageName
+        currentFile = fileScope
         fileImports = fileScope.imports
         structTypes = visibleStructs(fileScope, program)
         traitTypes = visibleTraits(fileScope, program)
@@ -1725,10 +1780,10 @@ class TypeChecker {
         // without an import; one from another package is not.
         program.files.filter { it.packageName == fileScope.packageName && it !== fileScope }
             .forEach { other ->
-                other.functions.forEach { fn ->
+                other.functions.filter { isVisibleFrom(it.visibility, other, fileScope) }.forEach { fn ->
                     registerFunction(globals, fn, other.mangledPrefix)
                 }
-                other.globals.forEach { global ->
+                other.globals.filter { isVisibleFrom(it.visibility, other, fileScope) }.forEach { global ->
                     globals.declare(
                         global.name,
                         Symbol.DataSymbol(
@@ -1773,12 +1828,12 @@ class TypeChecker {
             // A trait is not a value and is not declared in the value scope;
             // it is resolved through [traitTypes] for impls.
             if (traitTypes.containsKey(imported)) return@forEach
-            val importedFns = importResolver.resolveFunctions(imported, listOf(import), program)
+            val importedFns = importResolver.resolveFunctions(imported, listOf(import), program, currentFile)
             if (importedFns.isNotEmpty()) {
                 importedFns.forEach { fnSym -> registerFunction(globals, fnSym.decl, fnSym.prefix) }
                 return@forEach
             }
-            val symbol = importResolver.resolve(imported, listOf(import), program)
+            val symbol = importResolver.resolve(imported, listOf(import), program, currentFile)
                 ?: throw SemaException("Cannot resolve import ${import.path}")
             globals.declare(imported, symbol)
         }
@@ -1788,9 +1843,10 @@ class TypeChecker {
         // are initialised before this file's, in command-line order.
         val constSoFar = LinkedHashMap<String, ConstValue>()
         program.files.filter { it.packageName == fileScope.packageName && it !== fileScope }
-            .flatMap { it.globals }
-            .forEach { global ->
-                global.constValue?.let { constSoFar[global.name] = it }
+            .forEach { other ->
+                other.globals
+                    .filter { isVisibleFrom(it.visibility, other, fileScope) }
+                    .forEach { global -> global.constValue?.let { constSoFar[global.name] = it } }
             }
         // An imported constant of another package: its value is known at
         // build time, so a global initialised from it folds to a literal.
@@ -1798,17 +1854,22 @@ class TypeChecker {
             val packageName = import.path.removeSuffix(".*").substringBeforeLast('.', "")
             if (packageName.isEmpty()) return@forEach
             if (import.path.endsWith(".*")) {
-                program.files.filter { it.packageName == packageName }
-                    .flatMap { it.globals }
-                    .filter { it.isConst || it.enumValue != null }
-                    .forEach { global ->
-                        val v = global.constValue ?: global.enumValue?.let { ConstValue.IntValue(it, global.type) }
-                        if (v != null) constSoFar[global.name] = v
-                    }
+                program.files.filter { it.packageName == packageName }.forEach { other ->
+                    other.globals
+                        .filter {
+                            (it.isConst || it.enumValue != null) &&
+                                isVisibleFrom(it.visibility, other, fileScope)
+                        }
+                        .forEach { global ->
+                            val v = global.constValue
+                                ?: global.enumValue?.let { ConstValue.IntValue(it, global.type) }
+                            if (v != null) constSoFar[global.name] = v
+                        }
+                }
                 return@forEach
             }
             val imported = import.path.substringAfterLast('.')
-            val symbol = importResolver.resolveGlobal(imported, listOf(import), program)
+            val symbol = importResolver.resolveGlobal(imported, listOf(import), program, currentFile)
             val dataSym = symbol as? Symbol.DataSymbol
             val value = dataSym?.constValue ?: dataSym?.enumValue?.let { ConstValue.IntValue(it, dataSym.type) }
             if (value != null) constSoFar[imported] = value
@@ -1822,18 +1883,22 @@ class TypeChecker {
         fileScope.functions.forEach { fn -> addConstFn(fn, fileScope.mangledPrefix) }
         program.files.filter { it.packageName == fileScope.packageName && it !== fileScope }
             .forEach { other ->
-                other.functions.forEach { fn -> addConstFn(fn, other.mangledPrefix) }
+                other.functions
+                    .filter { isVisibleFrom(it.visibility, other, fileScope) }
+                    .forEach { fn -> addConstFn(fn, other.mangledPrefix) }
             }
         fileScope.imports.forEach { import ->
             if (import.path.endsWith(".*")) {
                 val pkg = import.path.removeSuffix(".*")
                 program.files.filter { it.packageName == pkg }.forEach { other ->
-                    other.functions.forEach { fn -> addConstFn(fn, other.mangledPrefix) }
+                    other.functions
+                        .filter { isVisibleFrom(it.visibility, other, fileScope) }
+                        .forEach { fn -> addConstFn(fn, other.mangledPrefix) }
                 }
             } else {
                 val imported = import.path.substringAfterLast('.', "")
                 if (imported.isNotEmpty() && imported != import.path) {
-                    importResolver.resolveFunctions(imported, listOf(import), program)
+                    importResolver.resolveFunctions(imported, listOf(import), program, currentFile)
                         .forEach { addConstFn(it.decl, it.prefix) }
                 }
             }
@@ -2164,10 +2229,12 @@ class TypeChecker {
         val savedStructs = structTypes
         val savedTraits = traitTypes
         val savedEnums = enumTypes
+        val savedFile = currentFile
         val savedBorrowDepth = currentBorrowDepth
         val savedLambdas = activeLambdas.toList()
         try {
             if (ownerScope != null) {
+                currentFile = ownerScope
                 fileImports = ownerScope.imports
                 structTypes = LinkedHashMap(structsByScope.getValue(ownerScope)).apply {
                     savedStructs.forEach { (k, v) -> putIfAbsent(k, v) }
@@ -2196,6 +2263,7 @@ class TypeChecker {
             structTypes = savedStructs
             traitTypes = savedTraits
             enumTypes = savedEnums
+            currentFile = savedFile
         }
         return Symbol.FunSymbol(mono, ownerPrefix)
     }
@@ -3546,11 +3614,11 @@ class TypeChecker {
         val wildcardFns = if (wildcardImports.isEmpty()) {
             emptyList()
         } else {
-            importResolver.resolveFunctions(name, wildcardImports, program)
+            importResolver.resolveFunctions(name, wildcardImports, program, currentFile)
         }
         if (symbol != null && wildcardFns.isEmpty()) return symbol
         if (symbol == null) {
-            return importResolver.resolve(name, fileImports, program)
+            return importResolver.resolve(name, fileImports, program, currentFile)
         }
         val combined = mutableListOf<Symbol.FunSymbol>()
         val seen = java.util.Collections.newSetFromMap(
