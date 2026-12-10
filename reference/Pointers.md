@@ -74,7 +74,7 @@ fun main() {
 **`Drop` and exit order:**
 
 - `impl T : Drop { fun drop() { ... } }` is required. `Drop` is declared in
-  `../stdlib/wolin/heap.wtk`. The compiler resolves the concrete impl statically
+  `../stdlib/wolin/heap.kt`. The compiler resolves the concrete impl statically
   and emits a direct call to `T.drop`, never a vtable call.
 - At every scope exit the compiler emits a null test, then `drop()`, then
   `heapFree(handle)`. Exits include fallthrough, `return`, `break`,
@@ -138,5 +138,5 @@ fun main() {
   drop's null test skips both the `drop` call and `heapFree`. Recoverable OOM
   would require a future `own T?`.
 
-See `../examples/own.wtk` for early-return and loop-break cleanup, a mutable
+See `../examples/own.kt` for early-return and loop-break cleanup, a mutable
 borrow, moves, reassignment, and the final `heapBytesUsed() == 0` check.

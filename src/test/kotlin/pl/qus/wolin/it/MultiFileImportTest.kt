@@ -18,9 +18,9 @@ class MultiFileImportTest {
     @Test fun `an imported global of another package is visible`() {
         val bytes = runProgramFiles(
             listOf(
-                SourceFile("lib.wtk", "package lib\nvar shared: ubyte = 7"),
+                SourceFile("lib.kt", "package lib\nvar shared: ubyte = 7"),
                 SourceFile(
-                    "app.wtk",
+                    "app.kt",
                     "package app\nimport lib.shared\nfun main() {\n" +
                         "    var out: ubyte^0x400 = 0\n" +
                         "    out = shared\n" +
@@ -35,9 +35,9 @@ class MultiFileImportTest {
     @Test fun `an imported struct type is visible`() {
         val bytes = runProgramFiles(
             listOf(
-                SourceFile("lib.wtk", "package lib\nstruct P { var x: ubyte; var y: ubyte }"),
+                SourceFile("lib.kt", "package lib\nstruct P { var x: ubyte; var y: ubyte }"),
                 SourceFile(
-                    "app.wtk",
+                    "app.kt",
                     "package app\nimport lib.P\n" +
                         "var p: P\n" +
                         "fun main() {\n" +
@@ -56,7 +56,7 @@ class MultiFileImportTest {
         val bytes = runProgramFiles(
             listOf(
                 SourceFile(
-                    "lib.wtk",
+                    "lib.kt",
                     """
                     package lib
                     enum IoErr { OK, NOT_OPEN = 3 }
@@ -64,7 +64,7 @@ class MultiFileImportTest {
                     """.trimIndent(),
                 ),
                 SourceFile(
-                    "app.wtk",
+                    "app.kt",
                     """
                     package app
                     import lib.IoErr

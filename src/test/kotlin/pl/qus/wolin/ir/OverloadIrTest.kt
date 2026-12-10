@@ -10,7 +10,7 @@ import kotlin.test.assertTrue
 /** LLVM IR emission for overloaded free functions, inherent methods, trait methods, and foreign declarations. */
 class OverloadIrTest {
     private fun ir(src: String): String =
-        CompilerPipeline().compileToIr(src.trimIndent(), "t.wtk")
+        CompilerPipeline().compileToIr(src.trimIndent(), "t.kt")
 
     @Test fun `overloaded free functions emit distinct mangled symbols and calls`() {
         val out = ir(
@@ -84,7 +84,7 @@ class OverloadIrTest {
         val program = ProgramBuilder().build(
             listOf(
                 SourceFile(
-                    "lib.wtk",
+                    "lib.kt",
                     """
                     package lib
                     fun calc(x: ubyte): ubyte { return x + 1 }
@@ -92,7 +92,7 @@ class OverloadIrTest {
                     """.trimIndent(),
                 ),
                 SourceFile(
-                    "app.wtk",
+                    "app.kt",
                     """
                     package app
                     import lib.calc

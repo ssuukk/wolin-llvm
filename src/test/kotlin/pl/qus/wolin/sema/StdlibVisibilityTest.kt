@@ -20,12 +20,12 @@ class StdlibVisibilityTest {
 
     private fun compileWithStdlib(vararg stdlibPaths: String, user: String): Ast.Program =
         ProgramBuilder().build(
-            stdlib(*stdlibPaths) + SourceFile("user.wtk", "package app\n$user"),
+            stdlib(*stdlibPaths) + SourceFile("user.kt", "package app\n$user"),
         )
 
     @Test fun `documented heap API is public from another package`() {
         compileWithStdlib(
-            "stdlib/wolin/heap.wtk",
+            "stdlib/wolin/heap.kt",
             user = "import wolin.heapAlloc\nfun f() { val p: uword = heapAlloc(4) }",
         )
     }
@@ -33,7 +33,7 @@ class StdlibVisibilityTest {
     @Test fun `heap internals are hidden from another package`() {
         assertFailsWith<SemaException> {
             compileWithStdlib(
-                "stdlib/wolin/heap.wtk",
+                "stdlib/wolin/heap.kt",
                 user = "import wolin.rdByte\nfun f() { val b: ubyte = rdByte(0) }",
             )
         }
@@ -41,8 +41,8 @@ class StdlibVisibilityTest {
 
     @Test fun `documented io API is public`() {
         compileWithStdlib(
-            "stdlib/c64/kernal.wtk", "stdlib/wolin/mem.wtk",
-            "stdlib/wolin/string.wtk", "stdlib/wolin/io.wtk",
+            "stdlib/c64/kernal.kt", "stdlib/wolin/mem.kt",
+            "stdlib/wolin/string.kt", "stdlib/wolin/io.kt",
             user = "import wolin.*\nfun f() { var s: File; s.open(IoDevice.DISK, SecondaryAddr.DATA, \"x\") }",
         )
     }
@@ -50,8 +50,8 @@ class StdlibVisibilityTest {
     @Test fun `io internals are hidden`() {
         assertFailsWith<SemaException> {
             compileWithStdlib(
-                "stdlib/c64/kernal.wtk", "stdlib/wolin/mem.wtk",
-                "stdlib/wolin/string.wtk", "stdlib/wolin/io.wtk",
+                "stdlib/c64/kernal.kt", "stdlib/wolin/mem.kt",
+                "stdlib/wolin/string.kt", "stdlib/wolin/io.kt",
                 user = "import wolin.ioAllocLfn\nfun f() { val l: ubyte = ioAllocLfn() }",
             )
         }
@@ -59,9 +59,9 @@ class StdlibVisibilityTest {
 
     @Test fun `documented meatloaf API is public`() {
         compileWithStdlib(
-            "stdlib/c64/kernal.wtk", "stdlib/wolin/mem.wtk",
-            "stdlib/wolin/string.wtk", "stdlib/wolin/io.wtk",
-            "stdlib/util/meatloaf.wtk",
+            "stdlib/c64/kernal.kt", "stdlib/wolin/mem.kt",
+            "stdlib/wolin/string.kt", "stdlib/wolin/io.kt",
+            "stdlib/util/meatloaf.kt",
             user = "import wolin.*\nfun f() { var h: HttpClient; h.open(IoDevice.DISK, \"https://example.com\") }",
         )
     }
@@ -69,9 +69,9 @@ class StdlibVisibilityTest {
     @Test fun `meatloaf internals are hidden`() {
         assertFailsWith<SemaException> {
             compileWithStdlib(
-                "stdlib/c64/kernal.wtk", "stdlib/wolin/mem.wtk",
-                "stdlib/wolin/string.wtk", "stdlib/wolin/io.wtk",
-                "stdlib/util/meatloaf.wtk",
+                "stdlib/c64/kernal.kt", "stdlib/wolin/mem.kt",
+                "stdlib/wolin/string.kt", "stdlib/wolin/io.kt",
+                "stdlib/util/meatloaf.kt",
                 user = "import wolin.*\nfun f() { var h: HttpClient; h.sendCmd(\"m\") }",
             )
         }

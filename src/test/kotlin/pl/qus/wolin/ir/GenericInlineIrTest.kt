@@ -7,7 +7,7 @@ import pl.qus.wolin.driver.SourceFile
 import kotlin.test.assertTrue
 
 class GenericInlineIrTest {
-    private fun ir(src: String): String = CompilerPipeline().compileToIr(src, "t.wtk")
+    private fun ir(src: String): String = CompilerPipeline().compileToIr(src, "t.kt")
 
     @Test fun `generic inline fun with T^ view splices direct volatile memory ops with zero closure cell`() {
         val out = ir("""
@@ -41,14 +41,14 @@ class GenericInlineIrTest {
         val program = ProgramBuilder().build(
             listOf(
                 SourceFile(
-                    "lib.wtk",
+                    "lib.kt",
                     """
                     package lib
                     inline fun <T> twiceSize(): uword { return sizeOf<T>() * 2 }
                     """.trimIndent(),
                 ),
                 SourceFile(
-                    "main.wtk",
+                    "main.kt",
                     """
                     package app
                     import lib.*
@@ -57,7 +57,7 @@ class GenericInlineIrTest {
                 ),
             ),
         )
-        val libFile = program.files.first { it.fileName == "lib.wtk" }
+        val libFile = program.files.first { it.fileName == "lib.kt" }
         val libProgram = pl.qus.wolin.ast.Ast.Program(
             globals = libFile.globals,
             functions = libFile.functions + libFile.monomorphizedFunctions,

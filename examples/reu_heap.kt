@@ -1,4 +1,4 @@
-// reu_heap.wtk - 24-bit REU heap with `sizeOf`, `reuAllocInit`, `reuForEach`,
+// reu_heap.kt - 24-bit REU heap with `sizeOf`, `reuAllocInit`, `reuForEach`,
 // `reuForEachWrite`, `reuRead`, and `reuWrite`.
 //
 // Run in VICE with REU enabled:

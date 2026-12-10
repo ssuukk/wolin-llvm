@@ -12,14 +12,14 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
- * Tests `stdlib/wolin/input.wtk` (`wolin.waitKey` and `wolin.inputLine`)
+ * Tests `stdlib/wolin/input.kt` (`wolin.waitKey` and `wolin.inputLine`)
  * both at the IR level and on the real 6502 under VICE.
  */
 class InputTest {
 
     @Test fun `input stdlib compiles and calls kernal getin`() {
         val dir = Files.createTempDirectory("wolinc-input-ir")
-        val main = dir.resolve("main.wtk")
+        val main = dir.resolve("main.kt")
         main.writeText(
             "package app\n" +
                 "import wolin.waitKey\n" +
@@ -39,17 +39,17 @@ class InputTest {
         try {
             val llFiles = compileToPrgFile(
                 listOf(
-                    stdlib.resolve("c64/kernal.wtk"),
-                    stdlib.resolve("c64/petscii.wtk"),
-                    stdlib.resolve("wolin/screen.wtk"),
-                    stdlib.resolve("wolin/input.wtk"),
+                    stdlib.resolve("c64/kernal.kt"),
+                    stdlib.resolve("c64/petscii.kt"),
+                    stdlib.resolve("wolin/screen.kt"),
+                    stdlib.resolve("wolin/input.kt"),
                     main,
                 ),
                 dir.resolve("out.prg").toAbsolutePath(),
                 sdk,
                 workDir,
             )
-            check(llFiles != null) { "input.wtk failed to compile" }
+            check(llFiles != null) { "input.kt failed to compile" }
             val inputIr = llFiles[3].toFile().readText()
             assertTrue(inputIr.contains("define i8 @\"wolin.input.waitKey\$\""), inputIr)
             assertTrue(inputIr.contains("call i8 @\"c64.kernal.kernal.getin\$\"()"), inputIr)
@@ -60,7 +60,7 @@ class InputTest {
 
     @Test fun `inputLine compiles and calls kernal getin and plot`() {
         val dir = Files.createTempDirectory("wolinc-input-line-ir")
-        val main = dir.resolve("main.wtk")
+        val main = dir.resolve("main.kt")
         main.writeText(
             "package app\n" +
                 "import wolin.inputLine\n" +
@@ -81,10 +81,10 @@ class InputTest {
         try {
             val llFiles = compileToPrgFile(
                 listOf(
-                    stdlib.resolve("c64/kernal.wtk"),
-                    stdlib.resolve("c64/petscii.wtk"),
-                    stdlib.resolve("wolin/screen.wtk"),
-                    stdlib.resolve("wolin/input.wtk"),
+                    stdlib.resolve("c64/kernal.kt"),
+                    stdlib.resolve("c64/petscii.kt"),
+                    stdlib.resolve("wolin/screen.kt"),
+                    stdlib.resolve("wolin/input.kt"),
                     main,
                 ),
                 dir.resolve("out.prg").toAbsolutePath(),
@@ -216,7 +216,7 @@ class InputTest {
 
     private fun runInputProgramWithKeys(body: String, keys: ByteArray): Pair<ByteArray, ByteArray> {
         val dir = Files.createTempDirectory("wolinc-input-it")
-        val main = dir.resolve("main.wtk")
+        val main = dir.resolve("main.kt")
         main.writeText(
             "package app\n" +
                 "import wolin.waitKey\n" +
@@ -226,8 +226,8 @@ class InputTest {
                 "}\n",
         )
         val stdlib = Path.of("stdlib")
-        check(stdlib.resolve("c64/kernal.wtk").exists()) { "stdlib/c64/kernal.wtk is missing" }
-        check(stdlib.resolve("wolin/input.wtk").exists()) { "stdlib/wolin/input.wtk is missing" }
+        check(stdlib.resolve("c64/kernal.kt").exists()) { "stdlib/c64/kernal.kt is missing" }
+        check(stdlib.resolve("wolin/input.kt").exists()) { "stdlib/wolin/input.kt is missing" }
         val output = dir.resolve("out.prg").toAbsolutePath()
         val sdk = SdkLocator.locate(
             env = System.getenv(),
@@ -237,10 +237,10 @@ class InputTest {
         try {
             val linked = compileToPrgFile(
                 listOf(
-                    stdlib.resolve("c64/kernal.wtk"),
-                    stdlib.resolve("c64/petscii.wtk"),
-                    stdlib.resolve("wolin/screen.wtk"),
-                    stdlib.resolve("wolin/input.wtk"),
+                    stdlib.resolve("c64/kernal.kt"),
+                    stdlib.resolve("c64/petscii.kt"),
+                    stdlib.resolve("wolin/screen.kt"),
+                    stdlib.resolve("wolin/input.kt"),
                     main,
                 ),
                 output,
@@ -260,7 +260,7 @@ class InputTest {
         afterFeedMillis: Long = 1_000L,
     ): ByteArray {
         val dir = Files.createTempDirectory("wolinc-input-line-it")
-        val main = dir.resolve("main.wtk")
+        val main = dir.resolve("main.kt")
         main.writeText(
             "package app\n" +
                 "import wolin.println\n" +
@@ -273,9 +273,9 @@ class InputTest {
                 "}\n",
         )
         val stdlib = Path.of("stdlib")
-        check(stdlib.resolve("c64/kernal.wtk").exists()) { "stdlib/c64/kernal.wtk is missing" }
-        check(stdlib.resolve("wolin/screen.wtk").exists()) { "stdlib/wolin/screen.wtk is missing" }
-        check(stdlib.resolve("wolin/input.wtk").exists()) { "stdlib/wolin/input.wtk is missing" }
+        check(stdlib.resolve("c64/kernal.kt").exists()) { "stdlib/c64/kernal.kt is missing" }
+        check(stdlib.resolve("wolin/screen.kt").exists()) { "stdlib/wolin/screen.kt is missing" }
+        check(stdlib.resolve("wolin/input.kt").exists()) { "stdlib/wolin/input.kt is missing" }
         val output = dir.resolve("out.prg").toAbsolutePath()
         val sdk = SdkLocator.locate(
             env = System.getenv(),
@@ -285,10 +285,10 @@ class InputTest {
         try {
             val linked = compileToPrgFile(
                 listOf(
-                    stdlib.resolve("c64/kernal.wtk"),
-                    stdlib.resolve("c64/petscii.wtk"),
-                    stdlib.resolve("wolin/screen.wtk"),
-                    stdlib.resolve("wolin/input.wtk"),
+                    stdlib.resolve("c64/kernal.kt"),
+                    stdlib.resolve("c64/petscii.kt"),
+                    stdlib.resolve("wolin/screen.kt"),
+                    stdlib.resolve("wolin/input.kt"),
                     main,
                 ),
                 output,

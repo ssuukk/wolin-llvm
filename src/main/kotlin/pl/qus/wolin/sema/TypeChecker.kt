@@ -5281,7 +5281,7 @@ class TypeChecker {
         }
         if (heapClosureRuntime == null) {
             heapClosureRuntime = resolveHeapClosureRuntimeOrNull()
-                ?: throw SemaException("freeClosure requires stdlib/wolin/heap.wtk (missing wolin.__closureFreeEnv)", expr.line)
+                ?: throw SemaException("freeClosure requires stdlib/wolin/heap.kt (missing wolin.__closureFreeEnv)", expr.line)
         }
         currentCheckingFun?.let { freeClosureUsers.add(it) }
         return Types.unit.also { expr.type = it }
@@ -5518,7 +5518,7 @@ class TypeChecker {
             }
         }
         val rt = heapClosureRuntime ?: resolveHeapClosureRuntimeOrNull()
-            ?: throw SemaException("Capturing lambda cannot $reason (requires stdlib/wolin/heap.wtk)")
+            ?: throw SemaException("Capturing lambda cannot $reason (requires stdlib/wolin/heap.kt)")
         heapClosureRuntime = rt
         currentCheckingFun?.let { closureHeapUsers.add(it) }
 

@@ -53,7 +53,7 @@ class AddressPointerItTest {
 
     @Test fun `stdlib peek, poke, peekWord, and pokeWord work via inline functions`() {
         val dir = Files.createTempDirectory("wolinc-mem-it")
-        val main = dir.resolve("main.wtk")
+        val main = dir.resolve("main.kt")
         main.writeText("""
             package app
             import wolin.peek
@@ -78,7 +78,7 @@ class AddressPointerItTest {
         )
         val workDir = Files.createTempDirectory("wolinc-mem-it-ir")
         val bytes = try {
-            compileToPrgFile(listOf(Path.of("stdlib/wolin/mem.wtk"), main), output, sdk, workDir)
+            compileToPrgFile(listOf(Path.of("stdlib/wolin/mem.kt"), main), output, sdk, workDir)
                 ?: error("failed to compile mem test")
             ViceRunner().run(output, 0x0400, 0x040F)
         } finally {

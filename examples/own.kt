@@ -1,4 +1,4 @@
-// own.wtk - owning pointers (own T), borrows (T^), and automatic Drop.
+// own.kt - owning pointers (own T), borrows (T^), and automatic Drop.
 //
 // Run in VICE:
 //   x64sc -autostart examples/own.prg

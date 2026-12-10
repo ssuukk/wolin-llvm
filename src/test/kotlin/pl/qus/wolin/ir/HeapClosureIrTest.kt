@@ -18,11 +18,11 @@ class HeapClosureIrTest {
     private fun irForMain(src: String): String {
         val program = ProgramBuilder().build(
             listOf(
-                SourceFile("heap.wtk", heapStub),
-                SourceFile("main.wtk", src),
+                SourceFile("heap.kt", heapStub),
+                SourceFile("main.kt", src),
             ),
         )
-        val mainFile = program.files.first { it.fileName == "main.wtk" }
+        val mainFile = program.files.first { it.fileName == "main.kt" }
         val mainProgram = pl.qus.wolin.ast.Ast.Program(
             globals = mainFile.globals,
             functions = mainFile.functions + mainFile.monomorphizedFunctions,

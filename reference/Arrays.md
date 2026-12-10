@@ -139,7 +139,7 @@ val frame2: ubyte[] = incbin("sprites.bin", 64, 64)          // 64-byte subrange
 - **Raw binary (no PETSCII conversion).** Bytes are read verbatim from disk.
   The path string itself is also treated as raw ASCII (no PETSCII case swap).
 - **Relative path resolution.** Relative paths resolve against the
-  directory containing the `.wtk` source file that writes `incbin(...)`.
+  directory containing the `.kt` source file that writes `incbin(...)`.
 - **Size inference (`ubyte[]` or omitted type).** Declaring `const val D:
   ubyte[] = incbin(...)`, `val d = incbin(...)`, or `var s: ubyte[]^0x2000
   = incbin(...)` infers `ubyte[ubyte, N]` for `N <= 256` or `ubyte[uword,

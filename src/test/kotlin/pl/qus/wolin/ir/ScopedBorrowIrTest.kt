@@ -32,11 +32,11 @@ class ScopedBorrowIrTest {
     private fun irForMain(src: String): String {
         val program = ProgramBuilder().build(
             listOf(
-                SourceFile("reu_heap.wtk", runtimeStub),
-                SourceFile("main.wtk", src),
+                SourceFile("reu_heap.kt", runtimeStub),
+                SourceFile("main.kt", src),
             ),
         )
-        val mainFile = program.files.first { it.fileName == "main.wtk" }
+        val mainFile = program.files.first { it.fileName == "main.kt" }
         return ModuleEmitter().emitFile(program, mainFile.mangledPrefix)
     }
 

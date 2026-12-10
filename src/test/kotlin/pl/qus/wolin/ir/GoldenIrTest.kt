@@ -14,15 +14,15 @@ class GoldenIrTest {
     @ParameterizedTest
     @ValueSource(strings = ["add_ubyte", "global_const", "while_counter", "when_subject", "prefix_postfix", "array_init"])
     fun emitsExpectedIr(name: String) {
-        val src = javaClass.getResource("/golden/$name.wtk")!!.readText()
-        val ir = CompilerPipeline().compileToIr(src, "t.wtk")
+        val src = javaClass.getResource("/golden/$name.kt")!!.readText()
+        val ir = CompilerPipeline().compileToIr(src, "t.kt")
         val expected = javaClass.getResource("/golden/$name.ll")!!.readText()
         assertEquals(expected.trim(), ir.trim())
     }
 
     @Test fun `a fixed address variable emits no storage`() {
-        val src = javaClass.getResource("/golden/fixed_address_var.wtk")!!.readText()
-        val ir = CompilerPipeline().compileToIr(src, "t.wtk")
+        val src = javaClass.getResource("/golden/fixed_address_var.kt")!!.readText()
+        val ir = CompilerPipeline().compileToIr(src, "t.kt")
         assertFalse(ir.contains("@border"), "fixed-address vars must not allocate storage:\n$ir")
         assertTrue(ir.contains("inttoptr (i64 53280 to i8*)"), ir)
     }
@@ -35,7 +35,7 @@ class GoldenIrTest {
                 return r
             }
         """.trimIndent()
-        val ir = CompilerPipeline().compileToIr(src, "t.wtk")
+        val ir = CompilerPipeline().compileToIr(src, "t.kt")
         assertTrue(ir.contains("load volatile i8"), ir)
     }
 
@@ -48,7 +48,7 @@ class GoldenIrTest {
                 return r
             }
         """.trimIndent()
-        val ir = CompilerPipeline().compileToIr(src, "t.wtk")
+        val ir = CompilerPipeline().compileToIr(src, "t.kt")
         assertTrue(ir.contains("inttoptr i64 1024 to i8*"), ir)
         assertTrue(ir.contains("store volatile i8"), ir)
         assertEquals(1, Regex("alloca").findAll(ir).count(), "only r takes a stack slot:\n$ir")
@@ -72,7 +72,7 @@ class GoldenIrTest {
                 }
             }
         """.trimIndent()
-        val ir = CompilerPipeline().compileToIr(src, "t.wtk")
+        val ir = CompilerPipeline().compileToIr(src, "t.kt")
         // the statement after the first when must have been emitted into a live block
         assertTrue(ir.contains("add i8"), "statement after the else-only when is missing:\n$ir")
         // every branch target must name a block that actually exists
@@ -92,7 +92,7 @@ class GoldenIrTest {
                 return c
             }
         """.trimIndent()
-        val ir = CompilerPipeline().compileToIr(src, "t.wtk")
+        val ir = CompilerPipeline().compileToIr(src, "t.kt")
         assertTrue(ir.contains("xor i8"), ir)
     }
 
@@ -101,7 +101,7 @@ class GoldenIrTest {
             var c: ubyte = 0x0F xor 0xF0
             fun main() { while (true) {} }
         """.trimIndent()
-        val ir = CompilerPipeline().compileToIr(src, "t.wtk")
+        val ir = CompilerPipeline().compileToIr(src, "t.kt")
         assertTrue(ir.contains("i8 255"), "the folded xor must be the bitwise result:\n$ir")
     }
 
@@ -117,7 +117,7 @@ class GoldenIrTest {
                 return x.toUword() + y - z.toUbyte().toUword()
             }
         """.trimIndent()
-        val ir = CompilerPipeline().compileToIr(src, "t.wtk")
+        val ir = CompilerPipeline().compileToIr(src, "t.kt")
         assertTrue(ir.contains("sext i8"), "sign extension missing:\n$ir")
         assertTrue(ir.contains("zext i8"), "zero extension missing:\n$ir")
         assertTrue(ir.contains("trunc i16"), "truncation missing:\n$ir")
@@ -131,7 +131,7 @@ class GoldenIrTest {
                 x := m
             }
         """.trimIndent()
-        val ir = CompilerPipeline().compileToIr(src, "t.wtk")
+        val ir = CompilerPipeline().compileToIr(src, "t.kt")
         assertTrue(ir.contains("trunc i16"), "the mask must be truncated:\n$ir")
         assertFalse(ir.contains("zext i16"), "the mask must not be widened:\n$ir")
     }
@@ -142,7 +142,7 @@ class GoldenIrTest {
             var w: word = b.toWord()
             fun main() { while (true) {} }
         """.trimIndent()
-        val ir = CompilerPipeline().compileToIr(src, "t.wtk")
+        val ir = CompilerPipeline().compileToIr(src, "t.kt")
         assertTrue(ir.contains("i16 -1"), "the folded global must be the sign extension:\n$ir")
     }
 
@@ -152,7 +152,7 @@ class GoldenIrTest {
             var u: uword = b.toUbyte().toUword()
             fun main() { while (true) {} }
         """.trimIndent()
-        val ir = CompilerPipeline().compileToIr(src, "t.wtk")
+        val ir = CompilerPipeline().compileToIr(src, "t.kt")
         assertTrue(ir.contains("i16 255"), "the folded chain must be the zero extension:\n$ir")
     }
 
@@ -162,7 +162,7 @@ class GoldenIrTest {
             var b: byte = w.toByte()
             fun main() { while (true) {} }
         """.trimIndent()
-        val ir = CompilerPipeline().compileToIr(src, "t.wtk")
+        val ir = CompilerPipeline().compileToIr(src, "t.kt")
         assertTrue(ir.contains("i8 44"), "the folded narrowing must truncate:\n$ir")
     }
 
@@ -174,7 +174,7 @@ class GoldenIrTest {
                 return b.toFloat() + u.toFloat()
             }
         """.trimIndent()
-        val ir = CompilerPipeline().compileToIr(src, "t.wtk")
+        val ir = CompilerPipeline().compileToIr(src, "t.kt")
         assertTrue(ir.contains("sitofp i8"), "signed integer conversion missing:\n$ir")
         assertTrue(ir.contains("uitofp i8"), "unsigned integer conversion missing:\n$ir")
     }
@@ -186,7 +186,7 @@ class GoldenIrTest {
                 return x.toUbyte()
             }
         """.trimIndent()
-        val ir = CompilerPipeline().compileToIr(src, "t.wtk")
+        val ir = CompilerPipeline().compileToIr(src, "t.kt")
         assertTrue(ir.contains("fcmp uno float"), "NaN check missing:\n$ir")
         assertTrue(ir.contains("fcmp oge float"), "high clamp missing:\n$ir")
         assertTrue(ir.contains("fptoui float"), "unsigned conversion missing:\n$ir")
@@ -200,7 +200,7 @@ class GoldenIrTest {
                 return x.toDword()
             }
         """.trimIndent()
-        val ir = CompilerPipeline().compileToIr(src, "t.wtk")
+        val ir = CompilerPipeline().compileToIr(src, "t.kt")
         assertTrue(ir.contains("fptosi float"), ir)
         assertTrue(ir.contains("i32 2147483647"), "exact maximum select missing:\n$ir")
     }
@@ -214,7 +214,7 @@ class GoldenIrTest {
             var wide: uword = 40000.0.toUword()
             fun main() { while (true) {} }
         """.trimIndent()
-        val ir = CompilerPipeline().compileToIr(src, "t.wtk")
+        val ir = CompilerPipeline().compileToIr(src, "t.kt")
         assertTrue(ir.contains("float 200.0"), "integer-to-float fold missing:\n$ir")
         assertTrue(ir.contains("i8 3"), "fractional truncation missing:\n$ir")
         assertTrue(ir.contains("i8 255"), "saturation missing:\n$ir")
@@ -229,7 +229,7 @@ class GoldenIrTest {
             var mid: udword = 3000000000.0.toUdword()
             fun main() { while (true) {} }
         """.trimIndent()
-        val ir = CompilerPipeline().compileToIr(src, "t.wtk")
+        val ir = CompilerPipeline().compileToIr(src, "t.kt")
         assertTrue(ir.contains("i32 2147483647"), "signed maximum missing:\n$ir")
         assertTrue(ir.contains("i32 4294967295"), "unsigned maximum missing:\n$ir")
         assertTrue(ir.contains("i32 3000000000"), "unsigned in-range fold missing:\n$ir")
@@ -242,7 +242,7 @@ class GoldenIrTest {
             }
             fun main() { while (true) {} }
         """.trimIndent()
-        val ir = CompilerPipeline().compileToIr(src, "t.wtk")
+        val ir = CompilerPipeline().compileToIr(src, "t.kt")
         assertTrue(ir.contains("sext i8"), "the conversion must sign-extend:\n$ir")
     }
 
@@ -276,7 +276,7 @@ class GoldenIrTest {
                 out@
             }
         """.trimIndent()
-        val ir = CompilerPipeline().compileToIr(src, "t.wtk")
+        val ir = CompilerPipeline().compileToIr(src, "t.kt")
         assertTrue(Regex("^out:\\s*$", RegexOption.MULTILINE).containsMatchIn(ir), "the label's block is missing:\n$ir")
         assertTrue(ir.contains("br label %out"), "the break must target the label's block:\n$ir")
         assertTargetsDefined(ir)
@@ -289,7 +289,7 @@ class GoldenIrTest {
                 b@
             }
         """.trimIndent()
-        val ir = CompilerPipeline().compileToIr(src, "t.wtk")
+        val ir = CompilerPipeline().compileToIr(src, "t.kt")
         assertTrue(Regex("^a:\\s*$", RegexOption.MULTILINE).containsMatchIn(ir), "the first label's block is missing:\n$ir")
         assertTrue(Regex("^b:\\s*$", RegexOption.MULTILINE).containsMatchIn(ir), "the second label's block is missing:\n$ir")
         assertTrue(ir.contains("br label %b"), "the first label must fall through to the second:\n$ir")
@@ -305,7 +305,7 @@ class GoldenIrTest {
                 return 6
             }
         """.trimIndent()
-        val ir = CompilerPipeline().compileToIr(src, "t.wtk")
+        val ir = CompilerPipeline().compileToIr(src, "t.kt")
         assertTrue(Regex("^x:\\s*$", RegexOption.MULTILINE).containsMatchIn(ir), "the dead label's block is missing:\n$ir")
         assertTargetsDefined(ir)
     }
@@ -317,7 +317,7 @@ class GoldenIrTest {
                 skip@
             }
         """.trimIndent()
-        val ir = CompilerPipeline().compileToIr(labelled, "t.wtk")
+        val ir = CompilerPipeline().compileToIr(labelled, "t.kt")
         assertTrue(
             ir.contains("attributes #0 = { \"interrupt\" }"),
             "a labelled return is in-function: the handler keeps its attribute:\n$ir",
@@ -328,7 +328,7 @@ class GoldenIrTest {
                 return@0xea31
             }
         """.trimIndent()
-        val ir2 = CompilerPipeline().compileToIr(address, "t.wtk")
+        val ir2 = CompilerPipeline().compileToIr(address, "t.kt")
         // A handler that allocates no stack frame needs no trampoline: the
         // KERNAL already saved A/X/Y, so a leaf function can tail-jump.
         assertFalse(ir2.contains(".__body"), ir2)
@@ -345,7 +345,7 @@ class GoldenIrTest {
                 return
             }
         """.trimIndent()
-        val ir = CompilerPipeline().compileToIr(mixed, "t.wtk")
+        val ir = CompilerPipeline().compileToIr(mixed, "t.kt")
         assertTrue(ir.contains("@\"t.h$.__irq_target\" = internal global i8 0"), ir)
         assertTrue(ir.contains("define internal void @\"t.h$.__body\"() #0"), ir)
         assertTrue(ir.contains("attributes #0 = { \"interrupt\" }"), ir)
@@ -363,7 +363,7 @@ class GoldenIrTest {
                 if (fast) return@0xea31
             }
         """.trimIndent()
-        val ir = CompilerPipeline().compileToIr(fallthrough, "t.wtk")
+        val ir = CompilerPipeline().compileToIr(fallthrough, "t.kt")
         assertTrue(ir.contains("@\"t.h$.__irq_target\" = internal global i8 0"), ir)
         assertTrue(ir.contains("store volatile i8 0, ptr @\"t.h$.__irq_target\""), ir)
         assertTrue(ir.contains("store volatile i8 1, ptr @\"t.h$.__irq_target\""), ir)
@@ -379,7 +379,7 @@ class GoldenIrTest {
                 return@0xea31
             }
         """.trimIndent()
-        val ir = CompilerPipeline().compileToIr(multi, "t.wtk")
+        val ir = CompilerPipeline().compileToIr(multi, "t.kt")
         assertTrue(ir.contains("@\"t.h$.__irq_target\" = internal global i8 0"), ir)
         assertTrue(ir.contains("jmp \$\$ea81"), ir)
         assertTrue(ir.contains("jmp \$\$ea31"), ir)
@@ -395,7 +395,7 @@ class GoldenIrTest {
                 }
             }
         """.trimIndent()
-        val ir = CompilerPipeline().compileToIr(src, "t.wtk")
+        val ir = CompilerPipeline().compileToIr(src, "t.kt")
         assertTrue(Regex("^loop:\\s*$", RegexOption.MULTILINE).containsMatchIn(ir), "the label's block is missing:\n$ir")
         assertTrue(ir.contains("br label %loop"), "break@loop must target the label's block:\n$ir")
         val cond = blockContaining(ir, "br i1")
@@ -412,7 +412,7 @@ class GoldenIrTest {
                 }
             }
         """.trimIndent()
-        val ir = CompilerPipeline().compileToIr(src, "t.wtk")
+        val ir = CompilerPipeline().compileToIr(src, "t.kt")
         val cond = blockContaining(ir, "br i1")
         assertTrue(cond != "top", "the label must not bind the loop:\n$ir")
         val thenLine = Regex("if\\.then:\\n(\\s+.*?)\\n").find(ir)!!.groupValues[1].trim()
@@ -429,7 +429,7 @@ class GoldenIrTest {
                 x@
             }
         """.trimIndent()
-        val e = assertFailsWith<IllegalStateException> { CompilerPipeline().compileToIr(src, "t.wtk") }
+        val e = assertFailsWith<IllegalStateException> { CompilerPipeline().compileToIr(src, "t.kt") }
         assertTrue(e.message.orEmpty().contains("must return a value"), "the expected error is missing, got: ${e.message}")
     }
 
@@ -441,7 +441,7 @@ class GoldenIrTest {
                 return if (true) { while (false) {}; 5 } else { 3 }
             }
         """.trimIndent()
-        val ir = CompilerPipeline().compileToIr(src, "t.wtk")
+        val ir = CompilerPipeline().compileToIr(src, "t.kt")
         assertTrue(ir.contains("[ 5, %end ]"), "the phi must name the loop's end block:\n$ir")
         assertFalse(ir.contains("[ 5, %if.then ]"), "the phi names a block that is not a predecessor:\n$ir")
         assertTargetsDefined(ir)
@@ -453,7 +453,7 @@ class GoldenIrTest {
                 return if (true) { p@; 5 } else { 3 }
             }
         """.trimIndent()
-        val ir = CompilerPipeline().compileToIr(src, "t.wtk")
+        val ir = CompilerPipeline().compileToIr(src, "t.kt")
         assertTrue(Regex("^p:\\s*$", RegexOption.MULTILINE).containsMatchIn(ir), "the label's block is missing:\n$ir")
         assertTrue(ir.contains("[ 5, %p ]"), "the phi must name the label's block:\n$ir")
         assertTargetsDefined(ir)
@@ -467,7 +467,7 @@ class GoldenIrTest {
                 }
             }
         """.trimIndent()
-        val ir = CompilerPipeline().compileToIr(src, "t.wtk")
+        val ir = CompilerPipeline().compileToIr(src, "t.kt")
         assertTrue(Regex("^q:\\s*$", RegexOption.MULTILINE).containsMatchIn(ir), "the label's block is missing:\n$ir")
         assertTrue(ir.contains("[ 7, %q ]"), "the phi must name the label's block:\n$ir")
         assertTargetsDefined(ir)
@@ -481,7 +481,7 @@ class GoldenIrTest {
                 return 9
             }
         """.trimIndent()
-        val ir = CompilerPipeline().compileToIr(src, "t.wtk")
+        val ir = CompilerPipeline().compileToIr(src, "t.kt")
         assertTrue(ir.contains("ret i8 3"), "the live branch's value is used:\n$ir")
         assertFalse(ir.contains("phi"), "the jumping branch must not contribute a phi incoming:\n$ir")
         assertTargetsDefined(ir)
@@ -494,7 +494,7 @@ class GoldenIrTest {
                 return x
             }
         """.trimIndent()
-        val ir = CompilerPipeline().compileToIr(src, "t.wtk")
+        val ir = CompilerPipeline().compileToIr(src, "t.kt")
         assertTrue(Regex("^y:\\s*$", RegexOption.MULTILINE).containsMatchIn(ir), "the label's block is missing:\n$ir")
         assertTrue(ir.contains("[ 5, %y ]"), "the phi must name the label's block:\n$ir")
         assertTargetsDefined(ir)
@@ -506,7 +506,7 @@ class GoldenIrTest {
                 return if (true) { break@p; p@ } else { }
             }
         """.trimIndent()
-        val ir = CompilerPipeline().compileToIr(src, "t.wtk")
+        val ir = CompilerPipeline().compileToIr(src, "t.kt")
         assertTrue(Regex("^p:\\s*$", RegexOption.MULTILINE).containsMatchIn(ir), "the trailing label's block is missing:\n$ir")
         assertTargetsDefined(ir)
     }
@@ -518,7 +518,7 @@ class GoldenIrTest {
                 return w == -1
             }
         """.trimIndent()
-        val ir = CompilerPipeline().compileToIr(src, "t.wtk")
+        val ir = CompilerPipeline().compileToIr(src, "t.kt")
         assertTrue(ir.contains("sub i16 0, 1"), ir)
     }
 
@@ -529,7 +529,7 @@ class GoldenIrTest {
             }
         """.trimIndent()
         val e = assertFailsWith<SemaException> {
-            CompilerPipeline().compileToIr(src, "t.wtk")
+            CompilerPipeline().compileToIr(src, "t.kt")
         }
         assertEquals("this when expression may not match any branch", e.message)
     }
@@ -540,7 +540,7 @@ class GoldenIrTest {
                 return b shl n
             }
         """.trimIndent()
-        val ir = CompilerPipeline().compileToIr(src, "t.wtk")
+        val ir = CompilerPipeline().compileToIr(src, "t.kt")
         assertTrue(ir.contains("and i8 %n, 7"), ir)
         assertTrue(ir.contains("shl i8 %b, %v0"), ir)
     }
@@ -552,7 +552,7 @@ class GoldenIrTest {
                 return b shr 3
             }
             """.trimIndent(),
-            "t.wtk",
+            "t.kt",
         )
         assertTrue(signed.contains("ashr i8 %b, %v0"), signed)
 
@@ -562,7 +562,7 @@ class GoldenIrTest {
                 return b shr 3
             }
             """.trimIndent(),
-            "t.wtk",
+            "t.kt",
         )
         assertTrue(unsigned.contains("lshr i8 %b, %v0"), unsigned)
     }
@@ -574,13 +574,13 @@ class GoldenIrTest {
                 return b ushr 1
             }
             """.trimIndent(),
-            "t.wtk",
+            "t.kt",
         )
         assertTrue(ir.contains("lshr i8 %b, %v0"), ir)
     }
 
     @Test fun `a shifted global initialiser folds to a constant`() {
-        val ir = CompilerPipeline().compileToIr("var G: uword = 0x0100 shl 4", "t.wtk")
+        val ir = CompilerPipeline().compileToIr("var G: uword = 0x0100 shl 4", "t.kt")
         assertTrue(ir.contains("@\"t.G\" = global i16 4096"), ir)
         assertFalse(ir.contains("store i16 4096"), "the folded global must not need a runtime store:\n$ir")
     }
@@ -592,7 +592,7 @@ class GoldenIrTest {
                 return a && (b == 0x0d || b == 0x0a)
             }
             """.trimIndent(),
-            "t.wtk",
+            "t.kt",
         )
         // The outer `&&` phi must reference the inner `||`'s merge block (`bb2`),
         // not `%short.true` (which branches into the inner `||` rather than `short.end`).

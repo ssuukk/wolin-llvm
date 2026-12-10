@@ -1,4 +1,4 @@
-// enums.wtk — simple enums: anonymous, named, bitmask expressions, and `: uword` enums.
+// enums.kt — simple enums: anonymous, named, bitmask expressions, and `: uword` enums.
 //
 // Build:
 //   make examples/enums.prg

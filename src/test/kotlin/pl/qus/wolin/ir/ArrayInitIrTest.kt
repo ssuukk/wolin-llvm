@@ -6,7 +6,7 @@ import kotlin.test.assertTrue
 
 class ArrayInitIrTest {
 
-    private fun ir(src: String): String = CompilerPipeline().compileToIr(src, "t.wtk")
+    private fun ir(src: String): String = CompilerPipeline().compileToIr(src, "t.kt")
 
     @Test fun `a data-section array from a list spells a constant array`() {
         val out = ir("var a: ubyte[ubyte] = [12, 13]\nfun main() { while (true) {} }")

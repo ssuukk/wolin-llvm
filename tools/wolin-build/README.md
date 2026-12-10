@@ -20,7 +20,7 @@ The output prints the written `.prg` path. The compiler also writes
 ## Config
 
 ```yaml
-name: main.wtk
+name: main.kt
 linker: ../../stdlib/link/c64-pinball.ld   # optional
 output: ../pinball.prg                     # optional
 ```

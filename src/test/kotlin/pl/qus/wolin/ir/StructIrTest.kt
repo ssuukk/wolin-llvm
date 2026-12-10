@@ -7,7 +7,7 @@ import kotlin.test.assertTrue
 /** Packed struct blobs, array strides, and field addressing. */
 class StructIrTest {
 
-    private fun ir(src: String): String = CompilerPipeline().compileToIr(src, "t.wtk")
+    private fun ir(src: String): String = CompilerPipeline().compileToIr(src, "t.kt")
 
     @Test fun `a global struct is a byte blob`() {
         val out = ir("struct P { var x: ubyte; var y: uword }\nvar p: P\nfun main() { while (true) {} }")

@@ -11,7 +11,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 /**
- * End-to-end 6502 execution tests for `stdlib/util/meatloaf.wtk`
+ * End-to-end 6502 execution tests for `stdlib/util/meatloaf.kt`
  * (`HttpClient` and `DosChannel`), exercising the full command/response
  * protocol through a custom `IoStream` mock on VICE.
  */
@@ -24,7 +24,7 @@ class MeatloafLibTest {
         rangeEnd: Int = 0xC2FF,
     ): ByteArray {
         val dir = Files.createTempDirectory("wolinc-meatloaf")
-        val main = dir.resolve("main.wtk")
+        val main = dir.resolve("main.kt")
         main.writeText(
             "package app\n" +
                 "import c64.kernal.*\n" +
@@ -36,13 +36,13 @@ class MeatloafLibTest {
                 "}\n",
         )
         val files = listOf(
-            Path.of("stdlib/c64/kernal.wtk"),
-            Path.of("stdlib/wolin/mem.wtk"),
-            Path.of("stdlib/wolin/string.wtk"),
-            Path.of("stdlib/wolin/io.wtk"),
-            Path.of("stdlib/util/json.wtk"),
-            Path.of("stdlib/c64/dos.wtk"),
-            Path.of("stdlib/util/meatloaf.wtk"),
+            Path.of("stdlib/c64/kernal.kt"),
+            Path.of("stdlib/wolin/mem.kt"),
+            Path.of("stdlib/wolin/string.kt"),
+            Path.of("stdlib/wolin/io.kt"),
+            Path.of("stdlib/util/json.kt"),
+            Path.of("stdlib/c64/dos.kt"),
+            Path.of("stdlib/util/meatloaf.kt"),
             main,
         )
         files.forEach { check(it.exists()) { "$it is missing" } }
@@ -54,7 +54,7 @@ class MeatloafLibTest {
         val workDir = Files.createTempDirectory("wolinc-meatloaf-ir")
         try {
             val linked = compileToPrgFile(files, output, sdk, workDir)
-            check(linked != null) { "program with meatloaf.wtk failed to compile" }
+            check(linked != null) { "program with meatloaf.kt failed to compile" }
             return ViceRunner().run(output, rangeStart, rangeEnd)
         } finally {
             workDir.toFile().deleteRecursively()

@@ -52,7 +52,7 @@ class StdlibTest {
      */
     private fun runStdlibProgram(body: String): ByteArray {
         val dir = Files.createTempDirectory("wolinc-stdlib")
-        val main = dir.resolve("main.wtk")
+        val main = dir.resolve("main.kt")
         main.writeText(
             "package app\n" +
                 "import wolin.print\n" +
@@ -62,8 +62,8 @@ class StdlibTest {
                 "}"
         )
         val stdlib = Path.of("stdlib")
-        check(stdlib.resolve("c64/kernal.wtk").exists()) { "stdlib/c64/kernal.wtk is missing" }
-        check(stdlib.resolve("wolin/screen.wtk").exists()) { "stdlib/wolin/screen.wtk is missing" }
+        check(stdlib.resolve("c64/kernal.kt").exists()) { "stdlib/c64/kernal.kt is missing" }
+        check(stdlib.resolve("wolin/screen.kt").exists()) { "stdlib/wolin/screen.kt is missing" }
         val output = dir.resolve("out.prg").toAbsolutePath()
         val sdk = SdkLocator.locate(
             env = System.getenv(),
@@ -72,7 +72,7 @@ class StdlibTest {
         val workDir = Files.createTempDirectory("wolinc-stdlib-ir")
         try {
             val linked = compileToPrgFile(
-                listOf(stdlib.resolve("c64/kernal.wtk"), stdlib.resolve("wolin/screen.wtk"), main),
+                listOf(stdlib.resolve("c64/kernal.kt"), stdlib.resolve("wolin/screen.kt"), main),
                 output, sdk, workDir,
             )
             check(linked != null) { "the program did not compile" }

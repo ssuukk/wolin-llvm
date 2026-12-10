@@ -5,7 +5,7 @@ import pl.qus.wolin.driver.CompilerPipeline
 import kotlin.test.assertTrue
 
 class CapturingLambdaIrTest {
-    private fun ir(src: String): String = CompilerPipeline().compileToIr(src, "t.wtk")
+    private fun ir(src: String): String = CompilerPipeline().compileToIr(src, "t.kt")
 
     @Test fun `typed function variables use 4-byte closure cells, env parameter, and named-function wrappers`() {
         val out = ir("""

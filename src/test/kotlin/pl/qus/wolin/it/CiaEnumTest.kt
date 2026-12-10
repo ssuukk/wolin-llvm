@@ -14,7 +14,7 @@ class CiaEnumTest {
 
     @Test fun `the stdlib enums write the CIA registers they name`() {
         val dir = Files.createTempDirectory("wolinc-cia-enum")
-        val app = dir.resolve("app.wtk")
+        val app = dir.resolve("app.kt")
         app.writeText(
             """
             package app
@@ -37,8 +37,8 @@ class CiaEnumTest {
             """.trimIndent()
         )
         val inputs = listOf(
-            Path.of("stdlib/c64/kernal.wtk"),
-            Path.of("stdlib/c64/cia.wtk"),
+            Path.of("stdlib/c64/kernal.kt"),
+            Path.of("stdlib/c64/cia.kt"),
             app,
         )
         val output = dir.resolve("out.prg").toAbsolutePath()

@@ -27,7 +27,7 @@ class ManglerTest {
     )
 
     @Test fun `file stems drop wolin and kotlin suffixes`() {
-        assertEquals("main", Mangler.fileStem("main.wtk"))
+        assertEquals("main", Mangler.fileStem("main.kt"))
         assertEquals("main", Mangler.fileStem("main.ktk"))
         assertEquals("main", Mangler.fileStem("main.kt"))
     }

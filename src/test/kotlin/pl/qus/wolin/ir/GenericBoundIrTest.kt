@@ -6,7 +6,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class GenericBoundIrTest {
-    private fun ir(src: String): String = CompilerPipeline().compileToIr(src, "t.wtk")
+    private fun ir(src: String): String = CompilerPipeline().compileToIr(src, "t.kt")
 
     @Test fun `a struct instantiation calls the bound method directly without a vtable`() {
         val out = ir(

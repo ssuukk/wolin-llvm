@@ -7,7 +7,7 @@ import kotlin.test.assertTrue
 
 class ForLoopIrTest {
 
-    private fun ir(src: String): String = CompilerPipeline().compileToIr(src, "t.wtk")
+    private fun ir(src: String): String = CompilerPipeline().compileToIr(src, "t.kt")
 
     @Test fun `inclusive ubyte loop to 255 checks equality before increment so it never wraps`() {
         val out = ir("""

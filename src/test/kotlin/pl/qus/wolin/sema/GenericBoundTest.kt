@@ -11,7 +11,7 @@ import kotlin.test.assertTrue
 
 class GenericBoundTest {
     private fun check(src: String): Ast.Program =
-        TypeChecker().check(AstBuilder().build(ParserFacade(Diagnostics()).parse(src, "t.wtk")!!))
+        TypeChecker().check(AstBuilder().build(ParserFacade(Diagnostics()).parse(src, "t.kt")!!))
 
     private fun rejects(src: String, fragment: String) {
         val e = assertThrows<SemaException> { check(src) }
@@ -119,7 +119,7 @@ class GenericBoundTest {
         val program = ProgramBuilder().build(
             listOf(
                 SourceFile(
-                    "main.wtk",
+                    "main.kt",
                     """
                     package app
                     import lib.*
@@ -131,7 +131,7 @@ class GenericBoundTest {
                     """.trimIndent(),
                 ),
                 SourceFile(
-                    "lib.wtk",
+                    "lib.kt",
                     """
                     package lib
                     trait Shape { fun area(): uword }

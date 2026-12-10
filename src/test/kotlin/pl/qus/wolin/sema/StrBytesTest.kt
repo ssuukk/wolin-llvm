@@ -10,7 +10,7 @@ import kotlin.test.assertTrue
 
 class StrBytesTest {
     private fun check(src: String): Ast.Program =
-        TypeChecker().check(AstBuilder().build(ParserFacade(Diagnostics()).parse(src, "t.wtk")!!))
+        TypeChecker().check(AstBuilder().build(ParserFacade(Diagnostics()).parse(src, "t.kt")!!))
 
     @Test fun `strBytes views a string as ubyte array`() {
         check(

@@ -10,7 +10,7 @@ import kotlin.test.assertTrue
 
 class ConstArrayIrTest {
 
-    private fun ir(src: String): String = CompilerPipeline().compileToIr(src, "t.wtk")
+    private fun ir(src: String): String = CompilerPipeline().compileToIr(src, "t.kt")
 
     @Test fun `const val computed array emits LLVM constant`() {
         val out = ir("""
@@ -58,12 +58,12 @@ class ConstArrayIrTest {
     @Test fun `foreign const val array emits external constant`() {
         val program = ProgramBuilder().build(
             listOf(
-                SourceFile("lib.wtk", "package lib\nconst val T: ubyte[4] = { i -> i * 2 }"),
-                SourceFile("app.wtk", "package app\nimport lib.T\nfun main() { var x: ubyte = T[1]; while (true) {} }"),
+                SourceFile("lib.kt", "package lib\nconst val T: ubyte[4] = { i -> i * 2 }"),
+                SourceFile("app.kt", "package app\nimport lib.T\nfun main() { var x: ubyte = T[1]; while (true) {} }"),
             )
         )
-        val libScope = program.files.first { it.fileName == "lib.wtk" }
-        val appScope = program.files.first { it.fileName == "app.wtk" }
+        val libScope = program.files.first { it.fileName == "lib.kt" }
+        val appScope = program.files.first { it.fileName == "app.kt" }
         val appIr = ModuleEmitter().emitFile(
             Ast.Program(
                 globals = appScope.globals,

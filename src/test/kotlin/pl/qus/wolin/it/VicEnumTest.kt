@@ -15,7 +15,7 @@ class VicEnumTest {
 
     @Test fun `the stdlib enums write the registers they name`() {
         val dir = Files.createTempDirectory("wolinc-vic-enum")
-        val app = dir.resolve("app.wtk")
+        val app = dir.resolve("app.kt")
         app.writeText(
             """
             package app
@@ -41,8 +41,8 @@ class VicEnumTest {
             """.trimIndent()
         )
         val inputs = listOf(
-            Path.of("stdlib/c64/kernal.wtk"),
-            Path.of("stdlib/c64/vic.wtk"),
+            Path.of("stdlib/c64/kernal.kt"),
+            Path.of("stdlib/c64/vic.kt"),
             app,
         )
         val output = dir.resolve("out.prg").toAbsolutePath()

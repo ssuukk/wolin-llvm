@@ -879,8 +879,8 @@ class OwnTest {
     @Test fun `the owner bridge is rejected outside package wolin`() {
         rejectsProgram(
             listOf(
-                SourceFile("heap.wtk", wolinBridge),
-                SourceFile("main.wtk", """
+                SourceFile("heap.kt", wolinBridge),
+                SourceFile("main.kt", """
                     package app
                     import wolin.*
                     fun main() {
@@ -896,7 +896,7 @@ class OwnTest {
     @Test fun `the owner bridge is accepted in package wolin`() {
         ProgramBuilder().build(
             listOf(
-                SourceFile("heap.wtk", wolinBridge + """
+                SourceFile("heap.kt", wolinBridge + """
 
                     fun main() {
                         val e: own E = __ownFromUword<E>(0x4000)

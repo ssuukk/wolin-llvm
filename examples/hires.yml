@@ -1,2 +1,2 @@
-name: hires.wtk
+name: hires.kt
 linker: ../stdlib/link/c64-hires.ld

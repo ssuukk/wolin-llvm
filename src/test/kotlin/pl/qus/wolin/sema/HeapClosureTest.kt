@@ -37,14 +37,14 @@ class HeapClosureTest {
     private fun checkWithHeap(src: String): Ast.Program =
         ProgramBuilder().build(
             listOf(
-                SourceFile("heap.wtk", heapStub),
-                SourceFile("reu_heap.wtk", reuStub),
-                SourceFile("main.wtk", src),
+                SourceFile("heap.kt", heapStub),
+                SourceFile("reu_heap.kt", reuStub),
+                SourceFile("main.kt", src),
             ),
         )
 
     private fun checkBare(src: String): Ast.Program =
-        TypeChecker().check(AstBuilder().build(ParserFacade(Diagnostics()).parse(src, "t.wtk")!!))
+        TypeChecker().check(AstBuilder().build(ParserFacade(Diagnostics()).parse(src, "t.kt")!!))
 
     private fun rejects(src: String, message: String, withHeap: Boolean = true) {
         val e = assertFailsWith<SemaException> {
@@ -135,6 +135,6 @@ class HeapClosureTest {
                 var k: ubyte = 0
                 return { k++ }
             }
-        """.trimIndent(), "heap.wtk", withHeap = false)
+        """.trimIndent(), "heap.kt", withHeap = false)
     }
 }

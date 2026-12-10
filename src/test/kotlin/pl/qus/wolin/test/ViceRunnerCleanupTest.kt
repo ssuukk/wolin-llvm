@@ -96,7 +96,7 @@ class ViceRunnerCleanupTest {
      */
     private fun prg(): Path {
         val dir = Files.createTempDirectory("wolinc-cleanup")
-        val src = dir.resolve("t.wtk")
+        val src = dir.resolve("t.kt")
         src.writeText("fun main() { while (true) {} }\n")
         val out = dir.resolve("t.prg")
         val sdk = SdkLocator.locate(

@@ -82,9 +82,9 @@ class ConstArrayTest {
     @Test fun `const val computed array imported across files runs on 6502`() {
         val bytes = runProgramFiles(
             listOf(
-                SourceFile("lib.wtk", "package lib\nconst val bitMask: ubyte[8] = { x -> 0x80 shr x }"),
+                SourceFile("lib.kt", "package lib\nconst val bitMask: ubyte[8] = { x -> 0x80 shr x }"),
                 SourceFile(
-                    "app.wtk",
+                    "app.kt",
                     "package app\nimport lib.bitMask\n" +
                         "fun main() {\n" +
                         "    var out: ubyte[2]^0x400\n" +

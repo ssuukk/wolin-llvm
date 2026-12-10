@@ -1,4 +1,4 @@
-// traits.wtk — every trait feature the compiler implements.
+// traits.kt — every trait feature the compiler implements.
 //
 // Build:
 //   make examples/traits.prg

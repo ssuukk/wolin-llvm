@@ -17,7 +17,7 @@ class ReuHeapItTest {
         settleMillis: Long = 5_000L,
     ): ByteArray {
         val dir = Files.createTempDirectory("wolinc-reu-it")
-        val main = dir.resolve("main.wtk")
+        val main = dir.resolve("main.kt")
         main.writeText(source)
         val stdlib = Path.of("stdlib")
         val output = dir.resolve("out.prg").toAbsolutePath()
@@ -29,8 +29,8 @@ class ReuHeapItTest {
         try {
             val linked = compileToPrgFile(
                 listOf(
-                    stdlib.resolve("c64/reu.wtk"),
-                    stdlib.resolve("wolin/reu_heap.wtk"),
+                    stdlib.resolve("c64/reu.kt"),
+                    stdlib.resolve("wolin/reu_heap.kt"),
                     main,
                 ),
                 output,

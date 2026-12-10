@@ -20,9 +20,9 @@ class MultiFileGlobalTest {
     @Test fun `a global of another file in the same package is visible`() {
         val bytes = runProgramFiles(
             listOf(
-                SourceFile("lib.wtk", "package p\nvar shared: ubyte = 9"),
+                SourceFile("lib.kt", "package p\nvar shared: ubyte = 9"),
                 SourceFile(
-                    "app.wtk",
+                    "app.kt",
                     "package p\nfun main() {\n" +
                         "    var out: ubyte^0x400 = 0\n" +
                         "    out = shared\n" +
@@ -37,9 +37,9 @@ class MultiFileGlobalTest {
     @Test fun `the file's own global shadows one of another file`() {
         val bytes = runProgramFiles(
             listOf(
-                SourceFile("lib.wtk", "package p\nvar shared: ubyte = 1"),
+                SourceFile("lib.kt", "package p\nvar shared: ubyte = 1"),
                 SourceFile(
-                    "app.wtk",
+                    "app.kt",
                     "package p\nvar shared: ubyte = 9\n" +
                         "fun main() {\n" +
                         "    var out: ubyte^0x400 = 0\n" +
@@ -55,9 +55,9 @@ class MultiFileGlobalTest {
     @Test fun `an initialiser may use another file's constant global`() {
         val bytes = runProgramFiles(
             listOf(
-                SourceFile("lib.wtk", "package p\nvar base: ubyte = 4"),
+                SourceFile("lib.kt", "package p\nvar base: ubyte = 4"),
                 SourceFile(
-                    "app.wtk",
+                    "app.kt",
                     "package p\nvar derived: ubyte = base + 1\n" +
                         "fun main() {\n" +
                         "    var out: ubyte^0x400 = 0\n" +

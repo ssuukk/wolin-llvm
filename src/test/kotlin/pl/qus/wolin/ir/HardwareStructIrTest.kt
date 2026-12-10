@@ -7,7 +7,7 @@ import kotlin.test.assertTrue
 
 class HardwareStructIrTest {
 
-    private fun ir(src: String): String = CompilerPipeline().compileToIr(src, "t.wtk")
+    private fun ir(src: String): String = CompilerPipeline().compileToIr(src, "t.kt")
 
     @Test fun `offset and pad emit exact blob size, array stride, and GEP offsets`() {
         val out = ir("""

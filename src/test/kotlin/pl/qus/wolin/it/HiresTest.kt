@@ -250,7 +250,7 @@ class HiresTest {
 
     private fun compile(program: String, hires: Boolean): Path {
         val dir = Files.createTempDirectory("wolinc-hires")
-        val app = dir.resolve("app.wtk")
+        val app = dir.resolve("app.kt")
         app.writeText(program)
         val output = dir.resolve("out.prg").toAbsolutePath()
         val sdk = SdkLocator.locate(
@@ -261,8 +261,8 @@ class HiresTest {
         try {
             val inputs = if (hires) {
                 listOf(
-                    Path.of("stdlib/c64/hires_tables.wtk"),
-                    Path.of("stdlib/c64/hires.wtk"),
+                    Path.of("stdlib/c64/hires_tables.kt"),
+                    Path.of("stdlib/c64/hires.kt"),
                     app,
                 )
             } else {

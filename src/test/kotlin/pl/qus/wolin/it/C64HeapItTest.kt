@@ -13,7 +13,7 @@ class C64HeapItTest {
 
     private fun runHeapProgram(source: String, settleMillis: Long = 3_000L): ByteArray {
         val dir = Files.createTempDirectory("wolinc-c64-heap-it")
-        val main = dir.resolve("main.wtk")
+        val main = dir.resolve("main.kt")
         main.writeText(source)
         val stdlib = Path.of("stdlib")
         val output = dir.resolve("out.prg").toAbsolutePath()
@@ -25,7 +25,7 @@ class C64HeapItTest {
         try {
             compileToPrgFile(
                 listOf(
-                    stdlib.resolve("wolin/heap.wtk"),
+                    stdlib.resolve("wolin/heap.kt"),
                     main,
                 ),
                 output,

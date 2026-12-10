@@ -54,8 +54,8 @@ class VolatileTest {
     @Test fun `imported volatile global preserves isVolatile`() {
         val program = ProgramBuilder().build(
             listOf(
-                SourceFile("lib.wtk", "package lib\nvolatile var flag: ubyte = 0"),
-                SourceFile("app.wtk", "package app\nimport lib.flag\nfun main() { flag++ }"),
+                SourceFile("lib.kt", "package lib\nvolatile var flag: ubyte = 0"),
+                SourceFile("app.kt", "package app\nimport lib.flag\nfun main() { flag++ }"),
             )
         )
         assertTrue(program.visibleGlobals.single().decl.isVolatile)

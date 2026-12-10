@@ -11,7 +11,7 @@ import kotlin.test.assertTrue
 /** Methods are functions with a hidden receiver pointer. */
 class TraitIrTest {
 
-    private fun ir(src: String): String = CompilerPipeline().compileToIr(src, "t.wtk")
+    private fun ir(src: String): String = CompilerPipeline().compileToIr(src, "t.kt")
 
     @Test fun `a trait value is a pointer but a trait return is an i32`() {
         assertEquals(IrType.Ptr, TypeMapper.ir(WolinType(TypeKind.TRAIT, traitName = "Shape")))

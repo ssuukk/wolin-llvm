@@ -1,4 +1,4 @@
-// io_streams.wtk — structured trait-based I/O with `stdlib/wolin/io.wtk`.
+// io_streams.kt — structured trait-based I/O with `stdlib/wolin/io.kt`.
 //
 // Build:
 //   make examples/io_streams.prg
@@ -60,7 +60,7 @@ fun dumpTwoColumn(r: Reader, delim: ubyte, sep: string) {
 }
 
 fun main() {
-    println("wolin io.wtk demo")
+    println("wolin io.kt demo")
     println("-----------------")
 
     // 1. Stage data in RAM with `MemStream` and copy through `Reader`/`Writer`.

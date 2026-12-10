@@ -1,4 +1,4 @@
-// constants.wtk — `const val`: compile-time constants and constant expressions.
+// constants.kt — `const val`: compile-time constants and constant expressions.
 //
 // A constant's value lives in no memory and on no stack: every use of the
 // name is folded and inlined at compile time, so a constant costs nothing at runtime.

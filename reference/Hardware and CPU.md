@@ -59,7 +59,7 @@ fun main() {
   like a global or local string. A string view at a runtime `^(expr)`
   address is rejected (`View ... does not support string type`).
 - **No separate `peek`/`poke` compiler primitive.** Dynamic `^expr` locals
-  are the underlying language mechanism; `../stdlib/wolin/mem.wtk` wraps them
+  are the underlying language mechanism; `../stdlib/wolin/mem.kt` wraps them
   into `inline fun peek`, `poke`, `peekWord`, and `pokeWord`.
 - **`addrOf(target)`.** Accepts a global/local scalar, array, struct,
   fixed-address variable (`^0xD020`), dynamic `^expr` variable, array
@@ -70,7 +70,7 @@ fun main() {
   in `const val`, `enum` entries, and global initialisers. Rejects `unit`,
   unsized slice views (`T[]`), type locations, and sizes `> 65535`.
 - **Scoped REU borrow (`reuRead<T>(handle) { v -> ... }` / `reuWrite<T>(handle) { v -> ... }`).**
-  Requires `../stdlib/wolin/reu_heap.wtk` (`stdlib/c64/reu.wtk` + `stdlib/wolin/reu_heap.wtk`).
+  Requires `../stdlib/wolin/reu_heap.kt` (`stdlib/c64/reu.kt` + `stdlib/wolin/reu_heap.kt`).
   Evaluates `handle` (`udword`) once, pins it via `reuPinRead`/`reuPinWrite`,
   and if the returned cache address is non-zero binds `v` as a local `T^(addr)`
   view (`val` with read-only elements for `reuRead`, mutable `var` for `reuWrite`),

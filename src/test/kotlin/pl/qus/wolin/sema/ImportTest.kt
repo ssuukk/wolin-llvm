@@ -10,9 +10,9 @@ class ImportTest {
     @Test fun `an imported name is visible unqualified`() {
         val program = compileFiles(
             listOf(
-                SourceFile("lib.wtk", "package lib\nfun helper(): ubyte { return 7 }"),
+                SourceFile("lib.kt", "package lib\nfun helper(): ubyte { return 7 }"),
                 SourceFile(
-                    "main.wtk",
+                    "main.kt",
                     "package app\nimport lib.helper\nfun main() { val x = helper() }"
                 ),
             )
@@ -33,8 +33,8 @@ class ImportTest {
         assertFailsWith<SemaException> {
             compileFiles(
                 listOf(
-                    SourceFile("lib.wtk", "package lib\nfun helper(): ubyte { return 7 }"),
-                    SourceFile("main.wtk", "package app\nfun main() { val x = helper() }"),
+                    SourceFile("lib.kt", "package lib\nfun helper(): ubyte { return 7 }"),
+                    SourceFile("main.kt", "package app\nfun main() { val x = helper() }"),
                 )
             )
         }
@@ -44,8 +44,8 @@ class ImportTest {
         assertFailsWith<SemaException> {
             compileFiles(
                 listOf(
-                    SourceFile("lib.wtk", "package lib\nfun helper(): ubyte { return 7 }"),
-                    SourceFile("main.wtk", "package app\nimport lib.missing\nfun main() { }"),
+                    SourceFile("lib.kt", "package lib\nfun helper(): ubyte { return 7 }"),
+                    SourceFile("main.kt", "package app\nimport lib.missing\nfun main() { }"),
                 )
             )
         }
@@ -54,9 +54,9 @@ class ImportTest {
     @Test fun `a wildcard import brings a name into scope`() {
         val program = compileFiles(
             listOf(
-                SourceFile("lib.wtk", "package lib\nfun helper(): ubyte { return 7 }"),
+                SourceFile("lib.kt", "package lib\nfun helper(): ubyte { return 7 }"),
                 SourceFile(
-                    "main.wtk",
+                    "main.kt",
                     "package app\nimport lib.*\nfun main() { val x = helper() }"
                 ),
             )
@@ -71,9 +71,9 @@ class ImportTest {
     @Test fun `a wildcard import of a multi-segment package brings a name into scope`() {
         val program = compileFiles(
             listOf(
-                SourceFile("kernal.wtk", "package c64.kernal\nfun helper(): ubyte { return 7 }"),
+                SourceFile("kernal.kt", "package c64.kernal\nfun helper(): ubyte { return 7 }"),
                 SourceFile(
-                    "main.wtk",
+                    "main.kt",
                     "package app\nimport c64.kernal.*\nfun main() { val x = helper() }"
                 ),
             )
@@ -92,8 +92,8 @@ class ImportTest {
         assertFailsWith<SemaException> {
             compileFiles(
                 listOf(
-                    SourceFile("lib.wtk", "package lib\nfun helper(): ubyte { return 7 }"),
-                    SourceFile("main.wtk", "package app\nimport missing.pkg.*\nfun main() { }"),
+                    SourceFile("lib.kt", "package lib\nfun helper(): ubyte { return 7 }"),
+                    SourceFile("main.kt", "package app\nimport missing.pkg.*\nfun main() { }"),
                 )
             )
         }
@@ -102,9 +102,9 @@ class ImportTest {
     @Test fun `an imported global is visible unqualified`() {
         val program = compileFiles(
             listOf(
-                SourceFile("lib.wtk", "package lib\nvar shared: ubyte = 9"),
+                SourceFile("lib.kt", "package lib\nvar shared: ubyte = 9"),
                 SourceFile(
-                    "main.wtk",
+                    "main.kt",
                     "package app\nimport lib.shared\nfun main() { val x = shared }"
                 ),
             )
@@ -120,8 +120,8 @@ class ImportTest {
         assertFailsWith<SemaException> {
             compileFiles(
                 listOf(
-                    SourceFile("lib.wtk", "package lib\nvar shared: ubyte = 9"),
-                    SourceFile("main.wtk", "package app\nfun main() { val x = shared }"),
+                    SourceFile("lib.kt", "package lib\nvar shared: ubyte = 9"),
+                    SourceFile("main.kt", "package app\nfun main() { val x = shared }"),
                 )
             )
         }

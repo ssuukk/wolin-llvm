@@ -6,7 +6,7 @@ import kotlin.test.assertTrue
 
 class AsmIrTest {
 
-    private fun ir(src: String): String = CompilerPipeline().compileToIr(src, "t.wtk")
+    private fun ir(src: String): String = CompilerPipeline().compileToIr(src, "t.kt")
 
     @Test fun `raw asm preserves ASCII case and escapes hex dollar without PETSCII mangling`() {
         val out = ir("""

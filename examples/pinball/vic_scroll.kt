@@ -55,7 +55,7 @@ var pendingBallScreenX: uword = 316
 var pendingBallScreenY: ubyte = 180
 var pendingCopyNeeded: bool = true
 
-// HUD sprite mirror buffers (populated by hud_sprites.wtk, applied in IRQ line 249)
+// HUD sprite mirror buffers (populated by hud_sprites.kt, applied in IRQ line 249)
 @zeropage volatile var hudSpritePtrs: ubyte[8]
 @zeropage volatile var hudSpriteColors: ubyte[8]
 @zeropage volatile var hudSpriteXLo: ubyte[8]

@@ -66,7 +66,7 @@ java -cp "$(./gradlew -q printClasspath)" pl.qus.wolin.driver.MainKt --help
 ## Compile a program
 
 ```kotlin
-// hello.wtk
+// hello.kt
 var border: ubyte^0xd020
 
 fun main() {
@@ -77,7 +77,7 @@ fun main() {
 
 ```bash
 java -cp "$(./gradlew -q printClasspath)" pl.qus.wolin.driver.MainKt \
-    -o hello.prg hello.wtk
+    -o hello.prg hello.kt
 ```
 
 `hello.prg` is a loadable C64 program. `var border: ubyte^0xd020` is a
@@ -87,7 +87,7 @@ emits a direct load or store — no address is loaded first.
 ## CLI
 
 ```
-wolinc [options] <file.wtk>...
+wolinc [options] <file.kt>...
   -o, --output <file>     output .prg (default: first input's name)
   -d, --debug             keep intermediate .ll files
   -e, --emit-ir           write .ll and stop

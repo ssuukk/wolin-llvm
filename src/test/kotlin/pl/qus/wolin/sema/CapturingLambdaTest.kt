@@ -28,13 +28,13 @@ class CapturingLambdaTest {
     """.trimIndent()
 
     private fun check(src: String): Ast.Program =
-        TypeChecker().check(AstBuilder().build(ParserFacade(Diagnostics()).parse(src, "t.wtk")!!))
+        TypeChecker().check(AstBuilder().build(ParserFacade(Diagnostics()).parse(src, "t.kt")!!))
 
     private fun checkWithReu(src: String): Ast.Program =
         ProgramBuilder().build(
             listOf(
-                SourceFile("reu_heap.wtk", reuStub),
-                SourceFile("main.wtk", src),
+                SourceFile("reu_heap.kt", reuStub),
+                SourceFile("main.kt", src),
             ),
         )
 

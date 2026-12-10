@@ -15,7 +15,7 @@ catalogue in `UnsupportedTest`, and a code audit of 2026-11-15.
 - [ ] **`own T` in struct fields and arrays** — move-only outer structs,
       including drop recursion for nested owners. `own` is local/parameter/
       return-only in v1.
-- [ ] **REU-backed owners (`reuOwn T`)** — ownership for `stdlib/wolin/reu_heap.wtk`
+- [ ] **REU-backed owners (`reuOwn T`)** — ownership for `stdlib/wolin/reu_heap.kt`
       objects, with pin/unpin on borrow. `reuAlloc` still returns `udword`.
 - [ ] **Nullable owners (`own T?`)** — recoverable OOM. v1 treats a zero
       owner from `heapNew` as unrecoverable, with a fault on dereference.

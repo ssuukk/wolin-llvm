@@ -7,7 +7,7 @@ import pl.qus.wolin.driver.SourceFile
 import kotlin.test.assertTrue
 
 class InlineHigherOrderIrTest {
-    private fun ir(src: String): String = CompilerPipeline().compileToIr(src, "t.wtk")
+    private fun ir(src: String): String = CompilerPipeline().compileToIr(src, "t.kt")
 
     @Test fun `higher-order inline fun splices lambda body directly with zero lambda_function or closure cell`() {
         val out = ir("""
@@ -36,7 +36,7 @@ class InlineHigherOrderIrTest {
         val program = ProgramBuilder().build(
             listOf(
                 SourceFile(
-                    "lib.wtk",
+                    "lib.kt",
                     """
                     package lib
                     var bias: ubyte = 10
@@ -46,7 +46,7 @@ class InlineHigherOrderIrTest {
                     """.trimIndent(),
                 ),
                 SourceFile(
-                    "main.wtk",
+                    "main.kt",
                     """
                     package app
                     import lib.*
@@ -57,7 +57,7 @@ class InlineHigherOrderIrTest {
                 ),
             ),
         )
-        val mainFile = program.files.first { it.fileName == "main.wtk" }
+        val mainFile = program.files.first { it.fileName == "main.kt" }
         val mainProgram = pl.qus.wolin.ast.Ast.Program(
             globals = mainFile.globals,
             functions = mainFile.functions,

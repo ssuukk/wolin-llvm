@@ -22,7 +22,7 @@ import kotlin.test.assertTrue
  */
 class CpuFlagVarTest {
 
-    private fun ir(src: String): String = CompilerPipeline().compileToIr(src, "t.wtk")
+    private fun ir(src: String): String = CompilerPipeline().compileToIr(src, "t.kt")
 
     private fun typeCheck(src: String) =
         TypeChecker().check(AstBuilder().build(ParserFacade(Diagnostics()).parse(src, "t.ktk")!!))

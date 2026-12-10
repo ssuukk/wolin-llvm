@@ -6,7 +6,7 @@ import c64.kernal.*
 // and RAM-backed streams. All stream/buffer lengths use `uword` so reads,
 // writes, and IEC filenames/URLs work beyond the 255-byte BASIC/SETNAM limit.
 //
-// Link order: `kernal.wtk mem.wtk string.wtk io.wtk`
+// Link order: `kernal.kt mem.kt string.kt io.kt`
 //
 // Example (file / trait usage):
 //   var f: File

@@ -213,11 +213,11 @@ class ConstTest {
         val prog = pl.qus.wolin.driver.ProgramBuilder().build(
             listOf(
                 pl.qus.wolin.driver.SourceFile(
-                    "app.wtk",
+                    "app.kt",
                     "package app\nimport lib.BORDER\nconst val NEXT = BORDER + 1\nfun main() {}",
                 ),
                 pl.qus.wolin.driver.SourceFile(
-                    "lib.wtk",
+                    "lib.kt",
                     "package lib\nconst val VIC_BASE: uword = 0xd000\nconst val BORDER = VIC_BASE + 0x20",
                 ),
             ),

@@ -16,7 +16,7 @@ import kotlin.io.path.readText
 import kotlin.system.exitProcess
 
 private const val USAGE = """
-wolinc [options] <file.wtk>...
+wolinc [options] <file.kt>...
   -o, --output <file>     output .prg (default: first input's name)
   -d, --debug             keep intermediate .ll files
   -e, --emit-ir           write .ll and stop

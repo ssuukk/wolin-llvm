@@ -1,10 +1,10 @@
-// zeropage_align_incbin.wtk - @zeropage variables, @align(N) buffers & tables,
+// zeropage_align_incbin.kt - @zeropage variables, @align(N) buffers & tables,
 // @section placement, and incbin("...") binary asset inclusion.
 //
 // Build:
-//   wolinc stdlib/c64/kernal.wtk stdlib/c64/vic.wtk stdlib/c64/cia.wtk \
-//       stdlib/wolin/screen.wtk stdlib/wolin/mem.wtk \
-//       examples/zeropage_align_incbin.wtk -o zeropage_align_incbin.prg
+//   wolinc stdlib/c64/kernal.kt stdlib/c64/vic.kt stdlib/c64/cia.kt \
+//       stdlib/wolin/screen.kt stdlib/wolin/mem.kt \
+//       examples/zeropage_align_incbin.kt -o zeropage_align_incbin.prg
 
 package demo.placement
 

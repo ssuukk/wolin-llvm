@@ -11,12 +11,12 @@ import kotlin.io.path.writeText
  * Compiles [source] through the driver's in-process pipeline and returns the
  * `.prg` path.
  *
- * The source is written to `<name>.wtk` in a temporary directory; the pipeline
+ * The source is written to `<name>.kt` in a temporary directory; the pipeline
  * emits the `.ll` modules, validates them and links the `.prg` next to it.
  */
 fun compileToPrg(source: String, name: String): Path {
     val dir = Files.createTempDirectory("wolinc-it")
-    val input = dir.resolve("$name.wtk")
+    val input = dir.resolve("$name.kt")
     input.writeText(source)
     val output = dir.resolve("$name.prg").toAbsolutePath()
     val sdk = SdkLocator.locate(
@@ -70,7 +70,7 @@ fun runProgramRange(
  */
 fun emitIr(source: String): String {
     val dir = Files.createTempDirectory("wolinc-ir")
-    val input = dir.resolve("t.wtk")
+    val input = dir.resolve("t.kt")
     input.writeText(source)
     val sdk = SdkLocator.locate(
         env = System.getenv(),
@@ -95,7 +95,7 @@ fun emitIr(source: String): String {
  */
 fun runStdlibProgram(body: String): ByteArray {
     val dir = Files.createTempDirectory("wolinc-stdlib-it")
-    val main = dir.resolve("main.wtk")
+    val main = dir.resolve("main.kt")
     main.writeText(
         "package app\n" +
             "import wolin.printAt\n" +
@@ -113,7 +113,7 @@ fun runStdlibProgram(body: String): ByteArray {
     val workDir = Files.createTempDirectory("wolinc-stdlib-it-ir")
     try {
         val linked = compileToPrgFile(
-            listOf(stdlib.resolve("c64/kernal.wtk"), stdlib.resolve("wolin/screen.wtk"), main),
+            listOf(stdlib.resolve("c64/kernal.kt"), stdlib.resolve("wolin/screen.kt"), main),
             output, sdk, workDir,
         )
         if (linked == null) error("wolinc failed to compile the program")

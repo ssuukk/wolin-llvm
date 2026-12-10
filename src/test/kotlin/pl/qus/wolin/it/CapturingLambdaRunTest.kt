@@ -100,7 +100,7 @@ class CapturingLambdaRunTest {
 
     @Test fun `capturing lambda inside reuWrite updates REU-backed struct safely`() {
         val dir = Files.createTempDirectory("wolinc-reu-lambda-it")
-        val main = dir.resolve("main.wtk")
+        val main = dir.resolve("main.kt")
         main.writeText("""
             package app
             import wolin.*
@@ -139,7 +139,7 @@ class CapturingLambdaRunTest {
         val workDir = Files.createTempDirectory("wolinc-reu-lambda-ir")
         val bytes = try {
             compileToPrgFile(
-                listOf(stdlib.resolve("c64/reu.wtk"), stdlib.resolve("wolin/reu_heap.wtk"), main),
+                listOf(stdlib.resolve("c64/reu.kt"), stdlib.resolve("wolin/reu_heap.kt"), main),
                 output, sdk, workDir,
             ) ?: error("compile failed")
             ViceRunner().run(output, 0x0400, 0x040F, 5_000L, listOf("-reu", "-reusize", "512"))

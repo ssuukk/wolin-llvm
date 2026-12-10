@@ -23,7 +23,7 @@ class CliTest {
 
     @Test fun `emit ir writes a ll file and stops`() {
         val dir = tempDir()
-        val src = dir.resolve("t.wtk")
+        val src = dir.resolve("t.kt")
         src.writeText("fun main() { }")
         val rc = runCli(listOf("--emit-ir", src.toString()))
         assertEquals(0, rc, errOutput)
@@ -32,7 +32,7 @@ class CliTest {
 
     @Test fun `a syntax error exits non-zero with a diagnostic`() {
         val dir = tempDir()
-        val src = dir.resolve("bad.wtk")
+        val src = dir.resolve("bad.kt")
         src.writeText("fun main( {")
         val rc = runCli(listOf(src.toString()))
         assertNotEquals(0, rc)
@@ -41,7 +41,7 @@ class CliTest {
 
     @Test fun `compiling produces a prg`() {
         val dir = tempDir()
-        val src = dir.resolve("t.wtk")
+        val src = dir.resolve("t.kt")
         src.writeText("fun main() { var out: ubyte^0x400 = 9; out = 9; while (true) {} }")
         val prg = dir.resolve("t.prg")
         val rc = runCli(listOf("-o", prg.toString(), src.toString()))
@@ -52,7 +52,7 @@ class CliTest {
 
     @Test fun `a float interpolation program compiles and links without printf`() {
         val dir = tempDir()
-        val src = dir.resolve("t.wtk")
+        val src = dir.resolve("t.kt")
         src.writeText(
             """
             fun main() {
@@ -77,7 +77,7 @@ class CliTest {
 
     @Test fun `compiling writes a link map next to the prg`() {
         val dir = tempDir()
-        val src = dir.resolve("t.wtk")
+        val src = dir.resolve("t.kt")
         src.writeText("fun main() { var out: ubyte^0x400 = 9; out = 9; while (true) {} }")
         val prg = dir.resolve("t.prg")
         val rc = runCli(listOf("-o", prg.toString(), src.toString()))
@@ -94,7 +94,7 @@ class CliTest {
 
     @Test fun `hires keeps the program below C000`() {
         val dir = tempDir()
-        val src = dir.resolve("t.wtk")
+        val src = dir.resolve("t.kt")
         src.writeText("fun main() { while (true) {} }")
         val prg = dir.resolve("t.prg")
         val rc = runCli(listOf("--hires", "-o", prg.toString(), src.toString()))
@@ -108,7 +108,7 @@ class CliTest {
 
     @Test fun `hires rejects a program that overflows the 46K region`() {
         val dir = tempDir()
-        val src = dir.resolve("t.wtk")
+        val src = dir.resolve("t.kt")
         src.writeText(
             """
             var pad: ubyte[uword, 47500]
@@ -136,7 +136,7 @@ class CliTest {
     @Test fun `the link map path supports directories with spaces`() {
         val dir = tempDir().resolve("with space")
         Files.createDirectories(dir)
-        val src = dir.resolve("t.wtk")
+        val src = dir.resolve("t.kt")
         src.writeText("fun main() { while (true) {} }")
         val prg = dir.resolve("t.prg")
         val rc = runCli(listOf("-o", prg.toString(), src.toString()))
@@ -146,7 +146,7 @@ class CliTest {
 
     @Test fun `all-ram profile allows programs larger than default 50K region`() {
         val dir = tempDir()
-        val src = dir.resolve("t.wtk")
+        val src = dir.resolve("t.kt")
         src.writeText(
             """
             var pad: ubyte[uword, 53000]
@@ -170,7 +170,7 @@ class CliTest {
 
     @Test fun `linker-script accepts a custom ld file and rejects conflicting flags`() {
         val dir = tempDir()
-        val src = dir.resolve("t.wtk")
+        val src = dir.resolve("t.kt")
         src.writeText("fun main() { while (true) {} }")
         val ld = dir.resolve("custom.ld")
         ld.writeText(Path.of("stdlib/link/c64-hires.ld").toFile().readText())

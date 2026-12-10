@@ -12,7 +12,7 @@ import kotlin.test.assertTrue
  */
 class ExternalFunctionIrTest {
     private fun ir(src: String): String =
-        CompilerPipeline().compileToIr(src.trimIndent(), "t.wtk")
+        CompilerPipeline().compileToIr(src.trimIndent(), "t.kt")
 
     @Test fun `an external function is declared, not defined`() {
         val ir = ir("external fun add(a: uword, b: uword): uword")

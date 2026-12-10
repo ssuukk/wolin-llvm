@@ -124,7 +124,7 @@ class InlineHigherOrderRunTest {
 
     @Test fun `non-local return from inlined lambda returns from enclosing function and flushes reuWrite on 6502`() {
         val dir = Files.createTempDirectory("wolinc-inline-nonlocal-it")
-        val main = dir.resolve("main.wtk")
+        val main = dir.resolve("main.kt")
         main.writeText("""
             package app
             import wolin.*
@@ -189,7 +189,7 @@ class InlineHigherOrderRunTest {
         val workDir = Files.createTempDirectory("wolinc-inline-nonlocal-ir")
         val bytes = try {
             compileToPrgFile(
-                listOf(stdlib.resolve("c64/reu.wtk"), stdlib.resolve("wolin/reu_heap.wtk"), main),
+                listOf(stdlib.resolve("c64/reu.kt"), stdlib.resolve("wolin/reu_heap.kt"), main),
                 output, sdk, workDir,
             ) ?: error("compile failed")
             ViceRunner().run(output, 0x0400, 0x040F, 5_000L, listOf("-reu", "-reusize", "512"))
@@ -208,8 +208,8 @@ class InlineHigherOrderRunTest {
 
     @Test fun `cross-module higher-order inline fun accesses defining module global and helper on 6502`() {
         val dir = Files.createTempDirectory("wolinc-inline-xmod-it")
-        val lib = dir.resolve("lib.wtk")
-        val main = dir.resolve("main.wtk")
+        val lib = dir.resolve("lib.kt")
+        val main = dir.resolve("main.kt")
         lib.writeText("""
             package lib
 

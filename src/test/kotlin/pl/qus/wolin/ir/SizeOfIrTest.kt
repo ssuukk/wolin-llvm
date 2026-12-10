@@ -5,7 +5,7 @@ import pl.qus.wolin.driver.CompilerPipeline
 import kotlin.test.assertTrue
 
 class SizeOfIrTest {
-    private fun ir(src: String): String = CompilerPipeline().compileToIr(src, "t.wtk")
+    private fun ir(src: String): String = CompilerPipeline().compileToIr(src, "t.kt")
 
     @Test fun `sizeOf lowers to compile-time i16 constant`() {
         val out = ir("""

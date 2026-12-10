@@ -56,9 +56,9 @@ class ConstTest {
     @Test fun `a constant of another file is inlined`() {
         val bytes = runProgramFiles(
             listOf(
-                SourceFile("lib.wtk", "package lib\nconst val MAX: ubyte = 9"),
+                SourceFile("lib.kt", "package lib\nconst val MAX: ubyte = 9"),
                 SourceFile(
-                    "app.wtk",
+                    "app.kt",
                     "package app\nimport lib.MAX\n" +
                         "fun main() {\n" +
                         "    var out: ubyte^0x400 = 0\n" +
@@ -75,7 +75,7 @@ class ConstTest {
         val bytes = runProgramFiles(
             listOf(
                 SourceFile(
-                    "app.wtk",
+                    "app.kt",
                     """
                     package app
                     import lib.BORDER
@@ -90,7 +90,7 @@ class ConstTest {
                     """.trimIndent(),
                 ),
                 SourceFile(
-                    "lib.wtk",
+                    "lib.kt",
                     "package lib\nconst val VIC_BASE: uword = 0xd000\nconst val BORDER = VIC_BASE + 0x20",
                 ),
             ),

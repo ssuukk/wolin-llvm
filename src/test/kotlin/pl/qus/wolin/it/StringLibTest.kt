@@ -12,9 +12,9 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 /**
- * End-to-end 6502 execution tests for `stdlib/wolin/string.wtk`.
+ * End-to-end 6502 execution tests for `stdlib/wolin/string.kt`.
  *
- * Each test compiles `stdlib/wolin/string.wtk` alongside a test program, runs
+ * Each test compiles `stdlib/wolin/string.kt` alongside a test program, runs
  * it under VICE, and inspects RAM results directly.
  */
 class StringLibTest {
@@ -26,7 +26,7 @@ class StringLibTest {
         rangeEnd: Int = 0xC0FF,
     ): ByteArray {
         val dir = Files.createTempDirectory("wolinc-strlib")
-        val main = dir.resolve("main.wtk")
+        val main = dir.resolve("main.kt")
         main.writeText(
             "package app\n" +
                 "import wolin.*\n" +
@@ -36,8 +36,8 @@ class StringLibTest {
                 "    while (true) {}\n" +
                 "}\n",
         )
-        val stringLib = Path.of("stdlib/wolin/string.wtk")
-        check(stringLib.exists()) { "stdlib/wolin/string.wtk is missing" }
+        val stringLib = Path.of("stdlib/wolin/string.kt")
+        check(stringLib.exists()) { "stdlib/wolin/string.kt is missing" }
         val output = dir.resolve("out.prg").toAbsolutePath()
         val sdk = SdkLocator.locate(
             env = System.getenv(),
@@ -51,7 +51,7 @@ class StringLibTest {
                 sdk,
                 workDir,
             )
-            check(linked != null) { "program with string.wtk failed to compile" }
+            check(linked != null) { "program with string.kt failed to compile" }
             return ViceRunner().run(output, rangeStart, rangeEnd)
         } finally {
             workDir.toFile().deleteRecursively()

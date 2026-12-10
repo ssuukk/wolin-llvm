@@ -11,8 +11,8 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 /**
- * End-to-end 6502 execution tests for `stdlib/wolin/io.wtk` and the
- * `kopen(out err)` overload in `stdlib/c64/kernal.wtk`.
+ * End-to-end 6502 execution tests for `stdlib/wolin/io.kt` and the
+ * `kopen(out err)` overload in `stdlib/c64/kernal.kt`.
  */
 class IoLibTest {
 
@@ -24,7 +24,7 @@ class IoLibTest {
         rangeEnd: Int = 0xC0FF,
     ): ByteArray {
         val dir = Files.createTempDirectory("wolinc-iolib")
-        val main = dir.resolve("main.wtk")
+        val main = dir.resolve("main.kt")
         main.writeText(
             "package app\n" +
                 "import c64.kernal.*\n" +
@@ -37,11 +37,11 @@ class IoLibTest {
                 "}\n",
         )
         val files = listOf(
-            Path.of("stdlib/c64/kernal.wtk"),
-            Path.of("stdlib/wolin/mem.wtk"),
-            Path.of("stdlib/wolin/screen.wtk"),
-            Path.of("stdlib/wolin/string.wtk"),
-            Path.of("stdlib/wolin/io.wtk"),
+            Path.of("stdlib/c64/kernal.kt"),
+            Path.of("stdlib/wolin/mem.kt"),
+            Path.of("stdlib/wolin/screen.kt"),
+            Path.of("stdlib/wolin/string.kt"),
+            Path.of("stdlib/wolin/io.kt"),
             main,
         )
         files.forEach { check(it.exists()) { "$it is missing" } }
@@ -53,7 +53,7 @@ class IoLibTest {
         val workDir = Files.createTempDirectory("wolinc-iolib-ir")
         try {
             val linked = compileToPrgFile(files, output, sdk, workDir)
-            check(linked != null) { "program with io.wtk failed to compile" }
+            check(linked != null) { "program with io.kt failed to compile" }
             return ViceRunner().run(output, rangeStart, rangeEnd)
         } finally {
             workDir.toFile().deleteRecursively()

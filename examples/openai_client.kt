@@ -1,4 +1,4 @@
-// openai_client.wtk — simple OpenAI-compatible chat client for C64 + Meatloaf.
+// openai_client.kt — simple OpenAI-compatible chat client for C64 + Meatloaf.
 //
 // Build:
 //   make examples/openai_client.prg

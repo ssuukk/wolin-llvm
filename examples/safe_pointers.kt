@@ -1,4 +1,4 @@
-// safe_pointers.wtk - how Wolin's safe pointers work and when they die.
+// safe_pointers.kt - how Wolin's safe pointers work and when they die.
 //
 // Three layers, weakest guarantee to strongest:
 //

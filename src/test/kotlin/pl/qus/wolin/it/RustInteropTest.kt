@@ -53,7 +53,7 @@ class RustInteropTest {
         val archive = buildRustArchive(dir)
         val map = dir.resolve("map.txt")
         map.writeText("t.wol_add = wol_add\nt.wol_store = wol_store\n")
-        val src = dir.resolve("t.wtk")
+        val src = dir.resolve("t.kt")
         src.writeText(
             """
             external fun wol_add(a: uword, b: uword): uword
@@ -88,7 +88,7 @@ class RustInteropTest {
         val dir = Files.createTempDirectory("wolinc-rust-it")
         val map = dir.resolve("map.txt")
         map.writeText("t.nosuch = wol_add\n")
-        val src = dir.resolve("t.wtk")
+        val src = dir.resolve("t.kt")
         src.writeText(
             """
             external fun wol_add(a: uword, b: uword): uword

@@ -19,9 +19,9 @@ import pl.qus.wolin.sema.WolinType
  * e.g. `@"game.demo.main"`; quoting is the emitter's job.
  */
 object Mangler {
-    /** File name without a Wolin (`.wtk`), corpus (`.ktk`), or Kotlin (`.kt`) suffix. */
+    /** File name without a Wolin (`.kt`), corpus (`.ktk`), or Kotlin (`.kt`) suffix. */
     fun fileStem(fileName: String): String =
-        fileName.removeSuffix(".wtk").removeSuffix(".ktk").removeSuffix(".kt")
+        fileName.removeSuffix(".kt").removeSuffix(".ktk").removeSuffix(".kt")
 
     fun mangle(packageName: String, fileName: String, symbol: String): String =
         listOf(packageName, fileName, symbol).filter { it.isNotEmpty() }.joinToString(".")

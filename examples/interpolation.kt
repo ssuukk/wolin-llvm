@@ -1,8 +1,8 @@
-// interpolation.wtk — string templates on the C64.
+// interpolation.kt — string templates on the C64.
 //
 // Build:
-//   wolinc stdlib/c64/kernal.wtk stdlib/c64/vic.wtk stdlib/wolin/screen.wtk \
-//       examples/interpolation.wtk -o interpolation.prg
+//   wolinc stdlib/c64/kernal.kt stdlib/c64/vic.kt stdlib/wolin/screen.kt \
+//       examples/interpolation.kt -o interpolation.prg
 
 package demo.interpolation
 

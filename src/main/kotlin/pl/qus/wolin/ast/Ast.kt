@@ -52,7 +52,7 @@ sealed interface Ast {
         val vtables: List<VTableInfo> = emptyList(),
         /** Monomorphised generic functions instantiated in this program. */
         val monomorphizedFunctions: MutableList<FunDecl> = mutableListOf(),
-        /** Runtime closure heap helpers resolved from `stdlib/wolin/heap.wtk` when Phase 2B is used. */
+        /** Runtime closure heap helpers resolved from `stdlib/wolin/heap.kt` when Phase 2B is used. */
         val heapClosureRuntime: HeapClosureRuntime? = null,
     ) : Ast
 
@@ -398,7 +398,7 @@ sealed interface Ast {
         var captures: List<CaptureInfo> = emptyList(),
         /** True when all captures are immutable <=2-byte values packed directly in `env_ptr`. */
         var isInlineEnv: Boolean = false,
-        /** True when this literal's env is heap-allocated (`stdlib/wolin/heap.wtk`). */
+        /** True when this literal's env is heap-allocated (`stdlib/wolin/heap.kt`). */
         var isHeapEnv: Boolean = false,
         /** True when this literal is spliced directly into an inlined higher-order call site. */
         var isInlined: Boolean = false,

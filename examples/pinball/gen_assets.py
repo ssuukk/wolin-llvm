@@ -845,7 +845,7 @@ def write_outputs():
     with open(os.path.join(OUT_DIR, "charset.bin"), "wb") as f:
         f.write(charset_buf)
 
-    # Emit assets.wtk
+    # Emit assets.kt
     cos_int = []
     sin_int = []
     cos_flt = []
@@ -1163,9 +1163,9 @@ const val HUD_GLYPH_SP: ubyte = 17
 {fmt_list(right_stamps[2][1], 8)}
 ]
 """
-    with open(os.path.join(OUT_DIR, "assets.wtk"), "w") as f:
+    with open(os.path.join(OUT_DIR, "assets.kt"), "w") as f:
         f.write(wtk)
-    print("Generated charset.bin, ball_sprite.bin, digits.bin, assets.wtk")
+    print("Generated charset.bin, ball_sprite.bin, digits.bin, assets.kt")
 
 
 if __name__ == "__main__":

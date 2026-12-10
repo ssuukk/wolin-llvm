@@ -72,8 +72,8 @@ class OverloadTest {
     @Test fun `same-package duplicate signature across files is rejected`() {
         val e = assertThrows<SemaException> {
             checkFiles(
-                "a.wtk" to "package p\nfun f(x: ubyte) {}",
-                "b.wtk" to "package p\nfun f(x: ubyte) {}\nfun main() {}",
+                "a.kt" to "package p\nfun f(x: ubyte) {}",
+                "b.kt" to "package p\nfun f(x: ubyte) {}\nfun main() {}",
             )
         }
         assertTrue(e.message!!.contains("Duplicate function"), e.message)
@@ -170,12 +170,12 @@ class OverloadTest {
 
     @Test fun `explicit and wildcard imports bring overloaded functions and detect collisions`() {
         val ok = checkFiles(
-            "lib.wtk" to """
+            "lib.kt" to """
                 package lib
                 fun helper(x: ubyte): ubyte { return x }
                 fun helper(x: uword): uword { return x }
             """.trimIndent(),
-            "app.wtk" to """
+            "app.kt" to """
                 package app
                 import lib.helper
                 fun main() {
@@ -193,9 +193,9 @@ class OverloadTest {
 
         val e = assertThrows<SemaException> {
             checkFiles(
-                "a.wtk" to "package pa\nfun dup(x: ubyte) {}",
-                "b.wtk" to "package pb\nfun dup(x: ubyte) {}",
-                "app.wtk" to "package app\nimport pa.*\nimport pb.*\nfun main() { dup(1) }",
+                "a.kt" to "package pa\nfun dup(x: ubyte) {}",
+                "b.kt" to "package pb\nfun dup(x: ubyte) {}",
+                "app.kt" to "package app\nimport pa.*\nimport pb.*\nfun main() { dup(1) }",
             )
         }
         assertTrue(e.message!!.contains("Ambiguous overload for call to dup"), e.message)

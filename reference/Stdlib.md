@@ -1,29 +1,29 @@
 ## Standard library
 
-Twenty-one `.wtk` modules and three linker scripts ship in `stdlib/`. Pass the
+Twenty-one `.kt` modules and three linker scripts ship in `stdlib/`. Pass the
 modules you use on the command line before your own files; link order is the
 order they appear:
 
 ```
-wolinc stdlib/c64/kernal.wtk stdlib/c64/petscii.wtk stdlib/c64/vic.wtk \
-  stdlib/c64/sid.wtk stdlib/c64/cia.wtk stdlib/c64/ultimate.wtk \
-  stdlib/c64/reu.wtk stdlib/wolin/mem.wtk stdlib/wolin/string.wtk \
-  stdlib/wolin/io.wtk stdlib/util/json.wtk stdlib/c64/dos.wtk \
-  stdlib/util/meatloaf.wtk stdlib/wolin/heap.wtk \
-  stdlib/wolin/reu_heap.wtk stdlib/wolin/screen.wtk stdlib/wolin/input.wtk \
-  stdlib/wolin/math_int.wtk stdlib/wolin/math_float.wtk \
-  myprog.wtk -o myprog.prg
+wolinc stdlib/c64/kernal.kt stdlib/c64/petscii.kt stdlib/c64/vic.kt \
+  stdlib/c64/sid.kt stdlib/c64/cia.kt stdlib/c64/ultimate.kt \
+  stdlib/c64/reu.kt stdlib/wolin/mem.kt stdlib/wolin/string.kt \
+  stdlib/wolin/io.kt stdlib/util/json.kt stdlib/c64/dos.kt \
+  stdlib/util/meatloaf.kt stdlib/wolin/heap.kt \
+  stdlib/wolin/reu_heap.kt stdlib/wolin/screen.kt stdlib/wolin/input.kt \
+  stdlib/wolin/math_int.kt stdlib/wolin/math_float.kt \
+  myprog.kt -o myprog.prg
 ```
 
-`c64/hires.wtk` and `c64/hires_tables.wtk` need `--hires` (link the tables
-first); `c64/reu.wtk` must precede `wolin/reu_heap.wtk`; `wolin/io.wtk` needs
-`kernal.wtk`, `wolin/mem.wtk` and `wolin/string.wtk`; `util/json.wtk` needs
-`wolin/io.wtk`; `c64/dos.wtk` and `util/meatloaf.wtk` need `wolin/io.wtk` and
-`wolin/string.wtk`; `wolin/input.wtk` needs `wolin/screen.wtk`.
+`c64/hires.kt` and `c64/hires_tables.kt` need `--hires` (link the tables
+first); `c64/reu.kt` must precede `wolin/reu_heap.kt`; `wolin/io.kt` needs
+`kernal.kt`, `wolin/mem.kt` and `wolin/string.kt`; `util/json.kt` needs
+`wolin/io.kt`; `c64/dos.kt` and `util/meatloaf.kt` need `wolin/io.kt` and
+`wolin/string.kt`; `wolin/input.kt` needs `wolin/screen.kt`.
 
 ### Runtime and text (`wolin/` and `util/`, all `package wolin`)
 
-- `mem.wtk` — runtime memory access helpers built as `inline fun` wrappers
+- `mem.kt` — runtime memory access helpers built as `inline fun` wrappers
   over dynamic `^expr` locals:
   - `peek(addr: uword): ubyte` — volatile byte read at `addr`
   - `poke(addr: uword, value: ubyte)` — volatile byte write to `addr`
@@ -31,7 +31,7 @@ first); `c64/reu.wtk` must precede `wolin/reu_heap.wtk`; `wolin/io.wtk` needs
   - `pokeWord(addr: uword, value: uword)` — volatile 16-bit write
   All four are `inline fun`, so they compile to zero call overhead.
 
-- `string.wtk` — safe, length-bounded operations for NUL-terminated PETSCII
+- `string.kt` — safe, length-bounded operations for NUL-terminated PETSCII
   strings (`string` and mutable `ubyte[]` buffers). Every scanning function
   takes a `maxLen`/`dstSize` bound. Read-only inputs accept either `string`
   or `ubyte[]` (overloaded):
@@ -58,7 +58,7 @@ first); `c64/reu.wtk` must precede `wolin/reu_heap.wtk`; `wolin/io.wtk` needs
   - Number formatting and parsing: `uwordToStr`, `wordToStr`, `ubyteToHex`,
     `uwordToHex`, `strToUword(s, maxLen)`, `strToWord(s, maxLen)`.
 
-- `io.wtk` (requires `kernal.wtk`, `mem.wtk`, `string.wtk`) — trait-based
+- `io.kt` (requires `kernal.kt`, `mem.kt`, `string.kt`) — trait-based
   structured I/O over KERNAL logical files and RAM streams, using `uword`
   bounds so reads, writes, and IEC filenames/URLs work beyond 255 bytes.
   - Enums: `IoStatus` (the READST byte and its masks), `IoError` (the
@@ -81,7 +81,7 @@ first); `c64/reu.wtk` must precede `wolin/reu_heap.wtk`; `wolin/io.wtk` needs
     `rewind()`, `length()`, `remaining()`.
   - `copyStream(src: Reader, dst: Writer, buf, bufSize): uword`.
 
-- `util/meatloaf.wtk` (requires `io.wtk` and `string.wtk`) — Meatloaf ESP32 IEC
+- `util/meatloaf.kt` (requires `io.kt` and `string.kt`) — Meatloaf ESP32 IEC
   `HttpClient` (secondary address `2`, full-mode HTTP/HTTPS plus RFC 6901
   JSON Pointer): `open`, `attach`, `close`, `isOpen`, `isEof`, `error`,
   `hasError`, `httpStatus`, `stream`, `clear`, `method`, `header` (`string`
@@ -91,11 +91,11 @@ first); `c64/reu.wtk` must precede `wolin/reu_heap.wtk`; `wolin/io.wtk` needs
   `beginJson`/`readJsonString`/`json`.
   Error constants: `ML_HTTP_IO_ERR` (`-100`), `ML_JSON_ERR` (`-99`).
 
-- `util/json.wtk` (requires `io.wtk`) — JSON request helpers:
+- `util/json.kt` (requires `io.kt`) — JSON request helpers:
   `jsonWriteEscapedByte`, `jsonWriteEscaped` (write JSON-escaped `string` or
   `ubyte[]` text to any `Writer`).
 
-- `screen.wtk` — C64 KERNAL screen output and direct screen RAM access:
+- `screen.kt` — C64 KERNAL screen output and direct screen RAM access:
   - `SCREEN_COLS` (40), `SCREEN_ROWS` (25), `SCREEN_SIZE` (1000).
   - Fixed-address windows `screen` (`$0400`) and `colorRam` (`$d800`).
   - `print(x: string)` writes every byte up to the NUL terminator through
@@ -108,7 +108,7 @@ first); `c64/reu.wtk` must precede `wolin/reu_heap.wtk`; `wolin/io.wtk` needs
     screen RAM and colour RAM.
   - `clearScreen^0xe544()` clears the screen through the KERNAL.
 
-- `input.wtk` (requires `kernal.wtk` and `screen.wtk`) — keyboard input:
+- `input.kt` (requires `kernal.kt` and `screen.kt`) — keyboard input:
   - `waitKey(): ubyte` polls `getin` (`GETIN`, `$FFE4`) until a non-zero
     PETSCII byte arrives from the keyboard buffer and returns it.
   - `inputLine(buf: ubyte[], maxLen: uword): uword` reads a line into `buf`
@@ -120,21 +120,21 @@ first); `c64/reu.wtk` must precede `wolin/reu_heap.wtk`; `wolin/io.wtk` needs
     length and always NUL-terminates; on Return the KERNAL cursor moves to
     the start of the next line.
 
-- `math_int.wtk` — xorshift32 integer pseudo-random generator: 32-bit state,
+- `math_int.kt` — xorshift32 integer pseudo-random generator: 32-bit state,
   period 2^32 − 1, shifts and xors only. The sequence is deterministic;
   `seedRandomInt(seed: udword)` selects it and maps a zero seed to a nonzero
   default (zero is a fixed point). Draw with `randomUdword()`,
   `randomUword()` (high 16 bits), or `randomUbyte()` (high 8 bits).
   Not cryptographic.
 
-- `math_float.wtk` — the same xorshift32 core with its own state.
+- `math_float.kt` — the same xorshift32 core with its own state.
   `seedRandomFloat(seed: udword)` seeds it; `randomFloat(): float` returns a
   uniform value in `[0, 1)` with 23 mantissa bits, without an
   integer-to-float conversion or a division: the top 23 state bits become
   the significand of a float in `[1, 2)` and `1.0` is subtracted. Not
   cryptographic.
 
-- `heap.wtk` — C64 RAM free-list allocator and the compiler's closure/owner
+- `heap.kt` — C64 RAM free-list allocator and the compiler's closure/owner
   runtime. `heapInit()` manages free RAM between the end of static BSS and
   `HEAP_STACK_RESERVE` (`4096`) bytes below the software stack;
   `heapInitRange(start, end)` selects an explicit arena.
@@ -150,7 +150,7 @@ first); `c64/reu.wtk` must precede `wolin/reu_heap.wtk`; `wolin/io.wtk` needs
   `internal` heap-closure ABI (`__closureAllocEnv`, `__closureFreeEnv`,
   `__closureBoxAlloc`, `__closureBoxRetain`, `__closureBoxRelease`).
 
-- `reu_heap.wtk` (requires `c64/reu.wtk`) — 24-bit REU heap allocator and
+- `reu_heap.kt` (requires `c64/reu.kt`) — 24-bit REU heap allocator and
   C64 RAM cache manager for 128 KiB–16 MiB REUs. `reuHeapInit(): bool`
   probes REU presence and installed bank count, and initialises a two-level
   BAM in REU Bank 0 (reserving block 0 at `0x000000` for `reuScratch` and
@@ -169,7 +169,7 @@ first); `c64/reu.wtk` must precede `wolin/reu_heap.wtk`; `wolin/io.wtk` needs
 
 ### Hardware (`c64/`)
 
-- `kernal.wtk` (`package c64.kernal`) — KERNAL entry points as fixed-address
+- `kernal.kt` (`package c64.kernal`) — KERNAL entry points as fixed-address
   declarations: `readst`, `setlfs`, `setnam`, `second`, `kopen`, `close`,
   `clrchn`, `chkin`, `chkout`, `chrin`, `chrout`, `ciout`, `acptr`,
   `listen`, `talk`, `tksa`, `unlsn`, `untalk`, `load`, `save`, `membot`,
@@ -178,13 +178,13 @@ first); `c64/reu.wtk` must precede `wolin/reu_heap.wtk`; `wolin/io.wtk` needs
   Parameters and return values name their CPU register; overloads expose the
   Carry result (`bool`, or `out err: bool^CPU.C`) and the secondary
   register (`out hi`).
-- `petscii.wtk` (`package c64.petscii`) — the PETSCII control codes returned
+- `petscii.kt` (`package c64.petscii`) — the PETSCII control codes returned
   by `GETIN` and accepted by `CHROUT`, as `ubyte` constants in `enum
   Petscii`: `Petscii.RETURN`, `Petscii.DELETE`, the cursor keys, `HOME`,
   `CLEAR`, `INSERT`, `REVERSE_ON`/`REVERSE_OFF`, the character-set
   switches, the colour codes, the function keys, and `STOP`/`RUN`. Every
   use inlines the value; the enum occupies no storage.
-- `vic.wtk` (`package c64.vic`) — the VIC-II register map (`$d000-$d02f`) as
+- `vic.kt` (`package c64.vic`) — the VIC-II register map (`$d000-$d02f`) as
   fixed-address `ubyte` windows: `sprite0X`…`sprite7Y`, `spriteXHigh`,
   `controlRegister1`/`controlRegister2`, `rasterCounter`, `lightPenX`/`Y`,
   `spriteEnable`, `spriteYExpansion`, `screenAddressHigh`/`Low`,
@@ -194,13 +194,13 @@ first); `c64/reu.wtk` must precede `wolin/reu_heap.wtk`; `wolin/io.wtk` needs
   `multicolorBackground0`/`1`, and `spriteColor0`–`spriteColor7`. Enums name
   the values: `Color` (the 16 palette entries), `SpriteMask`,
   `InterruptSource`, `InterruptFlag`, `Control1`, `Control2`.
-- `sid.wtk` (`package c64.sid`) — the SID register map (`$d400-$d41f`) as
+- `sid.kt` (`package c64.sid`) — the SID register map (`$d400-$d41f`) as
   fixed-address windows: the three voices (frequency, pulse width, control,
   attack/decay, sustain/release), the filter (cutoff, resonance and routing,
   mode and volume), and the read-only `paddle1X`/`paddle1Y`,
   `oscillator3Random`, `envelope3`. Enums: `Waveform`, `VoiceControl`,
   `FilterRouting`, `FilterMode`, `Volume`.
-- `cia.wtk` (`package c64.cia`) — both MOS 6526 interface adapters: CIA 1 at
+- `cia.kt` (`package c64.cia`) — both MOS 6526 interface adapters: CIA 1 at
   `$dc00` (`cia1*`) and CIA 2 at `$dd00` (`cia2*`), each with the sixteen
   registers (ports and directions, the two timers, the time-of-day clock,
   the serial data register, interrupt control, the two control registers).
@@ -208,7 +208,7 @@ first); `c64/reu.wtk` must precede `wolin/reu_heap.wtk`; `wolin/io.wtk` needs
   `JoystickButton`, `VicBank`. The control registers read back the timers'
   running state, and the interrupt control register clears its flags when
   read.
-- `ultimate.wtk` (`package c64.ultimate`) — the Ultimate 64 turbo control
+- `ultimate.kt` (`package c64.ultimate`) — the Ultimate 64 turbo control
   registers: `turboControl` (`$d031`, speed index in bits 3-0, badline
   timing in bit 7), `turboEnableBit` (`$d030`), the write-only SuperCPU
   speed-select registers (`$d07a` normal, `$d07b` turbo), and the read-only
@@ -218,7 +218,7 @@ first); `c64/reu.wtk` must precede `wolin/reu_heap.wtk`; `wolin/io.wtk` needs
   `TurboSpeedU64`, `TurboSpeedU64E2`, `TurboEnableWrite`, `TurboEnableRead`.
   `setTurbo(speed, badline)` writes the speed index and badline bit in one
   store.
-- `reu.wtk` (`package c64.reu`) — the RAM Expansion Unit controller registers
+- `reu.kt` (`package c64.reu`) — the RAM Expansion Unit controller registers
   (`$df00-$df0a`) and DMA helpers for 1700/1764/1750-compatible units.
   `swapIn(c64Addr, reuAddr, length)` copies REU → C64, `swapOut` copies
   C64 → REU, `fill(c64Addr, length, value)` fills through a fixed REU byte,
@@ -231,7 +231,7 @@ first); `c64/reu.wtk` must precede `wolin/reu_heap.wtk`; `wolin/io.wtk` needs
   `reuScratch` (bank 0 by default); set it to an unused area first, leaving
   `length` bytes free for `copy`. The helpers restore counting mode when
   they finish.
-- `hires.wtk` and `hires_tables.wtk` (`package c64.hires`) — the hi-res
+- `hires.kt` and `hires_tables.kt` (`package c64.hires`) — the hi-res
   bitmap library and its lookup tables, linked with `--hires` (which selects
   `stdlib/link/c64-hires.ld`): code lives in `$0801-$bfff`, the stack in
   `$c000-$cfff`, I/O at `$d000-$dfff`, and the bitmap at `$e000-$ffff`
@@ -250,8 +250,8 @@ first); `c64/reu.wtk` must precede `wolin/reu_heap.wtk`; `wolin/io.wtk` needs
   `HIRES_HEIGHT`, `HIRES_BITMAP_BYTES`, `HIRES_CELLS`, `HIRES_MEM_POINTERS`.
   The tables are `rowTable`, `bitMask`, `leftMask`, `rightMask`.
 
-- `dos.wtk` (`package wolin`; requires `wolin/io.wtk` and
-  `wolin/string.wtk`) — Meatloaf / CBM DOS command channel (`DosChannel`,
+- `dos.kt` (`package wolin`; requires `wolin/io.kt` and
+  `wolin/string.kt`) — Meatloaf / CBM DOS command channel (`DosChannel`,
   secondary address `15`): `open`, `attach`, `close`, `isOpen`, `error`,
   `code`, `stream`, `send`, `readStatus`, `command`, `query`. Error constant:
   `ML_DOS_IO_ERR` (`255`).

@@ -72,7 +72,7 @@ class StringInterpIrTest {
 
     @Test fun `a float part marks the module`() {
         val program = pl.qus.wolin.driver.ProgramBuilder().build(
-            listOf(pl.qus.wolin.driver.SourceFile("t.wtk", """fun f(x: float) { val s = "${'$'}{x}" }""")),
+            listOf(pl.qus.wolin.driver.SourceFile("t.kt", """fun f(x: float) { val s = "${'$'}{x}" }""")),
         )
         val scope = program.files[0]
         val emitter = ModuleEmitter()
@@ -92,7 +92,7 @@ class StringInterpIrTest {
 
     @Test fun `the driver emits the float formatter only when a float is used`() {
         val file = CompiledFile(
-            "t.wtk",
+            "t.kt",
             "pkg.t",
             "define void @\"pkg.t.main\"() {\nentry:\n  ret void\n}",
             null,
@@ -109,14 +109,14 @@ class StringInterpIrTest {
     }
 
     @Test fun `the driver emits no helper for a program without templates`() {
-        val file = CompiledFile("t.wtk", "pkg.t", "define void @\"pkg.t.main\"() {\nentry:\n  ret void\n}", null)
+        val file = CompiledFile("t.kt", "pkg.t", "define void @\"pkg.t.main\"() {\nentry:\n  ret void\n}", null)
         val text = DriverModule(IrBuilder()).emit(listOf(file))
         assertFalse(text.contains("__wolin_interp_append"), text)
     }
 
     @Test fun `the driver emits requested helpers and their dependencies`() {
         val file = CompiledFile(
-            "t.wtk",
+            "t.kt",
             "pkg.t",
             "define void @\"pkg.t.main\"() {\nentry:\n  ret void\n}",
             null,

@@ -1,4 +1,4 @@
-// ball_physics.wtk - Interactive C64 ball physics demo using incbin, raster IRQ,
+// ball_physics.kt - Interactive C64 ball physics demo using incbin, raster IRQ,
 // and stdlib waitKey().
 //
 // Drops the ball sprite with horizontal acceleration inversely related to mass,

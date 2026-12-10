@@ -7,7 +7,7 @@ import kotlin.test.assertTrue
 /** Explicit array counts control the emitted array type. */
 class ArrayCountIrTest {
 
-    private fun ir(src: String): String = CompilerPipeline().compileToIr(src, "t.wtk")
+    private fun ir(src: String): String = CompilerPipeline().compileToIr(src, "t.kt")
 
     @Test fun `an explicit count spells a shorter constant array`() {
         val out = ir("var a: ubyte[4] = [1, 2]\nfun main() { while (true) {} }")

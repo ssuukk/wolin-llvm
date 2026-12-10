@@ -1,10 +1,10 @@
 package wolin
 
 // Meatloaf / CBM DOS command channel commands built on `IoStream`
-// (`stdlib/wolin/io.wtk`) and bounded string helpers
-// (`stdlib/wolin/string.wtk`).
+// (`stdlib/wolin/io.kt`) and bounded string helpers
+// (`stdlib/wolin/string.kt`).
 //
-// Link order: `kernal.wtk mem.wtk string.wtk io.wtk c64/dos.wtk`
+// Link order: `kernal.kt mem.kt string.kt io.kt c64/dos.kt`
 
 const val ML_DOS_IO_ERR: ubyte = 255   // Local channel/parse failure in DosChannel
 

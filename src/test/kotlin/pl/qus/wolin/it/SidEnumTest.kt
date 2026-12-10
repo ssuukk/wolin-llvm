@@ -14,7 +14,7 @@ class SidEnumTest {
 
     @Test fun `the stdlib enums write the SID registers they name`() {
         val dir = Files.createTempDirectory("wolinc-sid-enum")
-        val app = dir.resolve("app.wtk")
+        val app = dir.resolve("app.kt")
         app.writeText(
             """
             package app
@@ -38,8 +38,8 @@ class SidEnumTest {
             """.trimIndent()
         )
         val inputs = listOf(
-            Path.of("stdlib/c64/kernal.wtk"),
-            Path.of("stdlib/c64/sid.wtk"),
+            Path.of("stdlib/c64/kernal.kt"),
+            Path.of("stdlib/c64/sid.kt"),
             app,
         )
         val output = dir.resolve("out.prg").toAbsolutePath()

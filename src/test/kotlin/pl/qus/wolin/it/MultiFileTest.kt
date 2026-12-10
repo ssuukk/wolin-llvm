@@ -20,9 +20,9 @@ class MultiFileTest {
     @Test fun `two files link into one program`() {
         val bytes = runProgramFiles(
             listOf(
-                SourceFile("lib.wtk", "package lib\nfun helper(): ubyte { return 7 }"),
+                SourceFile("lib.kt", "package lib\nfun helper(): ubyte { return 7 }"),
                 SourceFile(
-                    "app.wtk",
+                    "app.kt",
                     "package app\nimport lib.helper\nfun main() {\n" +
                         "    var out: ubyte^0x400 = 0\n" +
                         "    out = helper()\n" +
@@ -38,13 +38,13 @@ class MultiFileTest {
         val bytes = runProgramFiles(
             listOf(
                 SourceFile(
-                    "lib.wtk",
+                    "lib.kt",
                     "package lib\n" +
                         "struct P { var x: ubyte }\n" +
                         "impl P { fun get(): ubyte { return this.x } }",
                 ),
                 SourceFile(
-                    "app.wtk",
+                    "app.kt",
                     "package app\nimport lib.P\nvar p: P\nfun main() {\n" +
                         "    p.x = 21\n" +
                         "    var out: ubyte^0x400 = 0\n" +
@@ -61,8 +61,8 @@ class MultiFileTest {
         assertFailsWith<IllegalStateException> {
             runProgramFiles(
                 listOf(
-                    SourceFile("a.wtk", "package a\nfun main() { }"),
-                    SourceFile("b.wtk", "package b\nfun main() { }"),
+                    SourceFile("a.kt", "package a\nfun main() { }"),
+                    SourceFile("b.kt", "package b\nfun main() { }"),
                 )
             )
         }
@@ -72,7 +72,7 @@ class MultiFileTest {
         val bytes = runProgramFiles(
             listOf(
                 SourceFile(
-                    "lib.wtk",
+                    "lib.kt",
                     "package lib\n" +
                         "trait Shape { fun area(): uword }\n" +
                         "struct R { var w: ubyte }\n" +
@@ -80,7 +80,7 @@ class MultiFileTest {
                         "var r: R",
                 ),
                 SourceFile(
-                    "app.wtk",
+                    "app.kt",
                     "package app\nimport lib.Shape\nimport lib.R\nimport lib.r\n" +
                         "var shapes: Shape[ubyte, 1]\n" +
                         "fun main() {\n" +
@@ -99,9 +99,9 @@ class MultiFileTest {
     @Test fun `an imported named enum is inlined across modules`() {
         val bytes = runProgramFiles(
             listOf(
-                SourceFile("lib.wtk", "package lib\nenum Status { RUNNING = 5 }"),
+                SourceFile("lib.kt", "package lib\nenum Status { RUNNING = 5 }"),
                 SourceFile(
-                    "app.wtk",
+                    "app.kt",
                     "package app\nimport lib.Status\nfun main() {\n" +
                         "    var out: ubyte^0x400 = 0\n" +
                         "    out = Status.RUNNING\n" +

@@ -5,12 +5,12 @@ calls into them. Files declare a package; names from the same package are
 visible without an import, names from other packages need an import.
 
 ```kotlin
-// lib.wtk
+// lib.kt
 package lib
 fun helper(): ubyte { return 7 }
 var shared: ubyte = 9
 
-// main.wtk
+// main.kt
 package app
 import lib.helper
 import lib.shared

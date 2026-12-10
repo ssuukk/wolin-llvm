@@ -37,13 +37,13 @@ class ScopedBorrowTest {
     private fun checkWithRuntime(src: String): Ast.Program =
         ProgramBuilder().build(
             listOf(
-                SourceFile("reu_heap.wtk", runtimeStub),
-                SourceFile("main.wtk", src),
+                SourceFile("reu_heap.kt", runtimeStub),
+                SourceFile("main.kt", src),
             ),
         )
 
     private fun checkBare(src: String): Ast.Program =
-        TypeChecker().check(AstBuilder().build(ParserFacade(Diagnostics()).parse(src, "t.wtk")!!))
+        TypeChecker().check(AstBuilder().build(ParserFacade(Diagnostics()).parse(src, "t.kt")!!))
 
     private fun rejects(src: String, message: String, withRuntime: Boolean = true) {
         val e = assertFailsWith<SemaException> {

@@ -11,7 +11,7 @@ import kotlin.test.assertTrue
 
 class GenericInlineTest {
     private fun check(src: String): Ast.Program =
-        TypeChecker().check(AstBuilder().build(ParserFacade(Diagnostics()).parse(src, "t.wtk")!!))
+        TypeChecker().check(AstBuilder().build(ParserFacade(Diagnostics()).parse(src, "t.kt")!!))
 
     private fun rejects(src: String, message: String) {
         val e = assertFailsWith<SemaException> { check(src) }
@@ -121,7 +121,7 @@ class GenericInlineTest {
         ProgramBuilder().build(
             listOf(
                 SourceFile(
-                    "lib.wtk",
+                    "lib.kt",
                     """
                     package lib
                     const val EXTRA: uword = 2
@@ -129,7 +129,7 @@ class GenericInlineTest {
                     """.trimIndent(),
                 ),
                 SourceFile(
-                    "main.wtk",
+                    "main.kt",
                     """
                     package app
                     import lib.*

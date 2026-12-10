@@ -10,7 +10,7 @@ import kotlin.test.Test
 import kotlin.test.assertContentEquals
 
 /**
- * The PETSCII control-code enum in `stdlib/c64/petscii.wtk`, on the real
+ * The PETSCII control-code enum in `stdlib/c64/petscii.kt`, on the real
  * 6502. Every entry is written into screen RAM in declaration order, so a
  * wrong value or a missing entry shows up as a mismatched byte.
  *
@@ -67,7 +67,7 @@ class PetsciiCodesTest {
 
     @Test fun `petscii control codes match the C64 table`() {
         val dir = Files.createTempDirectory("wolinc-petscii-codes-it")
-        val main = dir.resolve("main.wtk")
+        val main = dir.resolve("main.kt")
         main.writeText(buildString {
             appendLine("package app")
             appendLine("import c64.petscii.Petscii")
@@ -87,7 +87,7 @@ class PetsciiCodesTest {
         val workDir = Files.createTempDirectory("wolinc-petscii-codes-ir")
         try {
             val linked = compileToPrgFile(
-                listOf(Path.of("stdlib/c64/petscii.wtk"), main),
+                listOf(Path.of("stdlib/c64/petscii.kt"), main),
                 output,
                 sdk,
                 workDir,

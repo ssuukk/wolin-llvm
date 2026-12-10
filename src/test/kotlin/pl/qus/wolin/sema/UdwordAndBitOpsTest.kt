@@ -10,7 +10,7 @@ import kotlin.test.assertTrue
 
 class UdwordAndBitOpsTest {
     private fun check(src: String): Ast.Program =
-        TypeChecker().check(AstBuilder().build(ParserFacade(Diagnostics()).parse(src, "t.wtk")!!))
+        TypeChecker().check(AstBuilder().build(ParserFacade(Diagnostics()).parse(src, "t.kt")!!))
 
     @Test fun `udword and dword types, literals, conversions, and const folding work`() {
         val prog = check("""

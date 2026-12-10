@@ -41,7 +41,7 @@ class InlineFunctionTest {
     @Test fun `inline helper is inlined and noinline helper stays out of line in single module`() {
         val (prg, map) = compileFiles(
             mapOf(
-                "t.wtk" to """
+                "t.kt" to """
                     var input: ubyte^0x0401
                     var out: ubyte[ubyte]^0x0400
 
@@ -76,12 +76,12 @@ class InlineFunctionTest {
     @Test fun `inline and noinline work across modules through LTO`() {
         val (prg, map) = compileFiles(
             mapOf(
-                "lib.wtk" to """
+                "lib.kt" to """
                     package lib
                     inline fun fastDouble(x: ubyte): ubyte = x + x
                     noinline fun slowTriple(x: ubyte): ubyte = x + x + x
                 """.trimIndent(),
-                "app.wtk" to """
+                "app.kt" to """
                     package app
                     import lib.*
                     var seed: ubyte^0x0402

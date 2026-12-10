@@ -9,7 +9,7 @@ import kotlin.test.assertTrue
 
 class VolatileIrTest {
 
-    private fun ir(src: String): String = CompilerPipeline().compileToIr(src, "t.wtk")
+    private fun ir(src: String): String = CompilerPipeline().compileToIr(src, "t.kt")
 
     @Test fun `volatile global scalar emits load volatile and store volatile`() {
         val out = ir("""
@@ -71,8 +71,8 @@ class VolatileIrTest {
     @Test fun `imported volatile global emits load volatile and store volatile`() {
         val program = ProgramBuilder().build(
             listOf(
-                SourceFile("lib.wtk", "package lib\nvolatile var flag: ubyte = 0"),
-                SourceFile("app.wtk", "package app\nimport lib.flag\nfun main() { flag = 1; while (flag == 0) {} }"),
+                SourceFile("lib.kt", "package lib\nvolatile var flag: ubyte = 0"),
+                SourceFile("app.kt", "package app\nimport lib.flag\nfun main() { flag = 1; while (flag == 0) {} }"),
             )
         )
         val appScope = program.files.last()

@@ -109,8 +109,8 @@ class OverloadTest {
 
     @Test fun `multi-file imported overloaded functions link and execute`() {
         val dir = Files.createTempDirectory("wolinc-overload-multi")
-        val lib = dir.resolve("lib.wtk")
-        val app = dir.resolve("app.wtk")
+        val lib = dir.resolve("lib.kt")
+        val app = dir.resolve("app.kt")
         lib.writeText(
             """
             package lib

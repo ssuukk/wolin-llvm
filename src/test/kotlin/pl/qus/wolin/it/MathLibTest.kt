@@ -11,8 +11,8 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 /**
- * End-to-end 6502 execution tests for `stdlib/wolin/math_int.wtk` and
- * `stdlib/wolin/math_float.wtk`.
+ * End-to-end 6502 execution tests for `stdlib/wolin/math_int.kt` and
+ * `stdlib/wolin/math_float.kt`.
  *
  * Each test compiles both libraries with a test program, runs it under
  * VICE, and inspects RAM results.  The expected values are the xorshift32
@@ -22,7 +22,7 @@ class MathLibTest {
 
     private fun runMathProgram(mainBody: String): ByteArray {
         val dir = Files.createTempDirectory("wolinc-mathlib")
-        val main = dir.resolve("main.wtk")
+        val main = dir.resolve("main.kt")
         main.writeText(
             "package app\n" +
                 "import wolin.*\n" +
@@ -41,10 +41,10 @@ class MathLibTest {
                 "    while (true) {}\n" +
                 "}\n",
         )
-        val mathInt = Path.of("stdlib/wolin/math_int.wtk")
-        val mathFloat = Path.of("stdlib/wolin/math_float.wtk")
-        check(mathInt.exists()) { "stdlib/wolin/math_int.wtk is missing" }
-        check(mathFloat.exists()) { "stdlib/wolin/math_float.wtk is missing" }
+        val mathInt = Path.of("stdlib/wolin/math_int.kt")
+        val mathFloat = Path.of("stdlib/wolin/math_float.kt")
+        check(mathInt.exists()) { "stdlib/wolin/math_int.kt is missing" }
+        check(mathFloat.exists()) { "stdlib/wolin/math_float.kt is missing" }
         val output = dir.resolve("out.prg").toAbsolutePath()
         val sdk = SdkLocator.locate(
             env = System.getenv(),

@@ -12,7 +12,7 @@ package wolin
 // zero is a fixed point, so the seed function replaces it with a default.
 // Not cryptographic.
 //
-// Link order: `math_int.wtk` before the program.
+// Link order: `math_int.kt` before the program.
 
 var randomIntState: udword = 0x9e3779b9
 

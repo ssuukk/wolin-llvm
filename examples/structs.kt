@@ -1,4 +1,4 @@
-// structs.wtk — packed structs, field defaults, nested structs, arrays of
+// structs.kt — packed structs, field defaults, nested structs, arrays of
 // structs, and dynamic traits.
 //
 // Build:

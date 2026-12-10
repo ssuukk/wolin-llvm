@@ -11,7 +11,7 @@ import kotlin.test.assertTrue
  */
 class InlineFunctionIrTest {
     private fun ir(src: String): String =
-        CompilerPipeline().compileToIr(src.trimIndent(), "t.wtk")
+        CompilerPipeline().compileToIr(src.trimIndent(), "t.kt")
 
     @Test fun `inline function emits unquoted alwaysinline attribute`() {
         val ir = ir(

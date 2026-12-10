@@ -1,10 +1,10 @@
-// asm_irq.wtk - cycle-tight naked raster interrupt handler and inline 6502
+// asm_irq.kt - cycle-tight naked raster interrupt handler and inline 6502
 // assembly using nop() and asm(...) with raw ASCII & literal $hex operands.
 //
 // Build:
-//   wolinc stdlib/c64/kernal.wtk stdlib/c64/vic.wtk stdlib/c64/cia.wtk \
-//       stdlib/wolin/screen.wtk stdlib/wolin/mem.wtk \
-//       examples/asm_irq.wtk -o asm_irq.prg
+//   wolinc stdlib/c64/kernal.kt stdlib/c64/vic.kt stdlib/c64/cia.kt \
+//       stdlib/wolin/screen.kt stdlib/wolin/mem.kt \
+//       examples/asm_irq.kt -o asm_irq.prg
 
 package demo.asmirq
 

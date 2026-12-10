@@ -6,7 +6,7 @@ import kotlin.test.assertTrue
 
 class AddressPointerIrTest {
 
-    private fun ir(src: String): String = CompilerPipeline().compileToIr(src, "t.wtk")
+    private fun ir(src: String): String = CompilerPipeline().compileToIr(src, "t.kt")
 
     @Test fun `addrOf emits ptrtoint i16 for arrays, strings, structs, and scalars`() {
         val out = ir("""

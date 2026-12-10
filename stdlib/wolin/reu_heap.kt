@@ -16,7 +16,7 @@ import c64.reu.*
 //   - low word  (`handle.lo`): REU start block index (1..65535)
 //   - high word (`handle.hi`): exact byte size of the allocation (1..65535)
 //
-// Link order: `stdlib/c64/reu.wtk stdlib/wolin/reu_heap.wtk`
+// Link order: `stdlib/c64/reu.kt stdlib/wolin/reu_heap.kt`
 
 const val REU_NULL: udword = 0
 const val REU_BLOCK_SIZE: uword = 256

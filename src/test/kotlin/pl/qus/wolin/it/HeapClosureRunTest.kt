@@ -13,7 +13,7 @@ class HeapClosureRunTest {
 
     private fun runProgram(source: String, settleMillis: Long = 5_000L): ByteArray {
         val dir = Files.createTempDirectory("wolinc-heap-closure-it")
-        val main = dir.resolve("main.wtk")
+        val main = dir.resolve("main.kt")
         main.writeText(source)
         val stdlib = Path.of("stdlib")
         val output = dir.resolve("out.prg").toAbsolutePath()
@@ -25,7 +25,7 @@ class HeapClosureRunTest {
         try {
             compileToPrgFile(
                 listOf(
-                    stdlib.resolve("wolin/heap.wtk"),
+                    stdlib.resolve("wolin/heap.kt"),
                     main,
                 ),
                 output,

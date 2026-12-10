@@ -1,9 +1,9 @@
 package wolin
 
 // JSON string-escaping helpers for Meatloaf request bodies, built on the
-// `Writer` trait (`stdlib/wolin/io.wtk`).
+// `Writer` trait (`stdlib/wolin/io.kt`).
 //
-// Link order: `kernal.wtk mem.wtk string.wtk io.wtk util/json.wtk`
+// Link order: `kernal.kt mem.kt string.kt io.kt util/json.kt`
 
 // Write one PETSCII byte to `dst` escaped for a JSON string literal.
 // Returns the number of bytes written (`0..2`).

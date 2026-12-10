@@ -6,7 +6,7 @@ import kotlin.test.assertTrue
 
 class PlacementIrTest {
 
-    private fun ir(src: String): String = CompilerPipeline().compileToIr(src, "t.wtk")
+    private fun ir(src: String): String = CompilerPipeline().compileToIr(src, "t.kt")
 
     @Test fun `zeropage emits zp sections according to storage class`() {
         val out = ir("""

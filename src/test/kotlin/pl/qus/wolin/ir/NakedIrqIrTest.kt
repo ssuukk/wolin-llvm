@@ -7,7 +7,7 @@ import kotlin.test.assertTrue
 
 class NakedIrqIrTest {
 
-    private fun ir(src: String): String = CompilerPipeline().compileToIr(src, "t.wtk")
+    private fun ir(src: String): String = CompilerPipeline().compileToIr(src, "t.kt")
 
     @Test fun `naked interrupt fun emits naked attribute and direct rti without interrupt prologue`() {
         val out = ir("""

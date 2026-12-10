@@ -197,7 +197,7 @@ class RomCallTest {
 
     @Test fun `stdlib kernal setnam chkin membot and rdtim work across modules`() {
         val dir = Files.createTempDirectory("wolinc-kernal-it")
-        val main = dir.resolve("main.wtk")
+        val main = dir.resolve("main.kt")
         main.writeText(
             """
             package app
@@ -228,10 +228,10 @@ class RomCallTest {
         val workDir = Files.createTempDirectory("wolinc-kernal-ir")
         val bytes = try {
             val linked = compileToPrgFile(
-                listOf(Path.of("stdlib/c64/kernal.wtk"), main),
+                listOf(Path.of("stdlib/c64/kernal.kt"), main),
                 output, sdk, workDir,
             )
-            check(linked != null) { "failed to compile with kernal.wtk" }
+            check(linked != null) { "failed to compile with kernal.kt" }
             ViceRunner().run(output, 0x0400, 0x040F)
         } finally {
             workDir.toFile().deleteRecursively()

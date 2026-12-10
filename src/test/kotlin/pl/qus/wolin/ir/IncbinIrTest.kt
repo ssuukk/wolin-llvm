@@ -16,7 +16,7 @@ class IncbinIrTest {
             const val DATA: ubyte[] = incbin("Asset.Bin")
             var vid: ubyte[6]^0x2000 = incbin("Asset.Bin")
             fun main() { while (true) {} }
-        """.trimIndent(), "t.wtk", dir)
+        """.trimIndent(), "t.kt", dir)
 
         assertTrue(out.contains("@\"t.DATA\" = constant [6 x i8] [i8 65, i8 97, i8 0, i8 255, i8 16, i8 32]"), out)
         assertTrue(out.contains("private unnamed_addr constant [6 x i8] [i8 65, i8 97, i8 0, i8 255, i8 16, i8 32]"), out)

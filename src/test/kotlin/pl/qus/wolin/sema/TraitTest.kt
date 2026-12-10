@@ -233,9 +233,9 @@ class TraitTest {
     @Test fun `a trait from another package is imported for an impl`() {
         ProgramBuilder().build(
             listOf(
-                SourceFile("lib.wtk", "package lib\ntrait Shape { fun area(): uword }"),
+                SourceFile("lib.kt", "package lib\ntrait Shape { fun area(): uword }"),
                 SourceFile(
-                    "app.wtk",
+                    "app.kt",
                     "package app\nimport lib.Shape\n" +
                         "struct R { var w: ubyte }\n" +
                         "impl R : Shape { fun area(): uword { return this.w.toUword() } }\n" +
@@ -249,9 +249,9 @@ class TraitTest {
         val e = assertThrows<SemaException> {
             ProgramBuilder().build(
                 listOf(
-                    SourceFile("lib.wtk", "package lib\nstruct R { var w: ubyte }"),
+                    SourceFile("lib.kt", "package lib\nstruct R { var w: ubyte }"),
                     SourceFile(
-                        "app.wtk",
+                        "app.kt",
                         "package app\nimport lib.R\n" +
                             "impl R { fun area(): ubyte { return this.w } }\n" +
                             "fun main() {}",
@@ -570,13 +570,13 @@ class TraitTest {
     @Test fun `supertrait declared in another package is inherited across files`() {
         ProgramBuilder().build(
             listOf(
-                SourceFile("base.wtk", "package base\ntrait Reader { fun read(): ubyte }"),
+                SourceFile("base.kt", "package base\ntrait Reader { fun read(): ubyte }"),
                 SourceFile(
-                    "mid.wtk",
+                    "mid.kt",
                     "package mid\nimport base.Reader\ntrait IoStream : Reader { fun write(b: ubyte) }",
                 ),
                 SourceFile(
-                    "app.wtk",
+                    "app.kt",
                     "package app\nimport mid.IoStream\nimport base.Reader\n" +
                         "struct File { var x: ubyte }\n" +
                         "impl File : IoStream { fun read(): ubyte { return this.x }\n fun write(b: ubyte) {} }\n" +
@@ -704,7 +704,7 @@ class TraitTest {
         val program = ProgramBuilder().build(
             listOf(
                 SourceFile(
-                    "types.wtk",
+                    "types.kt",
                     """
                     package defs
                     const val VIC: uword = 0xd000
@@ -713,7 +713,7 @@ class TraitTest {
                     """.trimIndent(),
                 ),
                 SourceFile(
-                    "main.wtk",
+                    "main.kt",
                     """
                     package app
                     import defs.IoErr

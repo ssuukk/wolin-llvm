@@ -12,27 +12,27 @@ pub struct Closure {
 
 /// Stdlib link order. Files not listed sort after these, by path.
 const STDLIB_ORDER: &[&str] = &[
-    "c64/kernal.wtk",
-    "c64/petscii.wtk",
-    "c64/vic.wtk",
-    "c64/cia.wtk",
-    "wolin/screen.wtk",
-    "wolin/mem.wtk",
-    "wolin/input.wtk",
-    "wolin/string.wtk",
-    "wolin/io.wtk",
-    "util/json.wtk",
-    "c64/dos.wtk",
-    "util/meatloaf.wtk",
-    "c64/sid.wtk",
-    "c64/ultimate.wtk",
-    "c64/reu.wtk",
-    "wolin/math_int.wtk",
-    "wolin/math_float.wtk",
-    "wolin/heap.wtk",
-    "wolin/reu_heap.wtk",
-    "c64/hires_tables.wtk",
-    "c64/hires.wtk",
+    "c64/kernal.kt",
+    "c64/petscii.kt",
+    "c64/vic.kt",
+    "c64/cia.kt",
+    "wolin/screen.kt",
+    "wolin/mem.kt",
+    "wolin/input.kt",
+    "wolin/string.kt",
+    "wolin/io.kt",
+    "util/json.kt",
+    "c64/dos.kt",
+    "util/meatloaf.kt",
+    "c64/sid.kt",
+    "c64/ultimate.kt",
+    "c64/reu.kt",
+    "wolin/math_int.kt",
+    "wolin/math_float.kt",
+    "wolin/heap.kt",
+    "wolin/reu_heap.kt",
+    "c64/hires_tables.kt",
+    "c64/hires.kt",
 ];
 
 pub fn resolve(
@@ -157,24 +157,24 @@ mod tests {
     #[test]
     fn entry_package_pulls_all_local_siblings() {
         let local = [
-            src("main.wtk", "p", &[], true),
-            src("art.wtk", "p", &[], false),
+            src("main.kt", "p", &[], true),
+            src("art.kt", "p", &[], false),
         ];
         let c = resolve(&local[0], &local, &[], Path::new("stdlib")).unwrap();
         assert_eq!(
             c.local,
-            vec![PathBuf::from("art.wtk"), PathBuf::from("main.wtk")]
+            vec![PathBuf::from("art.kt"), PathBuf::from("main.kt")]
         );
         assert!(c.stdlib.is_empty());
     }
 
     #[test]
     fn import_pulls_every_file_of_the_package() {
-        let entry = src("main.wtk", "p", &["c64.vic.Color"], true);
+        let entry = src("main.kt", "p", &["c64.vic.Color"], true);
         let stdlib = [
-            src("stdlib/c64/vic.wtk", "c64.vic", &[], false),
-            src("stdlib/c64/vic_extra.wtk", "c64.vic", &[], false),
-            src("stdlib/c64/sid.wtk", "c64.sid", &[], false),
+            src("stdlib/c64/vic.kt", "c64.vic", &[], false),
+            src("stdlib/c64/vic_extra.kt", "c64.vic", &[], false),
+            src("stdlib/c64/sid.kt", "c64.sid", &[], false),
         ];
         let c = resolve(
             &entry,
@@ -186,16 +186,16 @@ mod tests {
         assert_eq!(
             c.stdlib,
             vec![
-                PathBuf::from("stdlib/c64/vic.wtk"),
-                PathBuf::from("stdlib/c64/vic_extra.wtk")
+                PathBuf::from("stdlib/c64/vic.kt"),
+                PathBuf::from("stdlib/c64/vic_extra.kt")
             ]
         );
     }
 
     #[test]
     fn wildcard_import_pulls_package() {
-        let entry = src("main.wtk", "p", &["c64.vic.*"], true);
-        let stdlib = [src("stdlib/c64/vic.wtk", "c64.vic", &[], false)];
+        let entry = src("main.kt", "p", &["c64.vic.*"], true);
+        let stdlib = [src("stdlib/c64/vic.kt", "c64.vic", &[], false)];
         let c = resolve(
             &entry,
             std::slice::from_ref(&entry),
@@ -203,22 +203,22 @@ mod tests {
             Path::new("stdlib"),
         )
         .unwrap();
-        assert_eq!(c.stdlib, vec![PathBuf::from("stdlib/c64/vic.wtk")]);
+        assert_eq!(c.stdlib, vec![PathBuf::from("stdlib/c64/vic.kt")]);
     }
 
     #[test]
     fn second_main_in_entry_package_is_an_error() {
         let local = [
-            src("a.wtk", "p", &[], true),
-            src("b.wtk", "p", &[], true),
+            src("a.kt", "p", &[], true),
+            src("b.kt", "p", &[], true),
         ];
         let e = resolve(&local[0], &local, &[], Path::new("stdlib")).unwrap_err();
-        assert!(e.contains("b.wtk") && e.contains("main"));
+        assert!(e.contains("b.kt") && e.contains("main"));
     }
 
     #[test]
     fn unknown_package_is_an_error() {
-        let entry = src("main.wtk", "p", &["no.such.Thing"], true);
+        let entry = src("main.kt", "p", &["no.such.Thing"], true);
         let e = resolve(
             &entry,
             std::slice::from_ref(&entry),
@@ -232,17 +232,17 @@ mod tests {
     #[test]
     fn stdlib_order_follows_rank_list() {
         let stdlib = [
-            src("stdlib/c64/reu.wtk", "c64.reu", &[], false),
-            src("stdlib/c64/kernal.wtk", "c64.kernal", &[], false),
-            src("stdlib/c64/sid.wtk", "c64.sid", &[], false),
+            src("stdlib/c64/reu.kt", "c64.reu", &[], false),
+            src("stdlib/c64/kernal.kt", "c64.kernal", &[], false),
+            src("stdlib/c64/sid.kt", "c64.sid", &[], false),
         ];
         let got = sort_stdlib(&stdlib.iter().collect::<Vec<_>>(), Path::new("stdlib"));
         assert_eq!(
             got,
             vec![
-                PathBuf::from("stdlib/c64/kernal.wtk"),
-                PathBuf::from("stdlib/c64/sid.wtk"),
-                PathBuf::from("stdlib/c64/reu.wtk")
+                PathBuf::from("stdlib/c64/kernal.kt"),
+                PathBuf::from("stdlib/c64/sid.kt"),
+                PathBuf::from("stdlib/c64/reu.kt")
             ]
         );
     }

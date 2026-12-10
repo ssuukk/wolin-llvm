@@ -1,10 +1,10 @@
-// slices_and_mem.wtk - unsized array views (T[]), slice(arr, offset),
+// slices_and_mem.kt - unsized array views (T[]), slice(arr, offset),
 // addrOf(target), local runtime ^expr variables, and wolin.mem helpers.
 //
 // Build:
-//   wolinc stdlib/c64/kernal.wtk stdlib/c64/vic.wtk stdlib/c64/cia.wtk \
-//       stdlib/wolin/screen.wtk stdlib/wolin/mem.wtk \
-//       examples/slices_and_mem.wtk -o slices_and_mem.prg
+//   wolinc stdlib/c64/kernal.kt stdlib/c64/vic.kt stdlib/c64/cia.kt \
+//       stdlib/wolin/screen.kt stdlib/wolin/mem.kt \
+//       examples/slices_and_mem.kt -o slices_and_mem.prg
 
 package demo.slices
 
@@ -35,7 +35,7 @@ fun main() {
     val vicBase: uword = 0xd000
     var border: ubyte^(vicBase + 0x0020) = Color.BLACK
 
-    // Use stdlib/wolin/mem.wtk inline helpers (`peek` / `poke`) with `: uword` enum address.
+    // Use stdlib/wolin/mem.kt inline helpers (`peek` / `poke`) with `: uword` enum address.
     poke(VicAddr.BG0, Color.BLUE)
     val bg: ubyte = peek(VicAddr.BG0)
 

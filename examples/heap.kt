@@ -1,6 +1,6 @@
-// heap.wtk - C64 RAM dynamic allocator: raw heapAlloc/heapFree, typed
+// heap.kt - C64 RAM dynamic allocator: raw heapAlloc/heapFree, typed
 // heapRead/heapWrite over collection handles, and the owning heapNew<T> API
-// (see examples/own.wtk).
+// (see examples/own.kt).
 //
 // Run in VICE:
 //   x64sc -autostart examples/heap.prg

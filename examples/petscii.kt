@@ -1,4 +1,4 @@
-// petscii.wtk - draw frames with the Unicode box-drawing characters.
+// petscii.kt - draw frames with the Unicode box-drawing characters.
 //
 // A source string is converted to PETSCII at compile time, so the Unicode
 // box drawing, block and symbol characters below become the PETSCII bytes
@@ -15,8 +15,8 @@
 // the text reads with the case it was written in.
 //
 // Build:
-//   wolinc stdlib/c64/kernal.wtk stdlib/c64/vic.wtk stdlib/wolin/screen.wtk \
-//       examples/petscii.wtk -o petscii.prg
+//   wolinc stdlib/c64/kernal.kt stdlib/c64/vic.kt stdlib/wolin/screen.kt \
+//       examples/petscii.kt -o petscii.prg
 
 package demo.petscii
 

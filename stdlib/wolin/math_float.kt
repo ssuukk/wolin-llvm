@@ -2,9 +2,9 @@ package wolin
 
 // Float pseudo-random generator.
 //
-// The core is the same xorshift32 step as `math_int.wtk`, with its own
+// The core is the same xorshift32 step as `math_int.kt`, with its own
 // state, so the two libraries can be linked together and seeded
-// independently.  See `math_int.wtk` for the algorithm and its limits.
+// independently.  See `math_int.kt` for the algorithm and its limits.
 //
 // `randomFloat` returns a value in [0, 1) with 23 mantissa bits.  The top
 // 23 state bits become the significand of a float in [1, 2); subtracting
@@ -15,7 +15,7 @@ package wolin
 //
 // Not cryptographic.
 //
-// Link order: `math_float.wtk` before the program.
+// Link order: `math_float.kt` before the program.
 
 var randomFloatState: udword = 0x9e3779b9
 

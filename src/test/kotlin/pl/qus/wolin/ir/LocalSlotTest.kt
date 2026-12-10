@@ -7,7 +7,7 @@ import kotlin.test.assertTrue
 
 class LocalSlotTest {
     private fun ir(src: String): String =
-        CompilerPipeline().compileToIr(src.trimIndent(), "t.wtk")
+        CompilerPipeline().compileToIr(src.trimIndent(), "t.kt")
 
     private fun allocas(ir: String): Int = Regex("alloca i8").findAll(ir).count()
 

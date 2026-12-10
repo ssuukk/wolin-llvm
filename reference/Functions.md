@@ -99,7 +99,7 @@ closures**:
     globals, or arrays with zero heap allocation (e.g.
     `fun makeAdder(k: ubyte): (ubyte) -> ubyte = { x -> x + k }`).
   - Mutable (`var`), struct/array/`^expr` by-reference, and larger (`> 2`-byte)
-    capturing closures cannot use the inline slot. When `../stdlib/wolin/heap.wtk`
+    capturing closures cannot use the inline slot. When `../stdlib/wolin/heap.kt`
     is linked they are **heap-boxed**: mutable `var` upvalues become refcounted
     boxes and the environment is allocated in the C64 RAM heap, so they may
     escape via `return`, globals, struct fields, or arrays.
@@ -142,7 +142,7 @@ link resolves it against whatever is linked in. A declaration with a body is
 a compile error ("An external function has no body").
 
 The symbol the declaration is emitted under is the file's usual mangled
-name: `<package>.<file>.<name>`. For a file `t.wtk` with no package that is
+name: `<package>.<file>.<name>`. For a file `t.kt` with no package that is
 `t.wol_add`. The symbol map ties that name to the one the linked archive
 exports, so the Rust library needs no knowledge of Wolin's naming:
 
@@ -152,7 +152,7 @@ t.wol_add = wol_add
 ```
 
 ```
-wolinc --rust-archive libwollib.a --rust-map map.txt -o game.prg game.wtk
+wolinc --rust-archive libwollib.a --rust-map map.txt -o game.prg game.kt
 ```
 
 Each map line is `<wolin symbol> = <rust symbol>`. Blank lines and lines
@@ -225,7 +225,7 @@ Wolin side declares the function `external`; the Rust side exports it with
 library never has to learn Wolin's mangling.
 
 ```kotlin
-// game.wtk
+// game.kt
 external fun wol_add(a: uword, b: uword): uword
 
 fun main() {
@@ -252,7 +252,7 @@ cargo build --target mos-c64-none --release
 
 ```
 # map.txt — the Wolin symbol is <package>.<file>.<name>; here the file
-# is game.wtk with no package, so the symbol is game.wol_add.
+# is game.kt with no package, so the symbol is game.wol_add.
 game.wol_add = wol_add
 ```
 
@@ -260,7 +260,7 @@ game.wol_add = wol_add
 java -cp "$(./gradlew -q printClasspath)" pl.qus.wolin.driver.MainKt \
     --rust-archive target/mos-c64-none/release/libwollib.a \
     --rust-map map.txt \
-    -o game.prg game.wtk
+    -o game.prg game.kt
 ```
 
 The calling convention matches the Rust side's for scalars and pointers. A

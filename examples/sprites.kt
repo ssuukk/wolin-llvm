@@ -1,4 +1,4 @@
-// sprites.wtk - a 1-color smiley (sprite 0) and a multicolor arrow
+// sprites.kt - a 1-color smiley (sprite 0) and a multicolor arrow
 // (sprite 1) bouncing across the screen.
 //
 // VIC-II sprite format, verified against VICE's own memsprite viewer:
@@ -19,8 +19,8 @@
 //
 // Build:
 //   java -cp "$(./gradlew -q printClasspath)" pl.qus.wolin.driver.MainKt \
-//    stdlib/c64/kernal.wtk stdlib/wolin/screen.wtk stdlib/c64/vic.wtk \
-//    examples/sprites.wtk -o examples/sprites.prg
+//    stdlib/c64/kernal.kt stdlib/wolin/screen.kt stdlib/c64/vic.kt \
+//    examples/sprites.kt -o examples/sprites.prg
 
 package demo.sprites
 

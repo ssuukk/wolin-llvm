@@ -18,7 +18,7 @@ class IncbinItTest {
             dir.resolve("sprite.bin"),
             byteArrayOf(0x41, 0x61, 0x80.toByte(), 0xFF.toByte(), 0x11, 0x22, 0x33, 0x44),
         )
-        val input = dir.resolve("t.wtk")
+        val input = dir.resolve("t.kt")
         input.writeText("""
             const val FULL: ubyte[] = incbin("sprite.bin")
             val SLICE: ubyte[] = incbin("sprite.bin", 4, 2)

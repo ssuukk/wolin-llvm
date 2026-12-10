@@ -10,7 +10,7 @@ import kotlin.test.assertTrue
 
 class SizeOfTest {
     private fun check(src: String): Ast.Program =
-        TypeChecker().check(AstBuilder().build(ParserFacade(Diagnostics()).parse(src, "t.wtk")!!))
+        TypeChecker().check(AstBuilder().build(ParserFacade(Diagnostics()).parse(src, "t.kt")!!))
 
     private fun rejects(src: String, message: String) {
         val e = assertFailsWith<SemaException> { check(src) }

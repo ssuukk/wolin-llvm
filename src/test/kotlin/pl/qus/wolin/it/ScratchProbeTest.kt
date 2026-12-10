@@ -17,7 +17,7 @@ class ScratchProbeTest {
 
     private fun compile(source: String, name: String): Pair<Path, String> {
         val dir = Files.createTempDirectory("wolinc-probe")
-        val main = dir.resolve("$name.wtk")
+        val main = dir.resolve("$name.kt")
         main.writeText(source)
         val output = dir.resolve("$name.prg").toAbsolutePath()
         val sdk = SdkLocator.locate(
@@ -29,9 +29,9 @@ class ScratchProbeTest {
             val stdlib = Path.of("stdlib")
             val ll = compileToPrgFile(
                 listOf(
-                    stdlib.resolve("c64/kernal.wtk"),
-                    stdlib.resolve("wolin/screen.wtk"),
-                    stdlib.resolve("wolin/mem.wtk"),
+                    stdlib.resolve("c64/kernal.kt"),
+                    stdlib.resolve("wolin/screen.kt"),
+                    stdlib.resolve("wolin/mem.kt"),
                     main,
                 ),
                 output, sdk, workDir,
