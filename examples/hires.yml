@@ -1,0 +1,2 @@
+name: hires.wtk
+linker: ../stdlib/link/c64-hires.ld
