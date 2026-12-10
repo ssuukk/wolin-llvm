@@ -73,7 +73,8 @@ needs `wolin/io.wtk` and `wolin/string.wtk`; `wolin/input.wtk` needs
     or explicit LFN; `string` or `ubyte[]` name; `SETNAM` up to 255 bytes,
     direct IEC `LISTEN`/`SECOND`/`CIOUT` for longer names/URLs on `dev >= 4`),
     per-operation `chkin`/`chkout` plus `clrchn`, `$0090` status clearing,
-    EOI-on-last-byte tracking, and `beginInput`/`beginOutput`.
+    EOI-on-last-byte tracking, and `beginInput`/`beginOutput`. The logical
+    file number assigned by `open()` is readable as `lfn`.
   - `MemStream` (`impl MemStream : IoStream`) over a caller-supplied RAM
     buffer: `attach(addr, cap)`, `attachRead(addr, len)`, `reset()`,
     `rewind()`, `length()`, `remaining()`.
@@ -242,7 +243,9 @@ needs `wolin/io.wtk` and `wolin/string.wtk`; `wolin/input.wtk` needs
   `$d018`, `$d020`, `$d021`, `$dd00` and `$cc`; `hiresDone()` restores
   them. `clear()` zeroes the bitmap. `plot`, `hline`, `vline` and `line`
   read the bitmap, so the KERNAL must be out: wrap a drawing batch with
-  `setKernal(false)` / `setKernal(true)`. Coordinates are not clipped;
+  `setKernal(false)` / `setKernal(true)`. The `$01` values used for that
+  banking are exposed as `bankIn`, `bankOut`, and `allRam`. Coordinates are
+  not clipped;
   valid X is 0-319 and Y is 0-199. `waitVblank()` spins until the raster
   reaches line 250, which is vertical blank on PAL and past the visible rows
   on NTSC. Constants: `HIRES_WIDTH`,

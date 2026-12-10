@@ -320,7 +320,7 @@ private fun ioAllocLfn(): ubyte {
 // and restores default channels with `clrchn()` on return so screen output via
 // `wolin.print()` never accidentally goes to the serial bus.
 struct File {
-    internal var lfn: ubyte = 0                      // Assigned KERNAL logical file number (1..127)
+    var lfn: ubyte = 0                      // Assigned KERNAL logical file number (1..127)
     internal var dev: IoDevice = IoDevice.KEYBOARD   // Device number (e.g. IoDevice.DISK = 8)
     internal var sa: SecondaryAddr = SecondaryAddr.READ // Secondary address (0=load, 1=save, 2=data/HTTP, 15=cmd)
     internal var opened: bool = false                // True while KERNAL LFN is open

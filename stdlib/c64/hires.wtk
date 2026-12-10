@@ -53,9 +53,9 @@ internal var savedCursorBlink: ubyte
 internal var savedSpriteEnable: ubyte
 
 // $01 values: KERNAL out with I/O in, and all RAM.
-internal var bankIn: ubyte
-internal var bankOut: ubyte
-internal var allRam: ubyte
+var bankIn: ubyte
+var bankOut: ubyte
+var allRam: ubyte
 internal var kernalOut: bool = false
 internal var irqWasEnabled: bool = false
 
