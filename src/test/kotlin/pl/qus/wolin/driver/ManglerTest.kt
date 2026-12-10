@@ -26,6 +26,12 @@ class ManglerTest {
         owner = owner,
     )
 
+    @Test fun `file stems drop wolin and kotlin suffixes`() {
+        assertEquals("main", Mangler.fileStem("main.wtk"))
+        assertEquals("main", Mangler.fileStem("main.ktk"))
+        assertEquals("main", Mangler.fileStem("main.kt"))
+    }
+
     @Test fun `symbols are mangled by package file and name`() {
         assertEquals("game.demo.main", Mangler.mangle("game", "demo", "main"))
     }

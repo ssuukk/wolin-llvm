@@ -38,7 +38,7 @@ class ProgramBuilder {
                 )
             val built = AstBuilder(file.baseDir).build(tree)
             val packageName = tree.preamble()?.packageHeader()?.identifier()?.text.orEmpty()
-            val stem = file.fileName.removeSuffix(".wtk").removeSuffix(".ktk")
+            val stem = Mangler.fileStem(file.fileName)
             scopes += FileScope(
                 fileName = file.fileName,
                 packageName = packageName,

@@ -369,6 +369,6 @@ private fun visibleGlobalsFor(program: Ast.Program, scope: Ast.FileScope): List<
 
 /** The default output: the first input's name with a `.prg` suffix. */
 private fun defaultOutput(input: Path): Path {
-    val name = input.fileName.toString().removeSuffix(".wtk").removeSuffix(".ktk")
+    val name = Mangler.fileStem(input.fileName.toString())
     return (input.parent ?: Path.of(".")).resolve("$name.prg")
 }
