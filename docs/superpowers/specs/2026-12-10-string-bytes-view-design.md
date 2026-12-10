@@ -61,3 +61,12 @@ programs that previously linked only the string variant. Reverted.
 The builtin ships as a zero-cost view; overload merging is a per-program
 tradeoff, not a library-wide win: it pays only when both variants are already
 reachable.
+
+## Review fix
+
+`StrBytesExpr` is composite: every IR walk that recurses into `slice` must
+also recurse into its operand, or expressions needing a frame slot (trait-arg
+cells, closures, inlined-call result slots) crash during emission. Added to
+`StmtEmitter` (slot allocation, label names, defer scopes), `ModuleEmitter`
+(var refs, stack use, returns), and `GlobalInitEmitter`. Regression test:
+`strBytes operand needing a trait cell still emits`.

@@ -2,6 +2,7 @@ package pl.qus.wolin.ir
 
 import pl.qus.wolin.ast.AddrOf
 import pl.qus.wolin.ast.BinaryOp
+import pl.qus.wolin.ast.StrBytesExpr
 import pl.qus.wolin.ast.SliceExpr
 import pl.qus.wolin.ast.Convert
 import pl.qus.wolin.ast.CpuRegister
@@ -295,5 +296,6 @@ internal fun referencesAnotherEntity(
     is JoinWordsExpr -> referencesAnotherEntity(e.hi, resolved) || referencesAnotherEntity(e.lo, resolved)
     is AddrOf -> true
     is SliceExpr -> true
+    is StrBytesExpr -> true
     else -> false
 }

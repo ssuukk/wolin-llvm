@@ -46,6 +46,7 @@ import pl.qus.wolin.ast.ReturnAtLabel
 import pl.qus.wolin.ast.ReturnAtStmt
 import pl.qus.wolin.ast.ReturnStmt
 import pl.qus.wolin.ast.RotateExpr
+import pl.qus.wolin.ast.StrBytesExpr
 import pl.qus.wolin.ast.SliceExpr
 import pl.qus.wolin.ast.Stmt
 import pl.qus.wolin.ast.StructDecl
@@ -1411,6 +1412,7 @@ class StmtEmitter(
                     walkExpr(e.array)
                     walkExpr(e.offset)
                 }
+                is StrBytesExpr -> walkExpr(e.value)
                 is RotateExpr -> {
                     walkExpr(e.value)
                     e.count?.let(::walkExpr)
@@ -1557,6 +1559,7 @@ class StmtEmitter(
                 collectLabelNamesInExpr(e.array, out)
                 collectLabelNamesInExpr(e.offset, out)
             }
+            is StrBytesExpr -> collectLabelNamesInExpr(e.value, out)
             is RotateExpr -> {
                 collectLabelNamesInExpr(e.value, out)
                 e.count?.let { collectLabelNamesInExpr(it, out) }
@@ -2045,6 +2048,7 @@ class StmtEmitter(
                 collectLabelDeferScopesInExpr(e.array, enclosing)
                 collectLabelDeferScopesInExpr(e.offset, enclosing)
             }
+            is StrBytesExpr -> collectLabelDeferScopesInExpr(e.value, enclosing)
             is RotateExpr -> {
                 collectLabelDeferScopesInExpr(e.value, enclosing)
                 e.count?.let { collectLabelDeferScopesInExpr(it, enclosing) }

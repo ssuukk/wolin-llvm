@@ -36,6 +36,7 @@ import pl.qus.wolin.ast.Program
 import pl.qus.wolin.ast.ReturnAtStmt
 import pl.qus.wolin.ast.ReturnStmt
 import pl.qus.wolin.ast.RotateExpr
+import pl.qus.wolin.ast.StrBytesExpr
 import pl.qus.wolin.ast.SliceExpr
 import pl.qus.wolin.ast.Stmt
 import pl.qus.wolin.ast.StructDecl
@@ -508,6 +509,7 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
                 collectVarRefs(expr.array, out, visitedInlines, ownerPrefix)
                 collectVarRefs(expr.offset, out, visitedInlines, ownerPrefix)
             }
+            is StrBytesExpr -> collectVarRefs(expr.value, out, visitedInlines, ownerPrefix)
             is RotateExpr -> {
                 collectVarRefs(expr.value, out, visitedInlines, ownerPrefix)
                 expr.count?.let { collectVarRefs(it, out, visitedInlines, ownerPrefix) }
@@ -781,6 +783,7 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
             is AsmExpr -> e.args.any(::usesStackExpr)
             is AddrOf -> usesStackExpr(e.target)
             is SliceExpr -> usesStackExpr(e.array) || usesStackExpr(e.offset)
+            is StrBytesExpr -> usesStackExpr(e.value)
             // The rotate helper parks the count in an alloca.
             is RotateExpr -> true
             is JoinWordsExpr -> usesStackExpr(e.hi) || usesStackExpr(e.lo)
@@ -826,6 +829,7 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
         is AsmExpr -> e.args.any { containsReturnInExpr(it) }
         is AddrOf -> containsReturnInExpr(e.target)
         is SliceExpr -> containsReturnInExpr(e.array) || containsReturnInExpr(e.offset)
+        is StrBytesExpr -> containsReturnInExpr(e.value)
         is RotateExpr -> containsReturnInExpr(e.value) || (e.count != null && containsReturnInExpr(e.count))
         is JoinWordsExpr -> containsReturnInExpr(e.hi) || containsReturnInExpr(e.lo)
         is FreeClosureExpr -> containsReturnInExpr(e.target)
