@@ -132,8 +132,8 @@ mod tests {
         let args = compiler_args(
             "/cp",
             Some(Path::new("/l.ld")),
-            &[PathBuf::from("/a/main.wtk")],
-            Path::new("/out.prg"),
+            &[PathBuf::from("/a dir/main.wtk")],
+            Path::new("/out dir/out.prg"),
         );
         let got: Vec<String> = args
             .iter()
@@ -147,11 +147,19 @@ mod tests {
                 "pl.qus.wolin.driver.MainKt",
                 "-T",
                 "/l.ld",
-                "/a/main.wtk",
+                "/a dir/main.wtk",
                 "-o",
-                "/out.prg"
+                "/out dir/out.prg"
             ]
         );
+    }
+
+    #[test]
+    fn missing_compiler_classes_is_clear() {
+        let dir = temp_dir("noclasses");
+        let e = check_compiler_classes(&dir).unwrap_err();
+        assert!(e.contains("./gradlew build"));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

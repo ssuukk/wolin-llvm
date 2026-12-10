@@ -22,6 +22,14 @@
 - All paths passed to Java are absolute; compiler diagnostics and exit code pass through.
 - Never edit the root `Makefile`.
 
+## Review Focus
+
+1. A half-renamed directory holding `foo.wtk` and `foo.kt` indexes both; the compiler reports duplicate declarations.
+2. Two top-level `fun main` in the entry package fail before Gradle, naming the second file.
+3. `import foo` (no dot) is ignored, while an unknown package fails with the importing file and import text.
+4. Missing compiler classes fail with `run ./gradlew build`, not a Java error.
+5. Paths with spaces survive as `PathBuf`/`OsString` and reach Java absolute.
+
 ---
 
 ### Task 1: Cargo scaffold and config parser

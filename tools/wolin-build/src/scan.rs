@@ -242,6 +242,16 @@ fun main() {
     }
 
     #[test]
+    fn both_extensions_with_same_stem_are_indexed() {
+        let dir = temp_dir("both");
+        fs::write(dir.join("x.wtk"), "package a\n").unwrap();
+        fs::write(dir.join("x.kt"), "package a\n").unwrap();
+        let found = scan_tree(&dir).unwrap();
+        assert_eq!(found.len(), 2);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn scan_tree_skips_hidden_dirs_and_other_extensions() {
         let dir = temp_dir("tree");
         fs::write(dir.join("a.wtk"), "package a\n").unwrap();
