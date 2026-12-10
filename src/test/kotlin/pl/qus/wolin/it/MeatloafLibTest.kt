@@ -40,6 +40,8 @@ class MeatloafLibTest {
             Path.of("stdlib/wolin/mem.wtk"),
             Path.of("stdlib/wolin/string.wtk"),
             Path.of("stdlib/wolin/io.wtk"),
+            Path.of("stdlib/util/json.wtk"),
+            Path.of("stdlib/c64/dos.wtk"),
             Path.of("stdlib/util/meatloaf.wtk"),
             main,
         )

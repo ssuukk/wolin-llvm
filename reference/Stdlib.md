@@ -1,6 +1,6 @@
 ## Standard library
 
-Nineteen `.wtk` modules and three linker scripts ship in `stdlib/`. Pass the
+Twenty-one `.wtk` modules and three linker scripts ship in `stdlib/`. Pass the
 modules you use on the command line before your own files; link order is the
 order they appear:
 
@@ -8,7 +8,8 @@ order they appear:
 wolinc stdlib/c64/kernal.wtk stdlib/c64/petscii.wtk stdlib/c64/vic.wtk \
   stdlib/c64/sid.wtk stdlib/c64/cia.wtk stdlib/c64/ultimate.wtk \
   stdlib/c64/reu.wtk stdlib/wolin/mem.wtk stdlib/wolin/string.wtk \
-  stdlib/wolin/io.wtk stdlib/util/meatloaf.wtk stdlib/wolin/heap.wtk \
+  stdlib/wolin/io.wtk stdlib/util/json.wtk stdlib/c64/dos.wtk \
+  stdlib/util/meatloaf.wtk stdlib/wolin/heap.wtk \
   stdlib/wolin/reu_heap.wtk stdlib/wolin/screen.wtk stdlib/wolin/input.wtk \
   stdlib/wolin/math_int.wtk stdlib/wolin/math_float.wtk \
   myprog.wtk -o myprog.prg
@@ -16,9 +17,9 @@ wolinc stdlib/c64/kernal.wtk stdlib/c64/petscii.wtk stdlib/c64/vic.wtk \
 
 `c64/hires.wtk` and `c64/hires_tables.wtk` need `--hires` (link the tables
 first); `c64/reu.wtk` must precede `wolin/reu_heap.wtk`; `wolin/io.wtk` needs
-`kernal.wtk`, `wolin/mem.wtk` and `wolin/string.wtk`; `util/meatloaf.wtk`
-needs `wolin/io.wtk` and `wolin/string.wtk`; `wolin/input.wtk` needs
-`wolin/screen.wtk`.
+`kernal.wtk`, `wolin/mem.wtk` and `wolin/string.wtk`; `util/json.wtk` needs
+`wolin/io.wtk`; `c64/dos.wtk` and `util/meatloaf.wtk` need `wolin/io.wtk` and
+`wolin/string.wtk`; `wolin/input.wtk` needs `wolin/screen.wtk`.
 
 ### Runtime and text (`wolin/` and `util/`, all `package wolin`)
 
@@ -81,21 +82,18 @@ needs `wolin/io.wtk` and `wolin/string.wtk`; `wolin/input.wtk` needs
   - `copyStream(src: Reader, dst: Writer, buf, bufSize): uword`.
 
 - `util/meatloaf.wtk` (requires `io.wtk` and `string.wtk`) — Meatloaf ESP32 IEC
-  clients built on `IoStream`:
-  - `HttpClient` (secondary address `2`, full-mode HTTP/HTTPS plus RFC 6901
-    JSON Pointer): `open`, `attach`, `close`, `isOpen`, `isEof`, `error`,
-    `hasError`, `httpStatus`, `stream`, `clear`, `method`, `header` (`string`
-    and `ubyte[]` overloads), `addHeader`, `body`/`bodyString`,
-    `appendBody`/`appendBodyString`, `send`, `readStatus`, `readByte`,
-    `beginHeaders`/`readHeaderLine`, `beginBody`/`readBody`/`readBodyString`,
-    `beginJson`/`readJsonString`/`json`.
-  - `DosChannel` (secondary address `15`, DOS command/status channel): `open`,
-    `attach`, `close`, `isOpen`, `error`, `code`, `stream`, `send`,
-    `readStatus`, `command`, `query`.
-  - JSON request helpers: `jsonWriteEscapedByte`, `jsonWriteEscaped` (write
-    JSON-escaped `string` or `ubyte[]` text to any `Writer`).
-  - Error constants: `ML_HTTP_IO_ERR` (`-100`), `ML_JSON_ERR` (`-99`),
-    `ML_DOS_IO_ERR` (`255`).
+  `HttpClient` (secondary address `2`, full-mode HTTP/HTTPS plus RFC 6901
+  JSON Pointer): `open`, `attach`, `close`, `isOpen`, `isEof`, `error`,
+  `hasError`, `httpStatus`, `stream`, `clear`, `method`, `header` (`string`
+  and `ubyte[]` overloads), `addHeader`, `body`/`bodyString`,
+  `appendBody`/`appendBodyString`, `send`, `readStatus`, `readByte`,
+  `beginHeaders`/`readHeaderLine`, `beginBody`/`readBody`/`readBodyString`,
+  `beginJson`/`readJsonString`/`json`.
+  Error constants: `ML_HTTP_IO_ERR` (`-100`), `ML_JSON_ERR` (`-99`).
+
+- `util/json.wtk` (requires `io.wtk`) — JSON request helpers:
+  `jsonWriteEscapedByte`, `jsonWriteEscaped` (write JSON-escaped `string` or
+  `ubyte[]` text to any `Writer`).
 
 - `screen.wtk` — C64 KERNAL screen output and direct screen RAM access:
   - `SCREEN_COLS` (40), `SCREEN_ROWS` (25), `SCREEN_SIZE` (1000).
@@ -251,6 +249,12 @@ needs `wolin/io.wtk` and `wolin/string.wtk`; `wolin/input.wtk` needs
   on NTSC. Constants: `HIRES_WIDTH`,
   `HIRES_HEIGHT`, `HIRES_BITMAP_BYTES`, `HIRES_CELLS`, `HIRES_MEM_POINTERS`.
   The tables are `rowTable`, `bitMask`, `leftMask`, `rightMask`.
+
+- `dos.wtk` (`package wolin`; requires `wolin/io.wtk` and
+  `wolin/string.wtk`) — Meatloaf / CBM DOS command channel (`DosChannel`,
+  secondary address `15`): `open`, `attach`, `close`, `isOpen`, `error`,
+  `code`, `stream`, `send`, `readStatus`, `command`, `query`. Error constant:
+  `ML_DOS_IO_ERR` (`255`).
 
 ### Linker scripts (`link/`)
 

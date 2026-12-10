@@ -1,7 +1,10 @@
 package wolin
 
-// Meatloaf ESP32 IEC client library built on `IoStream` (`stdlib/wolin/io.wtk`)
+// Meatloaf ESP32 IEC HTTP client built on `IoStream` (`stdlib/wolin/io.wtk`)
 // and bounded string helpers (`stdlib/wolin/string.wtk`).
+//
+// The JSON request helpers live in `stdlib/util/json.wtk`; the CBM DOS command
+// channel (`DosChannel`) lives in `stdlib/c64/dos.wtk`.
 //
 // Link order: `kernal.wtk mem.wtk string.wtk io.wtk meatloaf.wtk`
 //
@@ -18,18 +21,9 @@ package wolin
 //       }
 //       http.close()
 //   }
-//
-// Example (DOS command channel):
-//   var dos: DosChannel
-//   var msg: ubyte[64]
-//   if (dos.open(IoDevice.DISK)) {
-//       val code: ubyte = dos.command("cd//sd/games", msg, 64)
-//       dos.close()
-//   }
 
 const val ML_HTTP_IO_ERR: word = -100  // Local channel/IEC failure in send()/readStatus()
 const val ML_JSON_ERR: word = -99      // Meatloaf status code on JSON parse/pointer error
-const val ML_DOS_IO_ERR: ubyte = 255   // Local channel/parse failure in DosChannel
 
 // --- Full-mode Meatloaf HTTP client (secondary address SecondaryAddr.DATA = 2) ---
 
@@ -485,217 +479,5 @@ impl HttpClient {
             return 0
         }
         return this.readStringChunk(buf, maxLen)
-    }
-}
-
-// --- JSON string-escaping helpers for Meatloaf request bodies ---
-
-// Write one PETSCII byte to `dst` escaped for a JSON string literal.
-// Returns the number of bytes written (`0..2`).
-fun jsonWriteEscapedByte(dst: Writer, b: ubyte): uword {
-    var esc: ubyte = 0
-    when (b) {
-        '"' -> esc = '"'
-        '\\' -> esc = '\\'
-        0x08 -> esc = 'b'
-        0x09 -> esc = 't'
-        0x0a -> esc = 'n'
-        0x0d -> esc = 'r'
-        else -> {
-            if (b < 0x20) {
-                return 0
-            }
-            val outByte: ubyte = if (b == 0xa0) ' ' else b
-            return if (dst.writeByte(outByte)) 1 else 0
-        }
-    }
-    if (!dst.writeByte('\\')) {
-        return 0
-    }
-    if (!dst.writeByte(esc)) {
-        return 1
-    }
-    return 2
-}
-
-// Write NUL-terminated `text` to `dst` with JSON string escaping (without
-// surrounding quotes). Returns total bytes written.
-fun jsonWriteEscaped(dst: Writer, text: string): uword {
-    var written: uword = 0
-    var i: uword = 0
-    while (i < 0xffff && text[i] != 0) {
-        written += jsonWriteEscapedByte(dst, text[i])
-        if (dst.hasError()) {
-            break
-        }
-        i++
-    }
-    return written
-}
-
-// Write NUL-terminated `buf` (up to `maxLen` bytes) to `dst` with JSON
-// string escaping (without surrounding quotes). Returns total bytes written.
-fun jsonWriteEscaped(dst: Writer, buf: ubyte[], maxLen: uword): uword {
-    var written: uword = 0
-    var i: uword = 0
-    while (i < maxLen && buf[i] != 0) {
-        written += jsonWriteEscapedByte(dst, buf[i])
-        if (dst.hasError()) {
-            break
-        }
-        i++
-    }
-    return written
-}
-
-// --- Meatloaf / CBM DOS command channel (secondary address SecondaryAddr.CMD = 15) ---
-
-// Drives CBM DOS / SD2IEC / Meatloaf drive commands (`cd`, `pwd`, `md:`, `rd:`,
-// `s:`, `r:`, `auth:`, `t-ra`, `t-ri`, `vd+`, etc.) over any `IoStream`.
-struct DosChannel {
-    internal var file: File
-    internal var io: IoStream
-    internal var attached: bool = false
-    internal var lastCode: ubyte = 0
-    internal var lastErr: IoError = IoError.OK
-}
-
-impl DosChannel {
-    private noinline fun ensureOpen(): bool {
-        if (!this.attached || !this.io.isOpen()) {
-            this.lastErr = IoError.NOT_OPEN
-            return false
-        }
-        this.io.clearError()
-        return true
-    }
-
-    private fun failStatus(err: IoError): ubyte {
-        this.lastErr = err
-        this.lastCode = ML_DOS_IO_ERR
-        return ML_DOS_IO_ERR
-    }
-
-    // Open the command channel (`SecondaryAddr.CMD = 15`, empty filename) on IEC device `dev`.
-    fun open(dev: IoDevice): bool {
-        if (this.attached && this.io.isOpen()) {
-            this.lastErr = IoError.ALREADY_OPEN
-            return false
-        }
-        if (!this.file.open(dev, SecondaryAddr.CMD, "")) {
-            this.lastErr = this.file.error()
-            this.attached = false
-            return false
-        }
-        this.io = this.file
-        this.attached = true
-        this.lastCode = 0
-        this.lastErr = IoError.OK
-        return true
-    }
-
-    // Attach an already-open `IoStream` instead of calling `open()`.
-    fun attach(stream: IoStream) {
-        this.io = stream
-        this.attached = true
-        this.lastCode = 0
-        this.lastErr = IoError.OK
-    }
-
-    // Close the command channel.
-    fun close(): bool {
-        if (!this.attached) {
-            return true
-        }
-        val ok: bool = this.io.close()
-        if (!ok) {
-            this.lastErr = this.io.error()
-        }
-        this.attached = false
-        return ok
-    }
-
-    // Return true while attached to an open channel.
-    fun isOpen(): bool {
-        return this.attached && this.io.isOpen()
-    }
-
-    // Return the last `IoError` code.
-    fun error(): IoError {
-        return this.lastErr
-    }
-
-    // Return the last parsed CBM DOS status code (e.g. `0` for `00, ok`).
-    fun code(): ubyte {
-        return this.lastCode
-    }
-
-    // Return the underlying `IoStream`.
-    fun stream(): IoStream {
-        return this.io
-    }
-
-    // Send a DOS command line without reading back a status response.
-    noinline fun send(cmd: string): bool {
-        if (!this.ensureOpen()) {
-            return false
-        }
-        this.io.writeLine(cmd)
-        if (this.io.hasError()) {
-            this.lastErr = this.io.error()
-            return false
-        }
-        this.lastErr = IoError.OK
-        return true
-    }
-
-    // Read a `CODE,MESSAGE,TRACK,SECTOR` status line into `buf`, parse and
-    // return the leading numeric DOS status code (or `ML_DOS_IO_ERR` on error).
-    noinline fun readStatus(buf: ubyte[], maxLen: uword): ubyte {
-        if (maxLen == 0) {
-            return this.failStatus(IoError.BAD_ARG)
-        }
-        if (!this.ensureOpen()) {
-            buf[0] = 0
-            this.lastCode = ML_DOS_IO_ERR
-            return ML_DOS_IO_ERR
-        }
-        this.io.resetEof()
-        val n: uword = this.io.readLine(buf, maxLen)
-        if (this.io.hasError() || n == 0 || !isDigit(buf[0])) {
-            return this.failStatus(if (this.io.hasError()) this.io.error() else IoError.READ)
-        }
-        val parsed: uword = strToUword(buf, maxLen)
-        this.lastCode = if (parsed > 254) 254 else parsed.toUbyte()
-        this.lastErr = IoError.OK
-        return this.lastCode
-    }
-
-    // Send `cmd` and immediately read/parse the `CODE,MESSAGE,TRACK,SECTOR` response.
-    noinline fun command(cmd: string, buf: ubyte[], maxLen: uword): ubyte {
-        if (!this.send(cmd)) {
-            if (maxLen > 0) {
-                buf[0] = 0
-            }
-            this.lastCode = ML_DOS_IO_ERR
-            return ML_DOS_IO_ERR
-        }
-        return this.readStatus(buf, maxLen)
-    }
-
-    // Send `cmd` and read a raw text line into `buf` (preserves `:` in outputs
-    // such as `t-ra`, `t-ri`, and `pwd`, unlike BASIC `INPUT#`).
-    noinline fun query(cmd: string, buf: ubyte[], maxLen: uword): uword {
-        if (maxLen == 0) {
-            return 0
-        }
-        if (!this.send(cmd)) {
-            buf[0] = 0
-            return 0
-        }
-        this.io.resetEof()
-        val n: uword = this.io.readLine(buf, maxLen)
-        this.lastErr = this.io.error()
-        return n
     }
 }
