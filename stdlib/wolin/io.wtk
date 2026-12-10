@@ -121,7 +121,7 @@ trait Reader : Channel {
     fun readByte(): word
 
     // Read up to `maxLen` raw bytes into `buf` (does not NUL-terminate or stop on NUL/CR).
-    fun readBytes(buf: ubyte[], maxLen: uword): uword {
+    noinline fun readBytes(buf: ubyte[], maxLen: uword): uword {
         var count: uword = 0
         while (count < maxLen) {
             val ch: word = this.readByte()
@@ -135,7 +135,7 @@ trait Reader : Channel {
     }
 
     // Shared bounded delimited read helper for `readString`, `readLine`, and `readUntil`.
-    fun readDelimited(buf: ubyte[], maxLen: uword, stopCrLf: bool, hasDelim: bool, delim: ubyte): uword {
+    noinline fun readDelimited(buf: ubyte[], maxLen: uword, stopCrLf: bool, hasDelim: bool, delim: ubyte): uword {
         if (maxLen == 0) {
             return 0
         }
@@ -205,7 +205,7 @@ trait Writer : Channel {
     fun writeByte(b: ubyte): bool
 
     // Write `len` raw bytes from `buf` (does not stop on NUL); returns bytes written.
-    fun writeBytes(buf: ubyte[], len: uword): uword {
+    noinline fun writeBytes(buf: ubyte[], len: uword): uword {
         var count: uword = 0
         while (count < len) {
             if (!this.writeByte(buf[count])) {
@@ -217,7 +217,7 @@ trait Writer : Channel {
     }
 
     // Write NUL-terminated `string` of any length (`uword`-indexed); returns bytes written.
-    fun writeString(s: string): uword {
+    noinline fun writeString(s: string): uword {
         var count: uword = 0
         while (count < 0xffff && s[count] != 0) {
             if (!this.writeByte(s[count])) {
@@ -229,7 +229,7 @@ trait Writer : Channel {
     }
 
     // Write NUL-terminated `ubyte[]` buffer up to `maxLen` bytes; returns bytes written.
-    fun writeString(buf: ubyte[], maxLen: uword): uword {
+    noinline fun writeString(buf: ubyte[], maxLen: uword): uword {
         var count: uword = 0
         while (count < maxLen && buf[count] != 0) {
             if (!this.writeByte(buf[count])) {
@@ -241,7 +241,7 @@ trait Writer : Channel {
     }
 
     // Append CR (and optional LF) when the preceding string write completed without error.
-    fun finishNewline(count: uword, complete: bool, sendLf: bool): uword {
+    noinline fun finishNewline(count: uword, complete: bool, sendLf: bool): uword {
         if (!complete || !this.writeByte(0x0d)) {
             return count
         }
