@@ -24,10 +24,6 @@ const val HUD_Y: ubyte = 255
 var screenRam: ubyte[uword, 1000]^0xb000
 var spritePtrs: ubyte[8]^0xb3f8
 var colorRam: ubyte[uword, 1000]^0xd800
-var vicIdleByte: ubyte^0xbfff
-var charsetPad0: ubyte[uword, 256]^0xb800
-var charsetPad1: ubyte[uword, 568]^0xbac8
-var charsetPad2: ubyte[uword, 168]^0xbf58
 
 var hwNmiVector: uword^0xfffa
 var hwIrqVector: uword^0xfffe
@@ -89,10 +85,8 @@ fun initScrollSystem() {
     cia2PortADirection := 0x03
     cia2PortA = (cia2PortA & 0xfc) | 0x01
 
-    // Clear unused charset slots ($B800-$B8FF, $BAC8-$BCFF, $BF58-$BFFF) via compact asm loop
+    // Charset base and screen base inside VIC bank 2
     screenAddressHigh = 0xce
-    asm("lda #$00\ntax\n1:\nsta $b800,x\nsta $bac8,x\nsta $bbe8,x\ninx\nbne 1b\nldx #$a7\n2:\nsta $bf58,x\ndex\nbpl 2b")
-    vicIdleByte = 0x00
 
     // Clear all 25 rows of Screen & Color RAM once (bottom rows 23..24 remain clean black/empty)
     var i: uword = 0

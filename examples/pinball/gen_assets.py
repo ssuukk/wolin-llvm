@@ -670,6 +670,40 @@ def make_charset_and_flippers():
             chars[text_base + i][r] = (glyph[r] << 1)
         chars[text_base + i][7] = 0
 
+    # 0x84..0x9B: 2x2-cell (16x16) block letters for the title screen logo.
+    # Six letters, four 8x8 glyphs each, in row-major order (TL, TR, BL, BR).
+    title_base = 0x84
+    for li, ch in enumerate("PINBALL"):
+        glyph = FONT_5X7[ch]
+        grid = [[0] * 16 for _ in range(16)]
+        for gy in range(7):
+            for gx in range(5):
+                if glyph[gy] & (1 << (4 - gx)):
+                    for dy in range(2):
+                        for dx in range(2):
+                            grid[1 + gy * 2 + dy][3 + gx * 2 + dx] = 1
+        for qy in range(2):
+            for qx in range(2):
+                cidx = title_base + li * 4 + qy * 2 + qx
+                for r in range(8):
+                    b = 0
+                    for c in range(8):
+                        if grid[qy * 8 + r][qx * 8 + c]:
+                            b |= 1 << (7 - c)
+                    chars[cidx][r] = b
+
+    # 0x9C: slash, so the title screen can name the '/' right-flipper key
+    set_char(0x9C, [
+        "......#.",
+        ".....#..",
+        "....#...",
+        "...#....",
+        "..#.....",
+        "........",
+        "........",
+        "........",
+    ])
+
     # -----------------------------------------------------------------------
     # 3. Rasterize 3-state 8x4 Flippers (64x32 px) into tiles 0xA0..0xFF
     # -----------------------------------------------------------------------
@@ -976,8 +1010,9 @@ def write_outputs():
 package demo.pinball
 
 // VIC Bank 2 ($8000-$BFFF) top-packed graphic regions ($B000 Screen, $B400 Sprites, $B800 Charset)
-// Charset incbins only the two populated char blocks (0x20..0x58 and 0xA0..0xEA) to save ~1 KB of .rodata
+// Charset incbins the populated char blocks (0x20..0x58, 0x60..0x9C, 0xA0..0xEA) to save .rodata
 var charsetLow: ubyte[uword, 456]^0xb900 = incbin("charset.bin", 256, 456)
+var charsetText: ubyte[uword, 488]^0xbb00 = incbin("charset.bin", 768, 488)
 var charsetFlip: ubyte[uword, 600]^0xbd00 = incbin("charset.bin", 1280, 600)
 var ballSprite: ubyte[64]^0xb400 = incbin("ball_sprite.bin")
 var digitSprites: ubyte[uword, 640]^0xb440 = incbin("digits.bin")
@@ -1051,6 +1086,7 @@ const val CH_CHEV_R: ubyte = 0x58
 
 const val CH_TEXT_A: ubyte = 0x60
 const val CH_TEXT_0: ubyte = 0x7a
+const val CH_TEXT_SLASH: ubyte = 0x9c
 
 // 7x9 compact HUD glyph bitmaps (index: 0..9, 10=B, 11=X, 12=I, 13=N, 14=T, 15=F, 16=L, 17=space)
 @section(".rodata") const val HUD_GLYPHS: ubyte[162] = [

@@ -223,10 +223,16 @@ fun stepPhysicsIntSubstep(useHardwareLatch: bool) {
     }
 
     // Anti-stall safety net on playfield (skip shooter chute and held flipper cradles)
+    //
+    // The threshold must exceed the longest time a ballistic ball can stay inside
+    // the slow window. At the apex of any slow arc, gravity crosses vy=-16..+16 in
+    // ~40 substeps (0.75/substep, minus damping); 24 is inside that window, so the
+    // net used to kick balls floating in open air. Genuinely stuck balls stay slow
+    // far longer, so 64 still rescues them.
     val onHeldFlipper: bool = ((leftFlipperState == 2 || rightFlipperState == 2) && ballY_px >= 520)
     if (intPosX < 18176 && !onHeldFlipper && intVelX > -8 && intVelX < 8 && intVelY > -16 && intVelY < 16) {
         stallSubTicks = stallSubTicks + 1
-        if (stallSubTicks >= 24) {
+        if (stallSubTicks >= 64) {
             stallSubTicks = 0
             intVelX = if ((colRandWord.lo & 1) == 0) 28 else -28
             intVelY = -20

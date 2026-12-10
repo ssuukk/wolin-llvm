@@ -2,8 +2,9 @@
 package demo.pinball
 
 // VIC Bank 2 ($8000-$BFFF) top-packed graphic regions ($B000 Screen, $B400 Sprites, $B800 Charset)
-// Charset incbins only the two populated char blocks (0x20..0x58 and 0xA0..0xEA) to save ~1 KB of .rodata
+// Charset incbins the populated char blocks (0x20..0x58, 0x60..0x9C, 0xA0..0xEA) to save .rodata
 var charsetLow: ubyte[uword, 456]^0xb900 = incbin("charset.bin", 256, 456)
+var charsetText: ubyte[uword, 488]^0xbb00 = incbin("charset.bin", 768, 488)
 var charsetFlip: ubyte[uword, 600]^0xbd00 = incbin("charset.bin", 1280, 600)
 var ballSprite: ubyte[64]^0xb400 = incbin("ball_sprite.bin")
 var digitSprites: ubyte[uword, 640]^0xb440 = incbin("digits.bin")
@@ -77,6 +78,7 @@ const val CH_CHEV_R: ubyte = 0x58
 
 const val CH_TEXT_A: ubyte = 0x60
 const val CH_TEXT_0: ubyte = 0x7a
+const val CH_TEXT_SLASH: ubyte = 0x9c
 
 // 7x9 compact HUD glyph bitmaps (index: 0..9, 10=B, 11=X, 12=I, 13=N, 14=T, 15=F, 16=L, 17=space)
 @section(".rodata") const val HUD_GLYPHS: ubyte[162] = [

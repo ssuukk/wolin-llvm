@@ -11,13 +11,12 @@ import c64.kernal.*
 // Example (file / trait usage):
 //   var f: File
 //   if (f.open(IoDevice.DISK, SecondaryAddr.DATA, "data.txt,s,r")) {
-//       var r: Reader = f
 //       var line: ubyte[300]
-//       while (!r.isEof() && !r.hasError()) {
-//           val n: uword = r.readLine(line, 300)
+//       while (!f.isEof() && !f.hasError()) {
+//           val n: uword = f.readLine(line, 300)
 //           ...
 //       }
-//       r.close()
+//       f.close()
 //   }
 //
 // Example (RAM stream + copyStream):

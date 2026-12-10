@@ -125,6 +125,8 @@ fun main() {
     initReuPlayfield()
     initHudSprites()
 
+    showTitleScreen()
+
     val bootSeed: udword = (cia1TimerALow.toUdword() shl 16) | (rasterCounter.toUdword() shl 8) | 0x9e370001
     seedRandomInt(bootSeed)
     // seedRandomFloat(bootSeed xor 0x517cc1b7) // float engine commented out

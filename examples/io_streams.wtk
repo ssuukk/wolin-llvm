@@ -81,16 +81,15 @@ fun main() {
     println("")
     println("reading drive 8 status:")
     if (diskFile.open(IoDevice.DISK, SecondaryAddr.CMD, "")) {
-        val r: Reader = diskFile
-        val n: uword = r.readLine(col2Buf, 64)
+        val n: uword = diskFile.readLine(col2Buf, 64)
         if (n > 0) {
             print("  ")
             printBuf(col2Buf, 64)
             chrout(Petscii.RETURN)
         } else {
-            println("  no data (err=${r.error()} st=${r.status()})")
+            println("  no data (err=${diskFile.error()} st=${diskFile.status()})")
         }
-        r.close()
+        diskFile.close()
     } else {
         println("  open failed (err=${diskFile.error()} st=${diskFile.status()})")
     }
@@ -99,12 +98,11 @@ fun main() {
     println("")
     println("reading scores.csv:")
     if (csvFile.open(IoDevice.DISK, SecondaryAddr.DATA, "scores.csv,s,r")) {
-        val csv: Reader = csvFile
-        dumpTwoColumn(csv, ',', " -> ")
-        if (csv.hasError()) {
-            println("  read error (err=${csv.error()} st=${csv.status()})")
+        dumpTwoColumn(csvFile, ',', " -> ")
+        if (csvFile.hasError()) {
+            println("  read error (err=${csvFile.error()} st=${csvFile.status()})")
         }
-        csv.close()
+        csvFile.close()
     } else {
         println("  open failed (err=${csvFile.error()} st=${csvFile.status()})")
     }

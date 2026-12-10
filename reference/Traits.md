@@ -99,9 +99,45 @@ fun main() {
 - Not supported: trait bounds or generics, downcasting,
   methods on arrays or scalars, and methods that return a struct.
 
+### Trait methods on a concrete receiver
+
+A struct's method table is the union of its inherent methods and the
+effective methods of every trait it implements — inherited supertraits and
+copied default bodies included. A struct value therefore already has every
+trait method, and `f.readLine(...)` is an ordinary static call resolved on
+the struct: no vtable, no trait cell, no temporary. `File`, which implements
+`IoStream : Reader, Writer`, has `open` (inherent `impl File`),
+`readLine`/`close` (its `IoStream` impl), and `hasError` (a copied `Channel`
+default) in that one method table.
+
+A concrete struct is converted to a trait value implicitly wherever a trait
+is expected: a function argument, a `val`/`var` initializer with a declared
+trait type, a `return` of trait type, an `if`/`when` unified to a trait, and
+an assignment to a trait field or array element. The compiler stores the
+struct's address and its static `(struct, trait)` vtable in the 4-byte cell.
+No cast operator exists, and none is needed here: `val r: Reader = f`
+followed only by `r.readLine(...)` is redundant source — call the method on
+`f`.
+
+A trait-typed value is still required when the value itself must be a trait:
+
+- the storage is heterogeneous — a trait array, a trait struct field, or a
+  parameter or local that receives different implementors
+  (`shapes: Shape[ubyte, 3]`, `var s: Shape = if (c) rect else square`);
+- the receiver must dispatch through its vtable, for example a copied trait
+  value or a subtrait value used through a supertrait;
+- two trait impls on the same struct declare the same `(name, paramTypes)`
+  signature; `s.m(...)` on the struct is then rejected as ambiguous, while a
+  trait-typed receiver selects that trait's slot.
+
+There is no downcast syntax: a trait value carries only a data pointer and a
+vtable pointer, and the language has no runtime type information to check a
+conversion to a subtrait or to a struct. The struct→trait and
+subtrait→supertrait conversions are static and cannot fail.
+
 ### Trait values
 
-A trait name is a type: `var s: Shape`. The value is a 4-byte non-owning
+A trait name is also a type: `var s: Shape`. The value is a 4-byte non-owning
 cell: a 2-byte data pointer followed by a 2-byte vtable pointer. Assigning
 a struct stores the struct's address and the static vtable for
 `(struct, trait)`; assigning another trait value copies both pointers. The
