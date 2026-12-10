@@ -81,6 +81,10 @@ fun areaOf(s: Shape): uword { return s.area() }
 
 fun sameArea(a: Shape, b: Shape): bool { return a.area() == b.area() }
 
+// A bounded type parameter: the bound gives `s` the Shape methods, and the
+// instantiation with `Rect` keeps the concrete type, so the call is static.
+fun <T : Shape> staticArea(s: T): uword { return s.area() }
+
 // A trait return. The return carries the cell's *contents* — the two
 // pointers packed into one 32-bit value — because the callee's frame dies
 // with the call. The caller unpacks them into a fresh cell.
@@ -119,6 +123,7 @@ fun main() {
 
     println("local=${q.name()} alias=${alias.area()}")
     println("param area=${areaOf(r)} same=${sameArea(r, shapes[0])}")
+    println("bounded area=${staticArea<Rect>(rect)}")
     println("pick=${pick(false).name()} ${pick(false).area()} when=${byIndex(1).area()}")
     println("field=${box.shape.name()} area=${box.shape.area()} tag=${box.tag}")
 

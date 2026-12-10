@@ -130,6 +130,10 @@ A trait-typed value is still required when the value itself must be a trait:
   signature; `s.m(...)` on the struct is then rejected as ambiguous, while a
   trait-typed receiver selects that trait's slot.
 
+A bounded type parameter (`fun <T : Shape>`) keeps that static resolution
+inside a generic body when the argument is a struct; an unbounded `T` has no
+methods at all. See *Generic functions* in `Functions.md`.
+
 There is no downcast syntax: a trait value carries only a data pointer and a
 vtable pointer, and the language has no runtime type information to check a
 conversion to a subtrait or to a struct. The struct→trait and
