@@ -344,14 +344,13 @@ class AstBuilder(private val baseDir: Path? = null) {
         val isNoinline = modifiers.any { it.parameterModifier()?.NOINLINE() != null }
         val fixedAddress = ctx.locationReference()?.let { locationAddress(it) }
         val typeParams = mutableListOf<String>()
+        val typeBounds = LinkedHashMap<String, WolinType>()
         ctx.typeParameters()?.typeParameter()?.forEach { tp ->
             if (tp.modifierList() != null) {
                 throw SemaException("Type parameter modifiers are not supported", tp.start.line)
             }
-            if (tp.COLON() != null || tp.type() != null) {
-                throw SemaException("Generic type parameter bounds are not supported yet", tp.start.line)
-            }
             val tpName = tp.simpleIdentifier().text
+            tp.type()?.let { typeBounds[tpName] = buildType(it).type }
             if (tpName in typeParams) {
                 throw SemaException("Duplicate type parameter $tpName", tp.start.line)
             }
@@ -394,6 +393,7 @@ class AstBuilder(private val baseDir: Path? = null) {
                 isNoinline = isNoinline,
                 isNaked = isNaked,
                 typeParams = typeParams,
+                typeBounds = typeBounds,
             )
         } finally {
             activeTypeParams.clear()

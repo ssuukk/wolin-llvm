@@ -270,6 +270,8 @@ sealed interface Ast {
         val isNaked: Boolean = false,
         /** Generic type parameter names (`fun <T>`), empty for non-generic functions. */
         val typeParams: List<String> = emptyList(),
+        /** Bounds on [typeParams] (`fun <T : Shape>`), keyed by parameter name. */
+        val typeBounds: Map<String, WolinType> = emptyMap(),
     ) : Ast {
         /** Trait qualifier added to mangled symbol when two trait impls on one struct share a signature. */
         var mangledTraitQualifier: String? = null

@@ -2088,6 +2088,13 @@ class TypeChecker {
                 throw SemaException("Borrowed view parameter T^ is only supported on inline fun parameters")
             }
         }
+        fn.typeParams.forEach { name ->
+            val bound = fn.typeBounds[name] ?: return@forEach
+            resolveType(bound)
+            if (bound.kind != TypeKind.TRAIT) {
+                throw SemaException("Bound of type parameter $name must be a trait, not $bound")
+            }
+        }
     }
 
     private fun instantiateGenericFun(template: FunDecl, rawTypeArgs: List<WolinType>, line: Int?): Symbol.FunSymbol {

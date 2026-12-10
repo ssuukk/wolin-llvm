@@ -1,0 +1,84 @@
+package pl.qus.wolin.sema
+
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.assertThrows
+import pl.qus.wolin.ast.Ast
+import pl.qus.wolin.driver.Diagnostics
+import pl.qus.wolin.parser.ParserFacade
+import kotlin.test.assertTrue
+
+class GenericBoundTest {
+    private fun check(src: String): Ast.Program =
+        TypeChecker().check(AstBuilder().build(ParserFacade(Diagnostics()).parse(src, "t.wtk")!!))
+
+    private fun rejects(src: String, fragment: String) {
+        val e = assertThrows<SemaException> { check(src) }
+        assertTrue(e.message!!.contains(fragment), "expected '$fragment', got: ${e.message}")
+    }
+
+    @Test fun `accepts a bounded type parameter`() {
+        check(
+            "trait Shape { fun area(): uword }\n" +
+                "fun <T : Shape> unused(x: T) { }\n" +
+                "fun main() { }"
+        )
+    }
+
+    @Test fun `rejects a struct bound`() {
+        rejects(
+            "struct R { var w: ubyte }\n" +
+                "fun <T : R> unused(x: T) { }\n" +
+                "fun main() { }",
+            "must be a trait"
+        )
+    }
+
+    @Test fun `rejects an unknown bound`() {
+        rejects(
+            "fun <T : Nope> unused(x: T) { }\n" +
+                "fun main() { }",
+            "Unknown struct"
+        )
+    }
+
+    @Test fun `accepts a struct that implements the bound`() {
+        check(
+            "trait Shape { fun area(): uword }\n" +
+                "struct R { var w: ubyte }\n" +
+                "impl R : Shape { fun area(): uword { return 1 } }\n" +
+                "fun <T : Shape> areaOf(s: T): uword { return s.area() }\n" +
+                "var r: R\n" +
+                "fun main() { val n: uword = areaOf<R>(r); while (true) {} }"
+        )
+    }
+
+    @Test fun `accepts the bound trait itself and a subtrait as type arguments`() {
+        check(
+            "trait A { fun f(): ubyte }\n" +
+                "trait B : A { }\n" +
+                "fun <T : A> call(x: T): ubyte { return x.f() }\n" +
+                "var b: B\n" +
+                "fun main() { val n: ubyte = call<B>(b); while (true) {} }"
+        )
+    }
+
+    @Test fun `rejects a struct that does not implement the bound`() {
+        rejects(
+            "trait Shape { fun area(): uword }\n" +
+                "struct Other { var w: ubyte }\n" +
+                "fun <T : Shape> areaOf(s: T): uword { return s.area() }\n" +
+                "var o: Other\n" +
+                "fun main() { areaOf<Other>(o); while (true) {} }",
+            "does not satisfy bound"
+        )
+    }
+
+    @Test fun `rejects a scalar type argument for a trait bound`() {
+        rejects(
+            "trait Shape { fun area(): uword }\n" +
+                "fun <T : Shape> areaOf(s: T): uword { return s.area() }\n" +
+                "fun main() { val n: ubyte = 1; areaOf<ubyte>(n); while (true) {} }",
+            "does not satisfy bound"
+        )
+    }
+}
