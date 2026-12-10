@@ -19,3 +19,6 @@ build/
 *.map
 *.elf
 /.kotlin/errors/
+
+# Isolated git worktrees
+.worktrees/
