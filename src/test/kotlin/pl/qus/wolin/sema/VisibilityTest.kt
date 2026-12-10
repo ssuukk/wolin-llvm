@@ -176,4 +176,81 @@ class VisibilityTest {
             "main.wtk" to "package app\nimport lib.marker\nfun main() { val x: ubyte = marker<ubyte>(1) }",
         )
     }
+
+    @Test fun `private field is visible through this in its own file`() {
+        compileFiles(
+            "s.wtk" to """
+                package lib
+                struct S { private var x: ubyte = 0 }
+                impl S { fun set(v: ubyte) { this.x = v } }
+            """.trimIndent(),
+        )
+    }
+
+    @Test fun `private field is hidden from another file in the same package`() {
+        rejectsFiles(
+            "s.wtk" to "package lib\nstruct S { private var x: ubyte = 0 }",
+            "main.wtk" to "package lib\nfun main() { var s: S; s.x = 1 }",
+            fragment = "private field",
+        )
+    }
+
+    @Test fun `internal field is visible in the package but not outside it`() {
+        compileFiles(
+            "s.wtk" to "package lib\nstruct S { internal var x: ubyte = 0 }",
+            "main.wtk" to "package lib\nfun main() { var s: S; s.x = 1 }",
+        )
+        rejectsFiles(
+            "s.wtk" to "package lib\nstruct S { internal var x: ubyte = 0 }",
+            "main.wtk" to "package app\nimport lib.S\nfun main() { var s: S; s.x = 1 }",
+            fragment = "internal field",
+        )
+    }
+
+    @Test fun `private inherent method is hidden from another file in the same package`() {
+        rejectsFiles(
+            "s.wtk" to "package lib\nstruct S { var x: ubyte }\nimpl S { private fun f() { } }",
+            "main.wtk" to "package lib\nfun main() { var s: S; s.f() }",
+            fragment = "private method",
+        )
+    }
+
+    @Test fun `internal inherent method is visible in the package`() {
+        compileFiles(
+            "s.wtk" to "package lib\nstruct S { var x: ubyte }\nimpl S { internal fun f() { } }",
+            "main.wtk" to "package lib\nfun main() { var s: S; s.f() }",
+        )
+    }
+
+    @Test fun `private and internal trait-impl methods are rejected`() {
+        rejectsFiles(
+            "s.wtk" to """
+                package lib
+                trait T { fun f() }
+                struct S { var x: ubyte }
+                impl S : T { private fun f() { } }
+            """.trimIndent(),
+            fragment = "must be public",
+        )
+        rejectsFiles(
+            "s.wtk" to """
+                package lib
+                trait T { fun f() }
+                struct S { var x: ubyte }
+                impl S : T { internal fun f() { } }
+            """.trimIndent(),
+            fragment = "must be public",
+        )
+    }
+
+    @Test fun `public trait-impl method is accepted`() {
+        compileFiles(
+            "s.wtk" to """
+                package lib
+                trait T { fun f() }
+                struct S { var x: ubyte }
+                impl S : T { public fun f() { } }
+            """.trimIndent(),
+        )
+    }
 }

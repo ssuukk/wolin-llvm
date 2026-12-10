@@ -950,6 +950,16 @@ class TypeChecker {
                 }
             }
             impl.methods = effectiveMethods(impl, struct, directTraits, allTraits)
+            if (directTraits.isNotEmpty()) {
+                impl.methods.forEach { method ->
+                    if (method.visibility != Visibility.PUBLIC) {
+                        throw SemaException(
+                            "Method '${method.name}' implements trait '${directTraits.first().name}' and must be public",
+                            impl.line,
+                        )
+                    }
+                }
+            }
             for (t in allTraits) {
                 val slots = t.effectiveMethods.map { tm ->
                     impl.methods.first { it.name == tm.name && sameParams(it, tm) }
@@ -1020,6 +1030,9 @@ class TypeChecker {
         }
         val seen = mutableListOf<FunDecl>()
         for (method in decl.methods) {
+            if (method.visibility != Visibility.PUBLIC) {
+                throw SemaException("Trait methods are always public", decl.line)
+            }
             checkMethodSignature(method, null)
             if (seen.any { it.name == method.name && sameParams(it, method) }) {
                 throw SemaException("Duplicate method ${method.name} in trait ${decl.name}", decl.line)
@@ -3995,6 +4008,7 @@ class TypeChecker {
                     ?: throw SemaException("Cannot access member ${target.name} of $receiverType")
                 val field = owner.fields.firstOrNull { it.name == target.name }
                     ?: throw SemaException("Unknown field ${target.name} in ${owner.name}")
+                requireFieldVisible(field, owner)
                 if (field.isVal) {
                     throw SemaException("Cannot assign to val field ${field.name}")
                 }
@@ -4279,7 +4293,16 @@ class TypeChecker {
             if (candidates.isNullOrEmpty()) {
                 throw SemaException("Struct ${owner.name} has no method ${callee.name}")
             }
-            val groups = groupBindingsByParams(candidates)
+            val visibleCandidates = candidates.filter {
+                isVisibleFrom(it.decl.visibility, structScopes[owner], currentFile)
+            }
+            if (visibleCandidates.isEmpty()) {
+                val hidden = candidates.first { it.decl.visibility != Visibility.PUBLIC }
+                throw SemaException(
+                    "Cannot access ${hidden.decl.visibility.name.lowercase()} method '${callee.name}' of ${owner.name}",
+                )
+            }
+            val groups = groupBindingsByParams(visibleCandidates)
             val thisCallImpl = if (callee.receiver is ThisRef && currentThis === owner) currentImpl else null
             val resolvedGroupBindings = groups.map { group ->
                 val implMatch = thisCallImpl?.let { imp ->
@@ -5594,6 +5617,14 @@ class TypeChecker {
         return expr.type
     }
 
+    private fun requireFieldVisible(field: GlobalDecl, owner: StructDecl) {
+        if (!isVisibleFrom(field.visibility, structScopes[owner], currentFile)) {
+            throw SemaException(
+                "Cannot access ${field.visibility.name.lowercase()} field '${field.name}' of ${owner.name}",
+            )
+        }
+    }
+
     private fun checkMemberAccess(expr: MemberAccess): WolinType {
         val receiver = expr.receiver
         if (receiver is VarRef) {
@@ -5639,6 +5670,7 @@ class TypeChecker {
             ?: throw SemaException("Cannot access member ${expr.name} of $receiverType")
         val field = owner.fields.firstOrNull { it.name == expr.name }
             ?: throw SemaException("Unknown field ${expr.name} in ${owner.name}")
+        requireFieldVisible(field, owner)
         expr.owner = owner
         expr.type = field.type
         return expr.type
