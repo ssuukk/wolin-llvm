@@ -2122,6 +2122,16 @@ class TypeChecker {
             resolveType(copy, line)
             copy
         }
+        template.typeParams.forEachIndexed { index, name ->
+            val bound = template.typeBounds[name] ?: return@forEachIndexed
+            val arg = resolvedArgs[index]
+            if (!isAssignable(arg, bound)) {
+                throw SemaException(
+                    "Type argument $arg does not satisfy bound $bound of type parameter $name",
+                    line,
+                )
+            }
+        }
         val key = template to resolvedArgs.map { Mangler.typeTag(it) }
         monomorphizedCache[key]?.let { cached ->
             val ownerPrefix = funOwners[template]?.mangledPrefix ?: ""
