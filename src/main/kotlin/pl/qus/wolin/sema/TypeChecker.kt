@@ -241,6 +241,18 @@ class TypeChecker {
         // each other across files regardless of command-line order.
         prepareConstantsAndEnums(scopes)
         checkAllStructFieldInitialisers(scopes)
+        // Resolve generic bounds for every file before any body is checked: a
+        // call may instantiate a template declared later in the file or in a
+        // file whose body is checked afterwards.
+        scopes.forEach { fileScope ->
+            fileImports = fileScope.imports
+            structTypes = structsByScope.getValue(fileScope)
+            traitTypes = traitsByScope.getValue(fileScope)
+            enumTypes = enumsByScope.getValue(fileScope)
+            fileScope.functions.forEach { fn ->
+                if (fn.typeParams.isNotEmpty()) validateGenericTemplate(fn)
+            }
+        }
         scopes.forEach { fileScope ->
             checkFile(fileScope, file)
         }
@@ -2126,7 +2138,7 @@ class TypeChecker {
             val bound = template.typeBounds[name] ?: return@forEachIndexed
             val arg = resolvedArgs[index]
             if (!isAssignable(arg, bound)) {
-                throw SemaException(
+                throw BoundException(
                     "Type argument $arg does not satisfy bound $bound of type parameter $name",
                     line,
                 )
@@ -4282,7 +4294,17 @@ class TypeChecker {
                     if (genericMatches.isEmpty()) {
                         throw SemaException("No overload of ${callee.name} takes ${expr.typeArgs.size} type arguments", expr.line)
                     }
-                    genericMatches.map { instantiateGenericFun(it.decl, expr.typeArgs, expr.line) }
+                    val boundFailures = mutableListOf<BoundException>()
+                    val viable = genericMatches.mapNotNull { candidate ->
+                        try {
+                            instantiateGenericFun(candidate.decl, expr.typeArgs, expr.line)
+                        } catch (e: BoundException) {
+                            boundFailures += e
+                            null
+                        }
+                    }
+                    if (viable.isEmpty()) throw boundFailures.first()
+                    viable
                 } else {
                     val nonGeneric = symbol.candidates.filter { it.decl.typeParams.isEmpty() }
                     if (nonGeneric.isEmpty()) {

@@ -4,6 +4,8 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import pl.qus.wolin.ast.Ast
 import pl.qus.wolin.driver.Diagnostics
+import pl.qus.wolin.driver.ProgramBuilder
+import pl.qus.wolin.driver.SourceFile
 import pl.qus.wolin.parser.ParserFacade
 import kotlin.test.assertTrue
 
@@ -93,14 +95,55 @@ class GenericBoundTest {
         )
     }
 
-    @Test fun `a bounded T view calls the bound method after monomorphisation`() {
+    @Test fun `a bounded template declared after its caller resolves the bound`() {
         check(
             "trait Shape { fun area(): uword }\n" +
                 "struct R { var w: ubyte }\n" +
-                "impl R : Shape { fun area(): uword { return this.w.toUword() } }\n" +
-                "fun <T : Shape> twice(var s: T^): uword { return s.area() * 2 }\n" +
+                "impl R : Shape { fun area(): uword { return 1 } }\n" +
                 "var r: R\n" +
-                "fun main() { val n: uword = twice<R>(r); while (true) {} }"
+                "fun main() { val n: uword = areaOf<R>(r); while (true) {} }\n" +
+                "fun <T : Shape> areaOf(s: T): uword { return s.area() }"
+        )
+    }
+
+    @Test fun `a bounded template in a later file resolves the bound`() {
+        val program = ProgramBuilder().build(
+            listOf(
+                SourceFile(
+                    "main.wtk",
+                    """
+                    package app
+                    import lib.*
+                    fun main() {
+                        var r: R
+                        accept<R>(r)
+                        while (true) {}
+                    }
+                    """.trimIndent(),
+                ),
+                SourceFile(
+                    "lib.wtk",
+                    """
+                    package lib
+                    trait Shape { fun area(): uword }
+                    struct R { var w: ubyte }
+                    impl R : Shape { fun area(): uword { return 1 } }
+                    fun <T : Shape> accept(x: T) { }
+                    """.trimIndent(),
+                ),
+            ),
+        )
+        TypeChecker().check(program)
+    }
+
+    @Test fun `a bound failure does not abort overload selection`() {
+        check(
+            "trait Shape { fun area(): uword }\n" +
+                "struct Other { var w: ubyte }\n" +
+                "fun <T : Shape> f(x: T): uword { return x.area() }\n" +
+                "fun <T> f(x: T, y: T): uword { return 2 }\n" +
+                "var o: Other\n" +
+                "fun main() { val n: uword = f<Other>(o, o); while (true) {} }"
         )
     }
 }
