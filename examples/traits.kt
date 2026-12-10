@@ -1,7 +1,7 @@
 // traits.kt — every trait feature the compiler implements.
 //
 // Build:
-//   make examples/traits.prg
+//   wolin-build examples/traits.yml
 //
 // A trait is a set of method signatures. A struct opts in with
 // `impl Type : Trait`; a trait name is also a type (`var s: Shape`), so a

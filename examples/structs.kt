@@ -2,7 +2,7 @@
 // structs, and dynamic traits.
 //
 // Build:
-//   make examples/structs.prg
+//   wolin-build examples/structs.yml
 
 package demo.structs
 

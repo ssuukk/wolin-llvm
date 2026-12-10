@@ -10,7 +10,7 @@
 //   SPACE  : drop the ball again
 //
 // Build:
-//   make examples/ball_physics.prg
+//   wolin-build examples/ball_physics.yml
 
 package demo.physics
 

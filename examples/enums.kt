@@ -1,7 +1,7 @@
 // enums.kt — simple enums: anonymous, named, bitmask expressions, and `: uword` enums.
 //
 // Build:
-//   make examples/enums.prg
+//   wolin-build examples/enums.yml
 
 package demo.enums
 

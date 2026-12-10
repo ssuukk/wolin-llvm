@@ -1,7 +1,7 @@
 // openai_client.kt — simple OpenAI-compatible chat client for C64 + Meatloaf.
 //
 // Build:
-//   make examples/openai_client.prg
+//   wolin-build examples/openai_client.yml
 //
 // Requires a Meatloaf ESP32 IEC device on device 8 talking to an OpenAI-
 // compatible `/v1/chat/completions` endpoint on a local IP (e.g. llama.cpp

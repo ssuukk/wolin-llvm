@@ -1,8 +1,8 @@
 # wolin-build
 
 Builds one Wolin program from a YAML config. It replaces the per-program
-`java -cp ... pl.qus.wolin.driver.MainKt ...` line and the hand-maintained
-stdlib file list in the root `Makefile`.
+`java -cp ... pl.qus.wolin.driver.MainKt ...` invocation and the
+hand-maintained stdlib file list.
 
 The tool does not build the compiler. Build it once with `./gradlew build`
 before using `wolin-build`.
@@ -50,8 +50,8 @@ directory, and under the stdlib. Hidden directories are skipped. Because Wolin
 resolves same-package declarations without imports, package granularity is
 required: stdlib files call each other across files in the same package.
 
-Stdlib files are emitted in the Makefile's proven link order; the order affects
-global layout and initialisation. Local files are sorted by path.
+Stdlib files are emitted in the canonical link order; the order affects global
+layout and initialisation. Local files are sorted by path.
 
 ## Stdlib location
 

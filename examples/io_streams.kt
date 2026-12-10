@@ -2,7 +2,7 @@
 // and `stdlib/wolin/file.kt`.
 //
 // Build:
-//   make examples/io_streams.prg
+//   wolin-build examples/io_streams.yml
 //
 // Demonstrates:
 //   - Named enums (`IoDevice`, `SecondaryAddr`, `IoError`, `IoStatus`)

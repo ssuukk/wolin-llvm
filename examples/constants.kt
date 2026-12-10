@@ -4,7 +4,7 @@
 // name is folded and inlined at compile time, so a constant costs nothing at runtime.
 //
 // Build:
-//   make examples/constants.prg
+//   wolin-build examples/constants.yml
 
 package demo.constants
 

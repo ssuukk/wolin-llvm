@@ -21,7 +21,7 @@
 //                   back on eviction, on reuFlush/reuFlushAll, or on free
 //                   (discarded, because the object is dead).
 //
-// Build:  make examples/safe_pointers.prg
+// Build:  wolin-build examples/safe_pointers.yml
 // Run:    x64sc -reu -reusize 512 -autostart examples/safe_pointers.prg
 
 package demo.safepointers
