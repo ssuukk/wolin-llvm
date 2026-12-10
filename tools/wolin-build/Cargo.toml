@@ -1,0 +1,7 @@
+[package]
+name = "wolin-build"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+yaml-rust2 = "0.13"
