@@ -29,6 +29,7 @@ import pl.qus.wolin.ast.NullLit
 import pl.qus.wolin.ast.RealLit
 import pl.qus.wolin.ast.RotateExpr
 import pl.qus.wolin.ast.SizeOfExpr
+import pl.qus.wolin.ast.StrBytesExpr
 import pl.qus.wolin.ast.SliceExpr
 import pl.qus.wolin.ast.StringLit
 import pl.qus.wolin.ast.StringTemplate
@@ -230,6 +231,7 @@ class ExprEmitter(
         is AsmExpr -> emitAsm(e)
         is AddrOf -> emitAddrOf(e)
         is SliceExpr -> emitSlice(e)
+        is StrBytesExpr -> emit(e.value)
         is RotateExpr -> emitRotate(e)
         is JoinWordsExpr -> emitJoinWords(e)
         is SizeOfExpr -> IrValue(e.byteSize.toString(), IrType.I16)

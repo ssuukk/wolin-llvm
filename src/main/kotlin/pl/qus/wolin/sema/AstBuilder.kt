@@ -861,6 +861,16 @@ class AstBuilder(private val baseDir: Path? = null) {
             }
             return SliceExpr(args[0], args[1], Types.unit)
         }
+        if (callee is VarRef && callee.name == "strBytes") {
+            if (ctx.annotatedLambda().isNotEmpty() || ctx.typeArguments() != null) {
+                throw SemaException("strBytes does not accept lambdas or type arguments", ctx.start.line)
+            }
+            val args = ctx.valueArguments()?.valueArgument().orEmpty().map { buildExpression(it.expression()) }
+            if (args.size != 1) {
+                throw SemaException("strBytes expects 1 argument, got ${args.size}", ctx.start.line)
+            }
+            return StrBytesExpr(args[0], Types.unit)
+        }
         if (callee is VarRef && callee.name == "incbin") {
             return buildIncbin(ctx)
         }

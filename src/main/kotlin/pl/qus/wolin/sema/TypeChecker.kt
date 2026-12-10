@@ -2032,6 +2032,7 @@ class TypeChecker {
             is AsmExpr -> expr.args.forEach { varRefs(it, out, shadowed) }
             is AddrOf -> varRefs(expr.target, out, shadowed)
             is SliceExpr -> { varRefs(expr.array, out, shadowed); varRefs(expr.offset, out, shadowed) }
+            is StrBytesExpr -> varRefs(expr.value, out, shadowed)
             is RotateExpr -> {
                 varRefs(expr.value, out, shadowed)
                 expr.count?.let { varRefs(it, out, shadowed) }
@@ -2380,6 +2381,7 @@ class TypeChecker {
         is AsmExpr -> e.args.any(::containsLocalDeclInExpr)
         is AddrOf -> containsLocalDeclInExpr(e.target)
         is SliceExpr -> containsLocalDeclInExpr(e.array) || containsLocalDeclInExpr(e.offset)
+        is StrBytesExpr -> containsLocalDeclInExpr(e.value)
         is RotateExpr -> containsLocalDeclInExpr(e.value) || (e.count != null && containsLocalDeclInExpr(e.count))
         is JoinWordsExpr -> containsLocalDeclInExpr(e.hi) || containsLocalDeclInExpr(e.lo)
         is FreeClosureExpr -> containsLocalDeclInExpr(e.target)
@@ -3142,6 +3144,7 @@ class TypeChecker {
             is AsmExpr -> e.args.forEach { visitLabelExpr(it, out) }
             is AddrOf -> visitLabelExpr(e.target, out)
             is SliceExpr -> { visitLabelExpr(e.array, out); visitLabelExpr(e.offset, out) }
+            is StrBytesExpr -> visitLabelExpr(e.value, out)
             is RotateExpr -> {
                 visitLabelExpr(e.value, out)
                 e.count?.let { visitLabelExpr(it, out) }
@@ -3454,6 +3457,7 @@ class TypeChecker {
         is AsmExpr -> checkAsm(expr, expected)
         is AddrOf -> checkAddrOf(expr)
         is SliceExpr -> checkSlice(expr)
+        is StrBytesExpr -> checkStrBytes(expr)
         is RotateExpr -> checkRotate(expr, expected)
         is JoinWordsExpr -> checkJoinWords(expr)
         is SizeOfExpr -> checkSizeOf(expr)
@@ -4474,6 +4478,18 @@ class TypeChecker {
             throw SemaException("slice offset must be an integer, not $offsetType")
         }
         return Types.slice(arrayType.elementType ?: Types.unit).also { expr.type = it }
+    }
+
+    /**
+     * `strBytes(text)` is a zero-cost `ubyte[]` view over a `string`: both
+     * values are a 2-byte pointer to PETSCII bytes.
+     */
+    private fun checkStrBytes(expr: StrBytesExpr): WolinType {
+        val valueType = checkExpr(expr.value, Types.string)
+        if (valueType.kind != TypeKind.STRING) {
+            throw SemaException("strBytes expects a string, not $valueType")
+        }
+        return Types.slice(Types.ubyte).also { expr.type = it }
     }
 
     private fun checkRotate(expr: RotateExpr, expected: WolinType?): WolinType {

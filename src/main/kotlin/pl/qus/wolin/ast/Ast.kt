@@ -548,6 +548,9 @@ sealed interface Ast {
     /** `slice(array, offset)` yielding an offset `T[]` slice view. */
     data class SliceExpr(val array: Expr, val offset: Expr, override var type: WolinType) : Expr
 
+    /** `strBytes(text)` — zero-cost `ubyte[]` view over a NUL-terminated `string`. */
+    data class StrBytesExpr(val value: Expr, override var type: WolinType) : Expr
+
     /** `rol(value[, count])` or `ror(value[, count])` bit rotation. */
     data class RotateExpr(
         val left: Boolean,
@@ -646,6 +649,7 @@ typealias NullLit = Ast.NullLit
 typealias AsmExpr = Ast.AsmExpr
 typealias AddrOf = Ast.AddrOf
 typealias SliceExpr = Ast.SliceExpr
+typealias StrBytesExpr = Ast.StrBytesExpr
 typealias RotateExpr = Ast.RotateExpr
 typealias JoinWordsExpr = Ast.JoinWordsExpr
 typealias SizeOfExpr = Ast.SizeOfExpr
