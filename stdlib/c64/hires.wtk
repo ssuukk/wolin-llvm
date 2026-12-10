@@ -16,9 +16,9 @@ const val HIRES_BITMAP_BYTES: uword = (HIRES_WIDTH / 8) * HIRES_HEIGHT.toUword()
 const val HIRES_CELLS: uword = (HIRES_WIDTH / 8) * (HIRES_HEIGHT / 8).toUword()
 
 // CPU port ($01) banking bits: preserve bits 7-3, set bits 2-0 (LORAM/HIRAM/CHAREN).
-const val CPU_PORT_KEEP_MASK: ubyte = 0xf8
-const val CPU_PORT_IO_RAM: ubyte = 0x35     // BASIC & KERNAL out, I/O mapped
-const val CPU_PORT_ALL_RAM: ubyte = 0x34    // BASIC, KERNAL & I/O out (all RAM)
+internal const val CPU_PORT_KEEP_MASK: ubyte = 0xf8
+internal const val CPU_PORT_IO_RAM: ubyte = 0x35     // BASIC & KERNAL out, I/O mapped
+internal const val CPU_PORT_ALL_RAM: ubyte = 0x34    // BASIC, KERNAL & I/O out (all RAM)
 
 // Bank 3 VIC layout: screen matrix at $dc00 (+$1c00 in bank -> %0111), bitmap at $e000 (+$2000 -> %1000).
 const val HIRES_MEM_POINTERS: ubyte = 0x78
@@ -42,22 +42,22 @@ var interruptMask: bool^CPU.I
 
 // --- Saved state ---
 
-var savedPort: ubyte
-var savedControl1: ubyte
-var savedControl2: ubyte
-var savedMemoryPointers: ubyte
-var savedCia2PortA: ubyte
-var savedBorder: ubyte
-var savedBackground: ubyte
-var savedCursorBlink: ubyte
-var savedSpriteEnable: ubyte
+internal var savedPort: ubyte
+internal var savedControl1: ubyte
+internal var savedControl2: ubyte
+internal var savedMemoryPointers: ubyte
+internal var savedCia2PortA: ubyte
+internal var savedBorder: ubyte
+internal var savedBackground: ubyte
+internal var savedCursorBlink: ubyte
+internal var savedSpriteEnable: ubyte
 
 // $01 values: KERNAL out with I/O in, and all RAM.
-var bankIn: ubyte
-var bankOut: ubyte
-var allRam: ubyte
-var kernalOut: bool = false
-var irqWasEnabled: bool = false
+internal var bankIn: ubyte
+internal var bankOut: ubyte
+internal var allRam: ubyte
+internal var kernalOut: bool = false
+internal var irqWasEnabled: bool = false
 
 // DEN must only change in vertical blank; a DEN write during a badline
 // trips the VIC's VSP bug and corrupts the display. Line 250 is safely
@@ -171,7 +171,7 @@ fun clear() {
 // bytes for its eight pixel rows. rowTable holds the cell-row part,
 // (y / 8) * 320 + (y % 8); (x & 0x1f8) adds the cell column, including the
 // second half of the 320-pixel row.
-inline fun plotRaw(x: uword, y: ubyte) {
+internal inline fun plotRaw(x: uword, y: ubyte) {
     // (x & 0x1f8) is the cell-column offset: (x & 0xf8), plus 256 for the
     // second half of the 320-pixel row. Branchless.
     var at: uword = rowTable[y] + (x & 0x1f8)

@@ -21,6 +21,9 @@ fun main() {
 }
 ```
 
+- `internal` declarations of a package are visible to every file in that
+  package; `private` declarations are visible only in their own file. Imports
+  bring only declarations the importing file may access.
 - `import a.b.*` (wildcard) is supported; `import a.b as c` (alias) is a
   compile error.
 - A file's own globals shadow same-package globals of other files; a global

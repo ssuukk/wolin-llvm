@@ -281,13 +281,13 @@ trait IoStream : Reader, Writer {
 
 // Clear the sticky KERNAL STATUS byte ($0090) before starting a channel call so
 // EOI or error bits from another logical file cannot bleed into this operation.
-inline fun ioClearKernalStatus() {
+private inline fun ioClearKernalStatus() {
     var kernalSt: ubyte^0x0090 = 0
 }
 
 // Pick the first unused logical file number (1..127) from KERNAL LDTND ($0098)
 // and LAT ($0259..$0262). Returns 0 if all 10 KERNAL slots are occupied.
-fun ioAllocLfn(): ubyte {
+private fun ioAllocLfn(): ubyte {
     var ldtnd: ubyte^0x0098
     var lat: ubyte[10]^0x0259
     val openCount: ubyte = ldtnd
@@ -320,17 +320,17 @@ fun ioAllocLfn(): ubyte {
 // and restores default channels with `clrchn()` on return so screen output via
 // `wolin.print()` never accidentally goes to the serial bus.
 struct File {
-    var lfn: ubyte = 0                      // Assigned KERNAL logical file number (1..127)
-    var dev: IoDevice = IoDevice.KEYBOARD   // Device number (e.g. IoDevice.DISK = 8)
-    var sa: SecondaryAddr = SecondaryAddr.READ // Secondary address (0=load, 1=save, 2=data/HTTP, 15=cmd)
-    var opened: bool = false                // True while KERNAL LFN is open
-    var eofReached: bool = false            // Latched when EOI (bit 6) or read error occurs
-    var lastStatus: IoStatus = IoStatus.OK  // Last KERNAL READST ($FFB7) byte
-    var lastErr: IoError = IoError.OK       // Last IoError code
+    internal var lfn: ubyte = 0                      // Assigned KERNAL logical file number (1..127)
+    internal var dev: IoDevice = IoDevice.KEYBOARD   // Device number (e.g. IoDevice.DISK = 8)
+    internal var sa: SecondaryAddr = SecondaryAddr.READ // Secondary address (0=load, 1=save, 2=data/HTTP, 15=cmd)
+    internal var opened: bool = false                // True while KERNAL LFN is open
+    internal var eofReached: bool = false            // Latched when EOI (bit 6) or read error occurs
+    internal var lastStatus: IoStatus = IoStatus.OK  // Last KERNAL READST ($FFB7) byte
+    internal var lastErr: IoError = IoError.OK       // Last IoError code
 }
 
 impl File {
-    fun failOpen(err: IoError): bool {
+    private fun failOpen(err: IoError): bool {
         this.lastErr = err
         this.opened = false
         this.eofReached = false
@@ -338,7 +338,7 @@ impl File {
         return false
     }
 
-    fun allocLfnForOpen(): ubyte {
+    private fun allocLfnForOpen(): ubyte {
         if (this.opened) {
             this.lastErr = IoError.ALREADY_OPEN
             return 0
@@ -353,7 +353,7 @@ impl File {
 
     // Read one byte via KERNAL CHRIN and update `lastStatus`, `eofReached`, and `lastErr`.
     // Returns `0..255` for a valid byte (even when EOI is latched), or `-1` on error.
-    fun readKernalByte(): word {
+    private fun readKernalByte(): word {
         val b: ubyte = chrin()
         val st: IoStatus = readst()
         this.lastStatus = st
@@ -369,7 +369,7 @@ impl File {
     }
 
     // Write one byte via KERNAL CHROUT and update `lastStatus` and `lastErr`.
-    fun writeKernalByte(b: ubyte): bool {
+    private fun writeKernalByte(b: ubyte): bool {
         chrout(b)
         val st: IoStatus = readst()
         this.lastStatus = st
@@ -380,7 +380,7 @@ impl File {
         return true
     }
 
-    fun emptyWriteResult(): uword {
+    private fun emptyWriteResult(): uword {
         if (!this.opened) {
             this.lastErr = IoError.NOT_OPEN
             return 0
@@ -389,7 +389,7 @@ impl File {
         return 0
     }
 
-    fun finishKernalLine(startCount: uword, ok: bool, appendLf: bool): uword {
+    private fun finishKernalLine(startCount: uword, ok: bool, appendLf: bool): uword {
         var count: uword = startCount
         if (ok && this.writeKernalByte(0x0d)) {
             count++
@@ -406,7 +406,7 @@ impl File {
         return count
     }
 
-    fun readFileDelimited(buf: ubyte[], maxLen: uword, stopCrLf: bool, hasDelim: bool, delim: ubyte): uword {
+    private fun readFileDelimited(buf: ubyte[], maxLen: uword, stopCrLf: bool, hasDelim: bool, delim: ubyte): uword {
         if (maxLen == 0) {
             return 0
         }
@@ -439,7 +439,7 @@ impl File {
         return count
     }
 
-    fun writeKernalLineStr(s: string, appendLf: bool): uword {
+    private fun writeKernalLineStr(s: string, appendLf: bool): uword {
         if (!this.beginOutput()) {
             return 0
         }
@@ -460,7 +460,7 @@ impl File {
     // devices (`dev >= 4`) with names > 255 bytes (such as long Meatloaf URLs),
     // allocates the LFN with SETNAM(0, 0) + KOPEN and streams the full filename
     // directly over IEC using LISTEN / SECOND($F0|sa) / CIOUT / UNLSN.
-    fun openAddr(lfn: ubyte, dev: IoDevice, sa: SecondaryAddr, nameAddr: uword, len: uword): bool {
+    private fun openAddr(lfn: ubyte, dev: IoDevice, sa: SecondaryAddr, nameAddr: uword, len: uword): bool {
         if (this.opened) {
             this.lastErr = IoError.ALREADY_OPEN
             return false
@@ -828,13 +828,13 @@ impl File : IoStream {
 // Useful for staging large HTTP/JSON payloads before sending, or buffering
 // responses in memory and passing them to any `Reader`/`Writer` helper.
 struct MemStream {
-    var baseAddr: uword = 0
-    var capacity: uword = 0
-    var readPos: uword = 0
-    var writePos: uword = 0
-    var opened: bool = false
-    var eofReached: bool = false
-    var lastErr: IoError = IoError.OK
+    internal var baseAddr: uword = 0
+    internal var capacity: uword = 0
+    internal var readPos: uword = 0
+    internal var writePos: uword = 0
+    internal var opened: bool = false
+    internal var eofReached: bool = false
+    internal var lastErr: IoError = IoError.OK
 }
 
 impl MemStream {

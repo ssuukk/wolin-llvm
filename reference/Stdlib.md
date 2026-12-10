@@ -147,8 +147,8 @@ needs `wolin/io.wtk` and `wolin/string.wtk`; `wolin/input.wtk` needs
   and `heapWrite<T>(addr) { … }` are `inline fun`s with no call overhead.
   `heapNew<T>` returns `own T` from a zeroed block; a failed allocation
   returns a zero owner whose drop is a no-op. The file also declares the
-  `Drop` trait, the package-private `__ownFromUword<T>` bridge, and the
-  compiler's heap-closure ABI (`__closureAllocEnv`, `__closureFreeEnv`,
+  `Drop` trait, the `internal __ownFromUword<T>` bridge, and the compiler's
+  `internal` heap-closure ABI (`__closureAllocEnv`, `__closureFreeEnv`,
   `__closureBoxAlloc`, `__closureBoxRetain`, `__closureBoxRelease`).
 
 - `reu_heap.wtk` (requires `c64/reu.wtk`) — 24-bit REU heap allocator and

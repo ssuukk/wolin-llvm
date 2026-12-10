@@ -23,52 +23,52 @@ const val REU_BLOCK_SIZE: uword = 256
 const val REU_CACHE_SLOTS: ubyte = 8
 const val REU_CACHE_BYTES: uword = 2048
 
-const val BAM_BIT_MASKS: ubyte[8] = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80]
+internal const val BAM_BIT_MASKS: ubyte[8] = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80]
 
 // --- Probed REU geometry & BAM state ---
 
-var heapAvailable: bool = false
-var totalBanksCount: uword = 0
-var totalBlocksCount: udword = 0
-var freeBlocksCount: udword = 0
-var bamPagesCount: ubyte = 0
+internal var heapAvailable: bool = false
+internal var totalBanksCount: uword = 0
+internal var totalBlocksCount: udword = 0
+internal var freeBlocksCount: udword = 0
+internal var bamPagesCount: ubyte = 0
 
-var bamBuf: ubyte[256]
-var loadedBamPage: ubyte = 0xff
-var bamDirty: bool = false
+internal var bamBuf: ubyte[256]
+internal var loadedBamPage: ubyte = 0xff
+internal var bamDirty: bool = false
 // Bit `p` (0..31) is 1 when BAM page `p` has zero free blocks.
-var bamFullMask: udword = 0
+internal var bamFullMask: udword = 0
 
 // Probe scratch in C64 RAM (must be addressable by DMA; never stack-only).
 volatile var heapProbeWord: uword = 0
 
 // --- C64 cache pool (2048 bytes = 8 contiguous 256-byte slots) ---
 
-var reuCache: ubyte[uword, 2048]
-var slotBlock: uword[8]
-var slotHead: ubyte[8]
-var slotSpan: ubyte[8]
-var slotPinCount: ubyte[8]
-var slotDirty: bool[8]
-var slotByteSize: uword[8]
-var slotStamp: uword[8]
-var lruClock: uword = 0
+internal var reuCache: ubyte[uword, 2048]
+internal var slotBlock: uword[8]
+internal var slotHead: ubyte[8]
+internal var slotSpan: ubyte[8]
+internal var slotPinCount: ubyte[8]
+internal var slotDirty: bool[8]
+internal var slotByteSize: uword[8]
+internal var slotStamp: uword[8]
+internal var lruClock: uword = 0
 
 // --- Internal address & block helpers ---
 
-inline fun blockToReuAddr(block: uword): udword {
+internal inline fun blockToReuAddr(block: uword): udword {
     return udword(0, block) shl 8
 }
 
-inline fun blocksForBytes(bytes: uword): uword {
+internal inline fun blocksForBytes(bytes: uword): uword {
     return (bytes - 1).hi.toUword() + 1
 }
 
-inline fun cacheSlotAddr(slot: ubyte): uword {
+internal inline fun cacheSlotAddr(slot: ubyte): uword {
     return addrOf(reuCache) + (slot.toUword() shl 8)
 }
 
-fun flushBamPage() {
+internal fun flushBamPage() {
     if (bamDirty && loadedBamPage < bamPagesCount) {
         val reuAddr: udword = blockToReuAddr(1.toUword() + loadedBamPage.toUword())
         swapOut(addrOf(bamBuf), reuAddr, 256)
@@ -76,7 +76,7 @@ fun flushBamPage() {
     }
 }
 
-fun loadBamPage(page: ubyte) {
+internal fun loadBamPage(page: ubyte) {
     if (loadedBamPage == page) {
         return
     }
@@ -87,7 +87,7 @@ fun loadBamPage(page: ubyte) {
     bamDirty = false
 }
 
-fun updateBamPageFullBit(page: ubyte) {
+internal fun updateBamPageFullBit(page: ubyte) {
     val pageMask: udword = 1.toUdword() shl page.toUdword()
     for (i: uword in 0 until 256) {
         if (bamBuf[i] != 0xff) {
@@ -98,12 +98,12 @@ fun updateBamPageFullBit(page: ubyte) {
     bamFullMask = bamFullMask | pageMask
 }
 
-fun isBamPageFull(page: ubyte): bool {
+internal fun isBamPageFull(page: ubyte): bool {
     val pageMask: udword = 1.toUdword() shl page.toUdword()
     return (bamFullMask & pageMask) != 0
 }
 
-fun setBamBlocks(startBlock: uword, count: uword, allocated: bool) {
+internal fun setBamBlocks(startBlock: uword, count: uword, allocated: bool) {
     var i: uword = 0
     while (i < count) {
         val blk: uword = startBlock + i
@@ -295,7 +295,7 @@ fun reuAlloc(bytes: uword): udword {
     return REU_NULL
 }
 
-fun findCacheSlot(startBlock: uword): ubyte {
+internal fun findCacheSlot(startBlock: uword): ubyte {
     for (i: ubyte in 0 until REU_CACHE_SLOTS) {
         if (slotSpan[i] > 0 && slotBlock[i] == startBlock) {
             return i
@@ -304,7 +304,7 @@ fun findCacheSlot(startBlock: uword): ubyte {
     return REU_CACHE_SLOTS
 }
 
-fun evictSlotHead(head: ubyte) {
+internal fun evictSlotHead(head: ubyte) {
     val span: ubyte = slotSpan[head]
     if (span == 0) {
         return
@@ -357,7 +357,7 @@ fun reuFree(handle: udword): bool {
 
 // --- Cache pinning, unpinning, and flushing ---
 
-fun pinInternal(handle: udword, isWrite: bool): uword {
+internal fun pinInternal(handle: udword, isWrite: bool): uword {
     if (!heapAvailable || handle == REU_NULL) {
         return 0
     }

@@ -94,13 +94,33 @@ fun f() {
   literal does not coerce to an integer type. Values must fit the target type.
 - A constant cannot be assigned to, incremented or decremented.
 - A constant cannot have a fixed address: a fixed address is storage.
-- Visibility follows the global rules: the declaring file, the same-package
-  files, and the imported ones.
+- Visibility follows the rules in [Visibility](#visibility).
+
+### Visibility
+
+`public`, `internal`, and `private` may prefix a file-scope `fun`,
+`val`/`var`/`const val`, `struct`, `trait`, or `enum`, a struct field, or an
+`impl` method.
+
+```kotlin
+private fun helper() { }             // this file only
+internal var sharedState: ubyte = 0  // this package
+public fun api() { }                 // every file (the default)
+```
+
+- `public` (the default) is visible from every file.
+- `internal` is visible from the declaring file and every file with the same
+  `package`; it is the package boundary, not a separate compiler module.
+- `private` is visible only from the declaring file.
+
+A method in a trait impl fills a vtable slot and must be `public`. Trait
+methods are always public. Visibility on local declarations, parameters, enum
+entries, and `impl` blocks is rejected. `protected` is rejected because the
+language has no inheritance.
 
 Every other property modifier — `lateinit`, `open`, `final`, `override`,
-`abstract`, `private`, `public`, `internal`, `protected`, `sealed`, `data`,
-`inner`, `in`, `out`, `vararg`, `reified` — is rejected by name, as is an
-annotation on a property.
+`abstract`, `protected`, `sealed`, `data`, `inner`, `in`, `out`, `vararg`,
+`reified` — is rejected by name, as is an annotation on a property.
 
 ### Enums
 

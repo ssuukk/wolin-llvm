@@ -38,15 +38,15 @@ const val ML_DOS_IO_ERR: ubyte = 255   // Local channel/parse failure in DosChan
 // Call `open(dev, url)` for direct IEC access via the embedded `File`, or
 // `attach(stream)` to run over a custom `IoStream` (e.g. `MemStream` in tests).
 struct HttpClient {
-    var file: File
-    var io: IoStream
-    var attached: bool = false
-    var statusCode: word = 0
-    var lastErr: IoError = IoError.OK
+    internal var file: File
+    internal var io: IoStream
+    internal var attached: bool = false
+    internal var statusCode: word = 0
+    internal var lastErr: IoError = IoError.OK
 }
 
 impl HttpClient {
-    fun prepareOpen(): bool {
+    private fun prepareOpen(): bool {
         if (this.attached && this.io.isOpen()) {
             this.lastErr = IoError.ALREADY_OPEN
             return false
@@ -54,7 +54,7 @@ impl HttpClient {
         return true
     }
 
-    fun finishOpen(ok: bool): bool {
+    private fun finishOpen(ok: bool): bool {
         if (!ok) {
             this.lastErr = this.file.error()
             this.attached = false
@@ -67,7 +67,7 @@ impl HttpClient {
         return true
     }
 
-    noinline fun checkOpen(): bool {
+    private noinline fun checkOpen(): bool {
         if (!this.attached || !this.io.isOpen()) {
             this.lastErr = IoError.NOT_OPEN
             return false
@@ -75,7 +75,7 @@ impl HttpClient {
         return true
     }
 
-    noinline fun ensureOpen(): bool {
+    private noinline fun ensureOpen(): bool {
         if (!this.checkOpen()) {
             return false
         }
@@ -83,7 +83,7 @@ impl HttpClient {
         return true
     }
 
-    noinline fun finishIo(): bool {
+    private noinline fun finishIo(): bool {
         if (this.io.hasError()) {
             this.lastErr = this.io.error()
             return false
@@ -92,7 +92,7 @@ impl HttpClient {
         return true
     }
 
-    noinline fun sendCmd(cmd: string): bool {
+    private noinline fun sendCmd(cmd: string): bool {
         if (!this.ensureOpen()) {
             return false
         }
@@ -100,7 +100,7 @@ impl HttpClient {
         return this.finishIo()
     }
 
-    noinline fun sendArgCmd(prefix: string, arg: string): bool {
+    private noinline fun sendArgCmd(prefix: string, arg: string): bool {
         if (!this.ensureOpen()) {
             return false
         }
@@ -111,7 +111,7 @@ impl HttpClient {
         return this.finishIo()
     }
 
-    noinline fun sendBufLineCmd(prefix: string, buf: ubyte[], maxLen: uword): bool {
+    private noinline fun sendBufLineCmd(prefix: string, buf: ubyte[], maxLen: uword): bool {
         if (!this.ensureOpen()) {
             return false
         }
@@ -122,7 +122,7 @@ impl HttpClient {
         return this.finishIo()
     }
 
-    noinline fun sendPairCmd(prefix: string, name: string, value: string): bool {
+    private noinline fun sendPairCmd(prefix: string, name: string, value: string): bool {
         if (!this.ensureOpen()) {
             return false
         }
@@ -139,7 +139,7 @@ impl HttpClient {
         return this.finishIo()
     }
 
-    noinline fun sendPairBufCmd(prefix: string, name: string, value: ubyte[], maxLen: uword): bool {
+    private noinline fun sendPairBufCmd(prefix: string, name: string, value: ubyte[], maxLen: uword): bool {
         if (!this.ensureOpen()) {
             return false
         }
@@ -156,7 +156,7 @@ impl HttpClient {
         return this.finishIo()
     }
 
-    noinline fun sendBufCmd(prefix: string, buf: ubyte[], len: uword): bool {
+    private noinline fun sendBufCmd(prefix: string, buf: ubyte[], len: uword): bool {
         if (!this.ensureOpen()) {
             return false
         }
@@ -170,7 +170,7 @@ impl HttpClient {
         return this.finishIo()
     }
 
-    noinline fun beginResponse(cmd: string): bool {
+    private noinline fun beginResponse(cmd: string): bool {
         if (!this.sendCmd(cmd)) {
             return false
         }
@@ -178,7 +178,7 @@ impl HttpClient {
         return true
     }
 
-    noinline fun beginArgResponse(prefix: string, arg: string): bool {
+    private noinline fun beginArgResponse(prefix: string, arg: string): bool {
         if (!this.sendArgCmd(prefix, arg)) {
             return false
         }
@@ -186,7 +186,7 @@ impl HttpClient {
         return true
     }
 
-    noinline fun beginBufResponse(prefix: string, buf: ubyte[], maxLen: uword): bool {
+    private noinline fun beginBufResponse(prefix: string, buf: ubyte[], maxLen: uword): bool {
         if (!this.sendBufLineCmd(prefix, buf, maxLen)) {
             return false
         }
@@ -194,13 +194,13 @@ impl HttpClient {
         return true
     }
 
-    fun failStatus(err: IoError): word {
+    private fun failStatus(err: IoError): word {
         this.lastErr = err
         this.statusCode = ML_HTTP_IO_ERR
         return ML_HTTP_IO_ERR
     }
 
-    noinline fun readStringChunk(buf: ubyte[], maxLen: uword): uword {
+    private noinline fun readStringChunk(buf: ubyte[], maxLen: uword): uword {
         if (maxLen == 0) {
             return 0
         }
@@ -553,15 +553,15 @@ fun jsonWriteEscaped(dst: Writer, buf: ubyte[], maxLen: uword): uword {
 // Drives CBM DOS / SD2IEC / Meatloaf drive commands (`cd`, `pwd`, `md:`, `rd:`,
 // `s:`, `r:`, `auth:`, `t-ra`, `t-ri`, `vd+`, etc.) over any `IoStream`.
 struct DosChannel {
-    var file: File
-    var io: IoStream
-    var attached: bool = false
-    var lastCode: ubyte = 0
-    var lastErr: IoError = IoError.OK
+    internal var file: File
+    internal var io: IoStream
+    internal var attached: bool = false
+    internal var lastCode: ubyte = 0
+    internal var lastErr: IoError = IoError.OK
 }
 
 impl DosChannel {
-    noinline fun ensureOpen(): bool {
+    private noinline fun ensureOpen(): bool {
         if (!this.attached || !this.io.isOpen()) {
             this.lastErr = IoError.NOT_OPEN
             return false
@@ -570,7 +570,7 @@ impl DosChannel {
         return true
     }
 
-    fun failStatus(err: IoError): ubyte {
+    private fun failStatus(err: IoError): ubyte {
         this.lastErr = err
         this.lastCode = ML_DOS_IO_ERR
         return ML_DOS_IO_ERR

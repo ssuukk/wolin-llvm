@@ -10,7 +10,7 @@ package wolin
 //   Allocated block: [sizeAndFlag: uword (bit 0 = 1)][payload...]
 //   Free block:      [sizeAndFlag: uword (bit 0 = 0)][nextFree: uword]
 
-const val HEAP_STACK_RESERVE: uword = 4096
+internal const val HEAP_STACK_RESERVE: uword = 4096
 
 /**
  * The trait an `own T` element must implement. The compiler calls the
@@ -26,34 +26,34 @@ trait Drop {
  * Only library code calls it; user code cannot construct an owner from an
  * arbitrary address.
  */
-external fun <T> __ownFromUword(addr: uword): own T
+internal external fun <T> __ownFromUword(addr: uword): own T
 
-external fun __heapStart(): uword
-external fun __stackBase(): uword
+internal external fun __heapStart(): uword
+internal external fun __stackBase(): uword
 
-var heapInitialized: bool = false
-var heapAvail: bool = false
-var heapStartAddr: uword = 0
-var heapEndAddr: uword = 0
-var freeHead: uword = 0
-var bytesUsedCount: uword = 0
-var bytesFreeCount: uword = 0
+internal var heapInitialized: bool = false
+internal var heapAvail: bool = false
+internal var heapStartAddr: uword = 0
+internal var heapEndAddr: uword = 0
+internal var freeHead: uword = 0
+internal var bytesUsedCount: uword = 0
+internal var bytesFreeCount: uword = 0
 
-inline fun rdByte(addr: uword): ubyte {
+internal inline fun rdByte(addr: uword): ubyte {
     var p: ubyte^addr
     return p
 }
 
-inline fun wrByte(addr: uword, value: ubyte) {
+internal inline fun wrByte(addr: uword, value: ubyte) {
     var p: ubyte^addr = value
 }
 
-inline fun rdWord(addr: uword): uword {
+internal inline fun rdWord(addr: uword): uword {
     var p: uword^addr
     return p
 }
 
-inline fun wrWord(addr: uword, value: uword) {
+internal inline fun wrWord(addr: uword, value: uword) {
     var p: uword^addr = value
 }
 
@@ -276,11 +276,11 @@ inline fun <T> heapWrite(addr: uword, body: (var view: T^) -> unit): bool {
 
 // --- Phase 2B escaping closure runtime ---
 
-fun __closureAllocEnv(totalBytes: uword): uword {
+internal fun __closureAllocEnv(totalBytes: uword): uword {
     return heapAlloc(totalBytes)
 }
 
-fun __closureBoxAlloc(payloadBytes: uword): uword {
+internal fun __closureBoxAlloc(payloadBytes: uword): uword {
     val boxPtr: uword = heapAlloc(1 + payloadBytes)
     if (boxPtr != 0) {
         wrByte(boxPtr, 1)
@@ -288,7 +288,7 @@ fun __closureBoxAlloc(payloadBytes: uword): uword {
     return boxPtr
 }
 
-fun __closureBoxRetain(boxPtr: uword) {
+internal fun __closureBoxRetain(boxPtr: uword) {
     if (boxPtr != 0) {
         val rc: ubyte = rdByte(boxPtr)
         if (rc < 255) {
@@ -297,7 +297,7 @@ fun __closureBoxRetain(boxPtr: uword) {
     }
 }
 
-fun __closureBoxRelease(boxPtr: uword) {
+internal fun __closureBoxRelease(boxPtr: uword) {
     if (boxPtr == 0) {
         return
     }
@@ -309,7 +309,7 @@ fun __closureBoxRelease(boxPtr: uword) {
     }
 }
 
-noinline fun __closureFreeEnv(env: uword) {
+internal noinline fun __closureFreeEnv(env: uword) {
     if (!heapIsAllocated(env)) {
         return
     }
