@@ -38,6 +38,13 @@ class StrBytesTest {
         rejects("fun f(s: string) { strBytes<ubyte>(s) }", "type arguments")
     }
 
+    @Test fun `strBytes survives generic monomorphisation`() {
+        check(
+            "fun <T> echo(s: string, x: T) { val b: ubyte = strBytes(s)[0] }\n" +
+                "fun main() { echo<ubyte>(\"x\", 1); while (true) {} }"
+        )
+    }
+
     private fun rejects(src: String, fragment: String) {
         val e = assertThrows<SemaException> { check(src) }
         assertTrue(e.message!!.contains(fragment), "expected '$fragment', got: ${e.message}")
