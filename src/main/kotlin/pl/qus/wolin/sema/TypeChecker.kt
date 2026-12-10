@@ -245,6 +245,10 @@ class TypeChecker {
         // each other across files regardless of command-line order.
         prepareConstantsAndEnums(scopes)
         checkAllStructFieldInitialisers(scopes)
+        // Every file's declaration scope must exist before any body is
+        // checked: a generic function is instantiated in the caller's file
+        // but its body resolves in the declaring file.
+        scopes.forEach { declarationScope(it, file) }
         // Resolve generic bounds for every file before any body is checked: a
         // call may instantiate a template declared later in the file or in a
         // file whose body is checked afterwards.
@@ -1768,68 +1772,45 @@ class TypeChecker {
         }
     }
 
-    /** Checks one file's declarations in its own scope. */
-    private fun checkFile(fileScope: FileScope, program: Ast.Program) {
+    /**
+     * The declaration scope of one file: its own and visible same-package
+     * symbols, its imports, and its globals. Built before any body is checked
+     * so a monomorphised function can resolve names in its declaring file
+     * regardless of command-line order.
+     */
+    private fun declarationScope(fileScope: FileScope, program: Ast.Program): Scope {
+        fileGlobalsScopes[fileScope]?.let { return it }
         val globals = Scope()
-        scope = globals
-        currentPackage = fileScope.packageName
-        currentFile = fileScope
-        fileImports = fileScope.imports
-        structTypes = visibleStructs(fileScope, program)
-        traitTypes = visibleTraits(fileScope, program)
-        enumTypes = visibleEnums(fileScope, program)
-        structTypes.values.forEach { globals.declare(it.name, Symbol.StructSymbol(it)) }
-        enumTypes.values.forEach { decl ->
+        structsByScope.getValue(fileScope).values.forEach {
+            globals.declare(it.name, Symbol.StructSymbol(it))
+        }
+        enumsByScope.getValue(fileScope).values.forEach { decl ->
             globals.declare(decl.name!!, Symbol.EnumSymbol(decl))
         }
 
-        // The file's own functions are visible everywhere inside it, so they
-        // are declared before anything is checked — a call may name a
-        // function declared further down.
         fileScope.functions.forEach { fn ->
             registerFunction(globals, fn, fileScope.mangledPrefix)
         }
-        // A declaration of another file in the same package is visible
-        // without an import; one from another package is not.
         program.files.filter { it.packageName == fileScope.packageName && it !== fileScope }
             .forEach { other ->
-                other.functions.filter { isVisibleFrom(it.visibility, other, fileScope) }.forEach { fn ->
-                    registerFunction(globals, fn, other.mangledPrefix)
-                }
-                other.globals.filter { isVisibleFrom(it.visibility, other, fileScope) }.forEach { global ->
-                    globals.declare(
-                        global.name,
-                        Symbol.DataSymbol(
-                            global.type, global.location, global.init, global.isVal,
-                            other.mangledPrefix, global.enumValue,
-                            global.constValue.takeIf { global.isConst },
-                            global.isConst,
-                            global.isVolatile,
-                        ),
-                    )
-                }
+                other.functions
+                    .filter { isVisibleFrom(it.visibility, other, fileScope) }
+                    .forEach { fn -> registerFunction(globals, fn, other.mangledPrefix) }
+                other.globals
+                    .filter { isVisibleFrom(it.visibility, other, fileScope) }
+                    .forEach { global ->
+                        globals.declare(global.name, dataSymbolFor(global, other.mangledPrefix))
+                    }
             }
         fileScope.globals.forEach { global ->
-            globals.declare(
-                global.name,
-                Symbol.DataSymbol(
-                    global.type, global.location, global.init, global.isVal,
-                    fileScope.mangledPrefix, global.enumValue,
-                    global.constValue.takeIf { global.isConst },
-                    global.isConst,
-                    global.isVolatile,
-                ),
-            )
+            globals.declare(global.name, dataSymbolFor(global, fileScope.mangledPrefix))
         }
-        // An import brings a name from another package into scope; without
-        // the import the name does not resolve at all.
+
         fileScope.imports.forEach { import ->
             if (import.alias != null) {
                 throw SemaException("import aliases are not supported in v1")
             }
             if (import.path.endsWith(".*")) {
-                // A wildcard import is valid when the package exists; the
-                // names it brings resolve at the use site.
                 val packageName = import.path.removeSuffix(".*")
                 if (program.files.none { it.packageName == packageName }) {
                     throw SemaException("Cannot resolve import ${import.path}")
@@ -1838,18 +1819,33 @@ class TypeChecker {
             }
             val imported = import.path.substringAfterLast('.')
             if (imported.isEmpty() || imported == import.path) return@forEach
-            // A trait is not a value and is not declared in the value scope;
-            // it is resolved through [traitTypes] for impls.
-            if (traitTypes.containsKey(imported)) return@forEach
-            val importedFns = importResolver.resolveFunctions(imported, listOf(import), program, currentFile)
+            // Traits are types, not value-scope symbols; impls resolve them
+            // through the visible type maps.
+            if (traitsByScope.getValue(fileScope).containsKey(imported)) return@forEach
+            val importedFns = importResolver.resolveFunctions(imported, listOf(import), program, fileScope)
             if (importedFns.isNotEmpty()) {
                 importedFns.forEach { fnSym -> registerFunction(globals, fnSym.decl, fnSym.prefix) }
                 return@forEach
             }
-            val symbol = importResolver.resolve(imported, listOf(import), program, currentFile)
+            val symbol = importResolver.resolve(imported, listOf(import), program, fileScope)
                 ?: throw SemaException("Cannot resolve import ${import.path}")
             globals.declare(imported, symbol)
         }
+
+        fileGlobalsScopes[fileScope] = globals
+        return globals
+    }
+
+    /** Checks one file's declarations in its own scope. */
+    private fun checkFile(fileScope: FileScope, program: Ast.Program) {
+        currentPackage = fileScope.packageName
+        currentFile = fileScope
+        fileImports = fileScope.imports
+        structTypes = visibleStructs(fileScope, program)
+        traitTypes = visibleTraits(fileScope, program)
+        enumTypes = visibleEnums(fileScope, program)
+        val globals = declarationScope(fileScope, program)
+        scope = globals
         // The constant value of every global checked so far: a global's
         // initialiser may reference only globals declared before it. The
         // constants of the other files of the same package come first: they
@@ -2259,7 +2255,9 @@ class TypeChecker {
                     savedEnums.forEach { (k, v) -> putIfAbsent(k, v) }
                 }
             }
-            val ownerGlobals = ownerScope?.let { fileGlobalsScopes[it] } ?: savedScope
+            val ownerGlobals = ownerScope?.let { scope ->
+                fileGlobalsScopes[scope] ?: declarationScope(scope, requireNotNull(program))
+            } ?: savedScope
             currentBorrowDepth = 0
             activeLambdas.clear()
             checkFunction(mono, ownerGlobals)

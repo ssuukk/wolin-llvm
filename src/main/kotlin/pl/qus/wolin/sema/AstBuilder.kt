@@ -173,11 +173,13 @@ class AstBuilder(private val baseDir: Path? = null) {
     private fun buildStruct(ctx: KotlinParser.StructDeclarationContext): StructDecl {
         var isVolatile = false
         var visibility = Visibility.PUBLIC
+        var seenVisibility: Visibility? = null
         ctx.modifierList()?.let { mods ->
             if (mods.annotations().isNotEmpty()) unsupported("struct annotation")
             for (modifier in mods.modifier()) {
                 if (modifier.visibilityModifier() != null) {
-                    visibility = visibilityOf(modifier, ctx.start.line)
+                    visibility = visibilityOf(modifier, ctx.start.line, seenVisibility)
+                    seenVisibility = visibility
                 } else if (modifier.propertyModifier()?.VOLATILE() != null) {
                     isVolatile = true
                 } else {
@@ -242,11 +244,13 @@ class AstBuilder(private val baseDir: Path? = null) {
      */
     private fun buildEnum(ctx: KotlinParser.EnumDeclarationContext): BuiltEnum {
         var visibility = Visibility.PUBLIC
+        var seenVisibility: Visibility? = null
         ctx.modifierList()?.let { mods ->
             if (mods.annotations().isNotEmpty()) unsupported("enum annotation")
             for (modifier in mods.modifier()) {
                 if (modifier.visibilityModifier() != null) {
-                    visibility = visibilityOf(modifier, ctx.start.line)
+                    visibility = visibilityOf(modifier, ctx.start.line, seenVisibility)
+                    seenVisibility = visibility
                 } else {
                     val kw = modifier.children?.firstOrNull()?.text ?: "enum modifier"
                     unsupported("enum modifier '$kw'")
@@ -276,11 +280,13 @@ class AstBuilder(private val baseDir: Path? = null) {
 
     private fun buildTrait(ctx: KotlinParser.TraitDeclarationContext): TraitDecl {
         var visibility = Visibility.PUBLIC
+        var seenVisibility: Visibility? = null
         ctx.modifierList()?.let { mods ->
             if (mods.annotations().isNotEmpty()) unsupported("trait annotation")
             for (modifier in mods.modifier()) {
                 if (modifier.visibilityModifier() != null) {
-                    visibility = visibilityOf(modifier, ctx.start.line)
+                    visibility = visibilityOf(modifier, ctx.start.line, seenVisibility)
+                    seenVisibility = visibility
                 } else {
                     val kw = modifier.children?.firstOrNull()?.text ?: "trait modifier"
                     unsupported("trait modifier '$kw'")
@@ -364,9 +370,11 @@ class AstBuilder(private val baseDir: Path? = null) {
         val name = ctx.identifier()?.let { qualifiedName(it) } ?: unsupported("anonymous function")
         val modifiers = ctx.modifierList()?.modifier().orEmpty()
         var visibility = Visibility.PUBLIC
+        var seenVisibility: Visibility? = null
         for (m in modifiers) {
             if (m.visibilityModifier() != null) {
-                val parsed = visibilityOf(m, ctx.start.line)
+                val parsed = visibilityOf(m, ctx.start.line, seenVisibility)
+                seenVisibility = parsed
                 if (!allowNonPublicVisibility && parsed != Visibility.PUBLIC) {
                     throw SemaException("Trait methods are always public", ctx.start.line)
                 }
@@ -510,7 +518,14 @@ class AstBuilder(private val baseDir: Path? = null) {
      * A modifier that is parsed and ignored is a silent acceptance, so the
      * list is closed: only `const` and `volatile` have a meaning in this language.
      */
-    private fun visibilityOf(modifier: KotlinParser.ModifierContext, line: Int): Visibility {
+    private fun visibilityOf(
+        modifier: KotlinParser.ModifierContext,
+        line: Int,
+        previous: Visibility? = null,
+    ): Visibility {
+        if (previous != null) {
+            throw SemaException("Conflicting visibility modifiers", line)
+        }
         val visibility = modifier.visibilityModifier()
             ?: throw SemaException("Unsupported construct: visibility modifier", line)
         return when {
@@ -534,6 +549,7 @@ class AstBuilder(private val baseDir: Path? = null) {
         var isZeroPage = false
         var offset: Int? = null
         var visibility = Visibility.PUBLIC
+        var seenVisibility: Visibility? = null
         for (annGroup in modifiers.annotations()) {
             val ann = annGroup.annotation() ?: unsupported("annotation")
             val labelRef = ann.LabelReference() ?: unsupported("annotation")
@@ -590,7 +606,8 @@ class AstBuilder(private val baseDir: Path? = null) {
         var isVolatile = false
         for (modifier in modifiers.modifier()) {
             if (modifier.visibilityModifier() != null) {
-                val parsed = visibilityOf(modifier, ctx.start.line)
+                val parsed = visibilityOf(modifier, ctx.start.line, seenVisibility)
+                seenVisibility = parsed
                 if (!allowVisibility) {
                     throw SemaException(
                         "Visibility is only allowed on file-scope declarations and struct members",

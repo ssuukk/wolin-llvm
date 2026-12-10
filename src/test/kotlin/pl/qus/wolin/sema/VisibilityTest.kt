@@ -253,4 +253,39 @@ class VisibilityTest {
             """.trimIndent(),
         )
     }
+
+    @Test fun `reversed file order still resolves a private helper in a monomorphised function`() {
+        compileFiles(
+            "main.wtk" to "package lib\nfun main() { val x: ubyte = marker<ubyte>(1) }",
+            "lib.wtk" to """
+                package lib
+                private fun helper(): ubyte { return 1 }
+                inline fun <T> marker(x: T): T { helper(); return x }
+            """.trimIndent(),
+        )
+    }
+
+    @Test fun `a monomorphised body cannot resolve the caller's private name`() {
+        rejectsFiles(
+            "main.wtk" to """
+                package app
+                import lib.marker
+                private fun helper(): ubyte { return 1 }
+                fun main() { val x: ubyte = marker<ubyte>(1) }
+            """.trimIndent(),
+            "lib.wtk" to """
+                package lib
+                inline fun <T> marker(x: T): T { helper(); return x }
+            """.trimIndent(),
+            fragment = "Unknown function helper",
+        )
+    }
+
+    @Test fun `conflicting visibility modifiers are rejected`() {
+        rejects("private public fun f() { }", "Conflicting visibility")
+        rejects("private public val x: ubyte = 1", "Conflicting visibility")
+        rejects("private public struct S { var x: ubyte }", "Conflicting visibility")
+        rejects("private public enum E { A }", "Conflicting visibility")
+        rejects("private public trait T { fun f() }", "Conflicting visibility")
+    }
 }
