@@ -41,14 +41,16 @@ fn run(config_path: &Path) -> Result<PathBuf, String> {
         .canonicalize()
         .map_err(|e| format!("cannot resolve {}: {e}", base.display()))?;
     let entry = base.join(&config.name);
-    let linker = config.linker.as_ref().map(|p| base.join(p));
+    let linker = match &config.linker {
+        Some(path) => Some(
+            base.join(path)
+                .canonicalize()
+                .map_err(|e| format!("cannot use linker {}: {e}", path.display()))?,
+        ),
+        None => None,
+    };
     if !entry.is_file() {
         return Err(format!("entry source not found: {}", entry.display()));
-    }
-    if let Some(linker) = &linker {
-        if !linker.is_file() {
-            return Err(format!("linker script not found: {}", linker.display()));
-        }
     }
     let output = match &config.output {
         Some(path) => base.join(path),
@@ -61,10 +63,13 @@ fn run(config_path: &Path) -> Result<PathBuf, String> {
             output
         }
     };
-    if let Some(parent) = output.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
-    }
+    let output_parent = output.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(output_parent)
+        .map_err(|e| format!("cannot create {}: {e}", output_parent.display()))?;
+    let output = output_parent
+        .canonicalize()
+        .map_err(|e| format!("cannot resolve {}: {e}", output_parent.display()))?
+        .join(output.file_name().expect("output has a file name"));
 
     let repo = build::find_repo_root(&base)?;
     let stdlib_root = build::stdlib_root(&repo)?;
