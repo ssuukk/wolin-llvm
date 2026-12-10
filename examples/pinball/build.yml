@@ -1,0 +1,3 @@
+name: main.wtk
+linker: ../../stdlib/link/c64-pinball.ld
+output: ../pinball.prg

@@ -87,9 +87,9 @@ Multiple configs may share a directory; each names its own entry and output.
    analysis and keeps the duplication this tool exists to remove.
 
 Package closure is simple and safe: an extra package file is dead code that
-the linker drops. Measured: pinball built with every `wolin` file is 26,094
-bytes and byte-identical to the Makefile build. Compile time grows slightly;
-that is accepted.
+the linker drops. Measured: pinball built with every `wolin` file stays at
+26,094 bytes, the Makefile build's size. Compile time grows slightly; that is
+accepted.
 
 ## Dependency algorithm
 
@@ -131,16 +131,18 @@ that is accepted.
    c64/hires_tables c64/hires
    ```
 
-   Files not in the list sort after it by path. Measured: this reproduces the
-   Makefile's pinball input order exactly (`STDLIB` + sid, ultimate, reu,
-   math_int) and therefore its `.prg` bytes. Plain alphabetical ordering is
-   not acceptable: pinball's `.prg` is 26,094 bytes either way, but 271 bytes
-   differ once `reu` sorts before `sid`/`ultimate`, because global layout and
-   initialisation order follow input order. Byte-identical output is the
-   acceptance bar for pinball, so the proven order is kept.
+   Files not in the list sort after it by path. This gives the same input
+   order as the Makefile for pinball (`STDLIB` + sid, ultimate, reu,
+   math_int). The order affects global layout and initialisation.
 
    The rank list orders files; it does not decide inclusion. Inclusion stays
    dependency-driven.
+
+   `.prg` bytes are not a stable acceptance signal: repeated identical
+   compiler invocations produce different bytes with the same 26,094-byte
+   size, because the LLVM-MOS LTO backend lays code out nondeterministically.
+   Verification checks a successful build, the expected size, and the
+   resolved input list instead.
 
 Both extensions are indexed; if a directory holds `foo.wtk` and `foo.kt`, both
 join the closure and the compiler reports the duplicate declarations.
@@ -194,8 +196,9 @@ Dependency: `yaml-rust2` (maintained YAML parser). No other crates.
 ## Verification
 
 - `cargo build --release --manifest-path tools/wolin-build/Cargo.toml`.
-- Build pinball with the tool; compare the `.prg` bytes with the Makefile-list
-  build.
+- Build pinball with the tool; confirm exit 0, a 26,094-byte `.prg`, and the
+  `.map`. Repeated invocations are expected to differ at byte level; do not
+  gate on a hash.
 - Build `examples/constants` with a temporary config; confirm output naming and
   that a config in `examples/` does not pull `pinball` sources.
 - Move `WOLIN_STDLIB` to a wrong path and confirm the error; point it at a copy

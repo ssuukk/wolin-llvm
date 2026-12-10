@@ -22,3 +22,4 @@ build/
 
 # Isolated git worktrees
 .worktrees/
+target/
