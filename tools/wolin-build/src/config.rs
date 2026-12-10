@@ -11,9 +11,13 @@ pub struct Config {
 pub fn parse(text: &str) -> Result<Config, String> {
     let docs = yaml_rust2::YamlLoader::load_from_str(text)
         .map_err(|e| format!("invalid YAML: {e}"))?;
-    let doc = docs
-        .first()
-        .ok_or_else(|| "empty config".to_string())?;
+    if docs.len() != 1 {
+        return Err(format!(
+            "config must be a single YAML document, found {}",
+            docs.len()
+        ));
+    }
+    let doc = &docs[0];
     let map = doc
         .as_hash()
         .ok_or_else(|| "config must be a mapping".to_string())?;
@@ -68,6 +72,12 @@ mod tests {
     #[test]
     fn unknown_key_is_an_error() {
         assert!(parse("name: a.wtk\nbogus: 1\n").unwrap_err().contains("bogus"));
+    }
+
+    #[test]
+    fn multiple_documents_are_an_error() {
+        let e = parse("name: a.wtk\n---\nname: b.wtk\n").unwrap_err();
+        assert!(e.contains("single") || e.contains("document"));
     }
 
     #[test]

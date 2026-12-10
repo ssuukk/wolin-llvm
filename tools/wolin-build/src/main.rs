@@ -31,15 +31,37 @@ fn main() {
     }
 }
 
+fn config_base(config_path: &Path) -> Result<PathBuf, String> {
+    let base = config_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    base.canonicalize()
+        .map_err(|e| format!("cannot resolve {}: {e}", base.display()))
+}
+
+fn normalize_output(output: &Path) -> Result<PathBuf, String> {
+    let parent = output
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)
+        .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+    let name = output
+        .file_name()
+        .ok_or_else(|| format!("output has no file name: {}", output.display()))?;
+    Ok(parent
+        .canonicalize()
+        .map_err(|e| format!("cannot resolve {}: {e}", parent.display()))?
+        .join(name))
+}
+
 fn run(config_path: &Path) -> Result<PathBuf, String> {
     let text = std::fs::read_to_string(config_path)
         .map_err(|e| format!("cannot read {}: {e}", config_path.display()))?;
     let config = config::parse(&text)?;
 
-    let base = config_path.parent().unwrap_or_else(|| Path::new("."));
-    let base = base
-        .canonicalize()
-        .map_err(|e| format!("cannot resolve {}: {e}", base.display()))?;
+    let base = config_base(config_path)?;
     let entry = base.join(&config.name);
     let linker = match &config.linker {
         Some(path) => Some(
@@ -63,13 +85,7 @@ fn run(config_path: &Path) -> Result<PathBuf, String> {
             output
         }
     };
-    let output_parent = output.parent().unwrap_or_else(|| Path::new("."));
-    std::fs::create_dir_all(output_parent)
-        .map_err(|e| format!("cannot create {}: {e}", output_parent.display()))?;
-    let output = output_parent
-        .canonicalize()
-        .map_err(|e| format!("cannot resolve {}: {e}", output_parent.display()))?
-        .join(output.file_name().expect("output has a file name"));
+    let output = normalize_output(&output)?;
 
     let repo = build::find_repo_root(&base)?;
     let stdlib_root = build::stdlib_root(&repo)?;
@@ -93,4 +109,21 @@ fn run(config_path: &Path) -> Result<PathBuf, String> {
     let args = build::compiler_args(&classpath, linker.as_deref(), &inputs, &output);
     build::run_compiler(&repo, &args)?;
     Ok(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bare_config_filename_uses_current_dir() {
+        let base = config_base(Path::new("build.yml")).unwrap();
+        assert_eq!(base, std::env::current_dir().unwrap().canonicalize().unwrap());
+    }
+
+    #[test]
+    fn normalize_output_rejects_path_without_file_name() {
+        let e = normalize_output(Path::new("/")).unwrap_err();
+        assert!(e.contains("output"));
+    }
 }
