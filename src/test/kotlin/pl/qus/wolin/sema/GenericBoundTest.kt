@@ -81,4 +81,26 @@ class GenericBoundTest {
             "does not satisfy bound"
         )
     }
+
+    @Test fun `a bounded T calls the bound method after monomorphisation`() {
+        check(
+            "trait Shape { fun area(): uword }\n" +
+                "struct R { var w: ubyte }\n" +
+                "impl R : Shape { fun area(): uword { return this.w.toUword() } }\n" +
+                "fun <T : Shape> twice(s: T): uword { return s.area() * 2 }\n" +
+                "var r: R\n" +
+                "fun main() { val n: uword = twice<R>(r); while (true) {} }"
+        )
+    }
+
+    @Test fun `a bounded T view calls the bound method after monomorphisation`() {
+        check(
+            "trait Shape { fun area(): uword }\n" +
+                "struct R { var w: ubyte }\n" +
+                "impl R : Shape { fun area(): uword { return this.w.toUword() } }\n" +
+                "fun <T : Shape> twice(var s: T^): uword { return s.area() * 2 }\n" +
+                "var r: R\n" +
+                "fun main() { val n: uword = twice<R>(r); while (true) {} }"
+        )
+    }
 }
