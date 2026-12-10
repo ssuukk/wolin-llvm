@@ -11,7 +11,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 /**
- * End-to-end 6502 execution tests for `stdlib/wolin/io.kt` and the
+ * End-to-end 6502 execution tests for `stdlib/wolin/channel.kt` and `stdlib/wolin/file.kt` and the
  * `kopen(out err)` overload in `stdlib/c64/kernal.kt`.
  */
 class IoLibTest {
@@ -41,7 +41,8 @@ class IoLibTest {
             Path.of("stdlib/wolin/mem.kt"),
             Path.of("stdlib/wolin/screen.kt"),
             Path.of("stdlib/wolin/string.kt"),
-            Path.of("stdlib/wolin/io.kt"),
+            Path.of("stdlib/wolin/channel.kt"),
+            Path.of("stdlib/wolin/file.kt"),
             main,
         )
         files.forEach { check(it.exists()) { "$it is missing" } }
@@ -53,7 +54,7 @@ class IoLibTest {
         val workDir = Files.createTempDirectory("wolinc-iolib-ir")
         try {
             val linked = compileToPrgFile(files, output, sdk, workDir)
-            check(linked != null) { "program with io.kt failed to compile" }
+            check(linked != null) { "program with channel/file.kt failed to compile" }
             return ViceRunner().run(output, rangeStart, rangeEnd)
         } finally {
             workDir.toFile().deleteRecursively()

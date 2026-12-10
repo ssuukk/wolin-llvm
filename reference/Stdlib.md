@@ -1,6 +1,6 @@
 ## Standard library
 
-Twenty-one `.kt` modules and three linker scripts ship in `stdlib/`. Pass the
+Twenty-two `.kt` modules and three linker scripts ship in `stdlib/`. Pass the
 modules you use on the command line before your own files; link order is the
 order they appear:
 
@@ -8,7 +8,7 @@ order they appear:
 wolinc stdlib/c64/kernal.kt stdlib/c64/petscii.kt stdlib/c64/vic.kt \
   stdlib/c64/sid.kt stdlib/c64/cia.kt stdlib/c64/ultimate.kt \
   stdlib/c64/reu.kt stdlib/wolin/mem.kt stdlib/wolin/string.kt \
-  stdlib/wolin/io.kt stdlib/util/json.kt stdlib/c64/dos.kt \
+  stdlib/wolin/channel.kt stdlib/wolin/file.kt stdlib/util/json.kt stdlib/c64/dos.kt \
   stdlib/util/meatloaf.kt stdlib/wolin/heap.kt \
   stdlib/wolin/reu_heap.kt stdlib/wolin/screen.kt stdlib/wolin/input.kt \
   stdlib/wolin/math_int.kt stdlib/wolin/math_float.kt \
@@ -16,10 +16,11 @@ wolinc stdlib/c64/kernal.kt stdlib/c64/petscii.kt stdlib/c64/vic.kt \
 ```
 
 `c64/hires.kt` and `c64/hires_tables.kt` need `--hires` (link the tables
-first); `c64/reu.kt` must precede `wolin/reu_heap.kt`; `wolin/io.kt` needs
-`kernal.kt`, `wolin/mem.kt` and `wolin/string.kt`; `util/json.kt` needs
-`wolin/io.kt`; `c64/dos.kt` and `util/meatloaf.kt` need `wolin/io.kt` and
-`wolin/string.kt`; `wolin/input.kt` needs `wolin/screen.kt`.
+first); `c64/reu.kt` must precede `wolin/reu_heap.kt`; `wolin/channel.kt` needs
+`wolin/mem.kt`; `wolin/file.kt` needs `wolin/channel.kt`, `kernal.kt`,
+`wolin/mem.kt`, `wolin/screen.kt` and `wolin/string.kt`; `util/json.kt` needs
+`wolin/channel.kt`; `c64/dos.kt` and `util/meatloaf.kt` need
+`wolin/channel.kt`, `wolin/file.kt` and `wolin/string.kt`; `wolin/input.kt` needs `wolin/screen.kt`.
 
 ### Runtime and text (`wolin/` and `util/`, all `package wolin`)
 
@@ -58,9 +59,9 @@ first); `c64/reu.kt` must precede `wolin/reu_heap.kt`; `wolin/io.kt` needs
   - Number formatting and parsing: `uwordToStr`, `wordToStr`, `ubyteToHex`,
     `uwordToHex`, `strToUword(s, maxLen)`, `strToWord(s, maxLen)`.
 
-- `io.kt` (requires `kernal.kt`, `mem.kt`, `string.kt`) — trait-based
-  structured I/O over KERNAL logical files and RAM streams, using `uword`
-  bounds so reads, writes, and IEC filenames/URLs work beyond 255 bytes.
+- `channel.kt` (requires `mem.kt`) — trait-based
+  structured I/O and RAM streams, using `uword` bounds so reads, writes, and
+  IEC filenames/URLs work beyond 255 bytes.
   - Enums: `IoStatus` (the READST byte and its masks), `IoError` (the
     library's error codes, `OK` = 0), `IoDevice` (KEYBOARD, TAPE, RS232,
     SCREEN, PRINTER, DISK), `SecondaryAddr` (READ, WRITE, DATA, CMD).
@@ -70,18 +71,21 @@ first); `c64/reu.kt` must precede `wolin/reu_heap.kt`; `wolin/io.kt` needs
     `readLine`, `readUntil`, `skip`, `drain`) and `Writer` (`writeByte`,
     `writeBytes`, `writeString`, `writeLine`, `writeCrLf`) → `IoStream :
     Reader, Writer` (`flush`).
+  - `MemStream` (`impl MemStream : IoStream`) over a caller-supplied RAM
+    buffer: `attach(addr, cap)`, `attachRead(addr, len)`, `reset()`,
+    `rewind()`, `length()`, `remaining()`.
+  - `copyStream(src: Reader, dst: Writer, buf, bufSize): uword`.
+
+- `file.kt` (requires `channel.kt`, `kernal.kt`, `mem.kt`, `screen.kt`, `string.kt`) —
+  C64 KERNAL logical file stream.
   - `File` (`impl File : IoStream`) with inherent `open` overloads (auto-LFN
     or explicit LFN; `string` or `ubyte[]` name; `SETNAM` up to 255 bytes,
     direct IEC `LISTEN`/`SECOND`/`CIOUT` for longer names/URLs on `dev >= 4`),
     per-operation `chkin`/`chkout` plus `clrchn`, `$0090` status clearing,
     EOI-on-last-byte tracking, and `beginInput`/`beginOutput`. The logical
     file number assigned by `open()` is readable as `lfn`.
-  - `MemStream` (`impl MemStream : IoStream`) over a caller-supplied RAM
-    buffer: `attach(addr, cap)`, `attachRead(addr, len)`, `reset()`,
-    `rewind()`, `length()`, `remaining()`.
-  - `copyStream(src: Reader, dst: Writer, buf, bufSize): uword`.
 
-- `util/meatloaf.kt` (requires `io.kt` and `string.kt`) — Meatloaf ESP32 IEC
+- `util/meatloaf.kt` (requires `channel.kt`, `file.kt` and `string.kt`) — Meatloaf ESP32 IEC
   `HttpClient` (secondary address `2`, full-mode HTTP/HTTPS plus RFC 6901
   JSON Pointer): `open`, `attach`, `close`, `isOpen`, `isEof`, `error`,
   `hasError`, `httpStatus`, `stream`, `clear`, `method`, `header` (`string`
@@ -91,7 +95,7 @@ first); `c64/reu.kt` must precede `wolin/reu_heap.kt`; `wolin/io.kt` needs
   `beginJson`/`readJsonString`/`json`.
   Error constants: `ML_HTTP_IO_ERR` (`-100`), `ML_JSON_ERR` (`-99`).
 
-- `util/json.kt` (requires `io.kt`) — JSON request helpers:
+- `util/json.kt` (requires `channel.kt`) — JSON request helpers:
   `jsonWriteEscapedByte`, `jsonWriteEscaped` (write JSON-escaped `string` or
   `ubyte[]` text to any `Writer`).
 
@@ -250,7 +254,7 @@ first); `c64/reu.kt` must precede `wolin/reu_heap.kt`; `wolin/io.kt` needs
   `HIRES_HEIGHT`, `HIRES_BITMAP_BYTES`, `HIRES_CELLS`, `HIRES_MEM_POINTERS`.
   The tables are `rowTable`, `bitMask`, `leftMask`, `rightMask`.
 
-- `dos.kt` (`package wolin`; requires `wolin/io.kt` and
+- `dos.kt` (`package wolin`; requires `wolin/channel.kt`, `wolin/file.kt` and
   `wolin/string.kt`) — Meatloaf / CBM DOS command channel (`DosChannel`,
   secondary address `15`): `open`, `attach`, `close`, `isOpen`, `error`,
   `code`, `stream`, `send`, `readStatus`, `command`, `query`. Error constant:

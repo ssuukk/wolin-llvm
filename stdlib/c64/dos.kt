@@ -1,10 +1,10 @@
 package wolin
 
 // Meatloaf / CBM DOS command channel commands built on `IoStream`
-// (`stdlib/wolin/io.kt`) and bounded string helpers
+// (`stdlib/wolin/channel.kt`, `stdlib/wolin/file.kt`) and bounded string helpers
 // (`stdlib/wolin/string.kt`).
 //
-// Link order: `kernal.kt mem.kt string.kt io.kt c64/dos.kt`
+// Link order: `kernal.kt mem.kt string.kt channel.kt file.kt c64/dos.kt`
 
 const val ML_DOS_IO_ERR: ubyte = 255   // Local channel/parse failure in DosChannel
 
@@ -21,20 +21,6 @@ struct DosChannel {
 }
 
 impl DosChannel {
-    private noinline fun ensureOpen(): bool {
-        if (!this.attached || !this.io.isOpen()) {
-            this.lastErr = IoError.NOT_OPEN
-            return false
-        }
-        this.io.clearError()
-        return true
-    }
-
-    private fun failStatus(err: IoError): ubyte {
-        this.lastErr = err
-        this.lastCode = ML_DOS_IO_ERR
-        return ML_DOS_IO_ERR
-    }
 
     // Open the command channel (`SecondaryAddr.CMD = 15`, empty filename) on IEC device `dev`.
     fun open(dev: IoDevice): bool {
@@ -157,5 +143,20 @@ impl DosChannel {
         val n: uword = this.io.readLine(buf, maxLen)
         this.lastErr = this.io.error()
         return n
+    }
+
+    private noinline fun ensureOpen(): bool {
+        if (!this.attached || !this.io.isOpen()) {
+            this.lastErr = IoError.NOT_OPEN
+            return false
+        }
+        this.io.clearError()
+        return true
+    }
+
+    private fun failStatus(err: IoError): ubyte {
+        this.lastErr = err
+        this.lastCode = ML_DOS_IO_ERR
+        return ML_DOS_IO_ERR
     }
 }
