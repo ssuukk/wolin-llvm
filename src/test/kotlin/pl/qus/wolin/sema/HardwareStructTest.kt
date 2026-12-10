@@ -168,8 +168,7 @@ class HardwareStructTest {
         """.trimIndent())
     }
 
-    @Test fun `non-volatile modifiers and annotations on struct are rejected`() {
-        rejects("private struct S { var x: ubyte }", "Unsupported construct")
+    @Test fun `unsupported modifiers and annotations on struct are rejected`() {
         rejects("@zeropage struct S { var x: ubyte }", "Unsupported construct")
     }
 }

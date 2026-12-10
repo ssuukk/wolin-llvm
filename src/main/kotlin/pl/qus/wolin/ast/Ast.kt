@@ -12,6 +12,9 @@ import pl.qus.wolin.sema.WolinType
  * `Ast.LocalDecl` and so on; the top-level type aliases below are the same
  * types under their plain names.
  */
+/** Where a declaration may be named from. */
+enum class Visibility { PUBLIC, INTERNAL, PRIVATE }
+
 sealed interface Ast {
     sealed interface Expr : Ast { val type: WolinType }
     sealed interface Stmt : Ast
@@ -102,6 +105,7 @@ sealed interface Ast {
         val entries: List<EnumEntry>,
         val line: Int? = null,
         val type: WolinType = Types.ubyte,
+        val visibility: Visibility = Visibility.PUBLIC,
     ) : Ast
 
     /** One simple-enum entry: a name, optional expression, and its compile-time value. */
@@ -130,6 +134,7 @@ sealed interface Ast {
         /** A `volatile struct`: all field accesses (including through `this`) emit LLVM `volatile`. */
         val isVolatile: Boolean = false,
         val members: List<StructMember> = fields.map { StructMember.Field(it) },
+        val visibility: Visibility = Visibility.PUBLIC,
     ) : Ast
 
     /** A trait declaration: method signatures, optional default bodies, and optional supertraits. */
@@ -138,6 +143,7 @@ sealed interface Ast {
         val methods: List<FunDecl>,
         val superTraits: List<String> = emptyList(),
         val line: Int? = null,
+        val visibility: Visibility = Visibility.PUBLIC,
     ) : Ast {
         /** Direct supertraits resolved by the checker. */
         var resolvedSuperTraits: List<TraitDecl> = emptyList()
@@ -233,6 +239,7 @@ sealed interface Ast {
         val isZeroPage: Boolean = false,
         /** Explicit byte offset (`@offset(n)`) within a struct, or null for sequential layout. */
         val offset: Int? = null,
+        val visibility: Visibility = Visibility.PUBLIC,
     ) : Ast
 
     data class FunDecl(
@@ -272,6 +279,7 @@ sealed interface Ast {
         val typeParams: List<String> = emptyList(),
         /** Bounds on [typeParams] (`fun <T : Shape>`), keyed by parameter name. */
         val typeBounds: Map<String, WolinType> = emptyMap(),
+        val visibility: Visibility = Visibility.PUBLIC,
     ) : Ast {
         /** Trait qualifier added to mangled symbol when two trait impls on one struct share a signature. */
         var mangledTraitQualifier: String? = null

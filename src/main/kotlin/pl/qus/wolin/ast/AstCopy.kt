@@ -46,6 +46,7 @@ internal fun substituteFunDecl(
     isNoinline = decl.isNoinline,
     isNaked = decl.isNaked,
     typeParams = emptyList(),
+    visibility = decl.visibility,
 ).apply {
     monomorphizedTypeArgs = concreteTypeArgs
 }

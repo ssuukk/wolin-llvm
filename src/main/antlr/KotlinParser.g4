@@ -71,7 +71,7 @@ classDeclaration
     ;
 
 enumDeclaration
-    : ENUM NL* simpleIdentifier? (NL* COLON NL* type)? NL* enumValueBody
+    : modifierList? ENUM NL* simpleIdentifier? (NL* COLON NL* type)? NL* enumValueBody
     ;
 
 enumValueBody
@@ -100,7 +100,7 @@ structPad
     ;
 
 traitDeclaration
-    : TRAIT NL* simpleIdentifier (NL* COLON NL* simpleIdentifier (NL* COMMA NL* simpleIdentifier)*)? (NL* traitBody)?
+    : modifierList? TRAIT NL* simpleIdentifier (NL* COLON NL* simpleIdentifier (NL* COMMA NL* simpleIdentifier)*)? (NL* traitBody)?
     ;
 
 traitBody

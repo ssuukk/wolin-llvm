@@ -64,10 +64,10 @@ class UnsupportedTest {
         assertRejected("tailrec fun f() { }")
     }
 
-    @Test fun `visibility function modifiers are rejected`() {
-        assertRejected("public fun f() { }")
-        assertRejected("private fun f() { }")
-        assertRejected("internal fun f() { }")
+    @Test fun `visibility function modifiers are accepted except protected`() {
+        check("public fun f() { }")
+        check("private fun f() { }")
+        check("internal fun f() { }")
         assertRejected("protected fun f() { }")
     }
 
@@ -159,10 +159,10 @@ class UnsupportedTest {
         assertRejected("fun f() { lateinit var x: ubyte }")
     }
 
-    @Test fun `the visibility property modifiers are rejected`() {
-        assertRejected("fun f() { public val x: ubyte = 1 }")
-        assertRejected("fun f() { private val x: ubyte = 1 }")
-        assertRejected("fun f() { internal val x: ubyte = 1 }")
+    @Test fun `the visibility property modifiers are rejected on locals`() {
+        assertFailsWith<SemaException> { check("fun f() { public val x: ubyte = 1 }") }
+        assertFailsWith<SemaException> { check("fun f() { private val x: ubyte = 1 }") }
+        assertFailsWith<SemaException> { check("fun f() { internal val x: ubyte = 1 }") }
         assertRejected("fun f() { protected val x: ubyte = 1 }")
     }
 

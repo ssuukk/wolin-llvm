@@ -47,7 +47,7 @@ class AstBuilder(private val baseDir: Path? = null) {
             top.enumDeclaration()?.let { declaration ->
                 val built = buildEnum(declaration)
                 if (built.name == null) {
-                    val enumDecl = EnumDecl(null, built.entries, built.line, built.type)
+                    val enumDecl = EnumDecl(null, built.entries, built.line, built.type, built.visibility)
                     globals += built.entries.map { entry ->
                         GlobalDecl(
                             name = entry.name,
@@ -59,10 +59,11 @@ class AstBuilder(private val baseDir: Path? = null) {
                             line = entry.line,
                             enumDecl = enumDecl,
                             enumEntry = entry,
+                            visibility = built.visibility,
                         )
                     }
                 } else {
-                    enums += EnumDecl(built.name, built.entries, built.line, built.type)
+                    enums += EnumDecl(built.name, built.entries, built.line, built.type, built.visibility)
                 }
                 return@forEach
             }
@@ -96,6 +97,7 @@ class AstBuilder(private val baseDir: Path? = null) {
         val section: String? = null,
         val isZeroPage: Boolean = false,
         val offset: Int? = null,
+        val visibility: Visibility = Visibility.PUBLIC,
     ) {
         val hasPlacement: Boolean get() = align != null || section != null || isZeroPage
     }
@@ -162,6 +164,7 @@ class AstBuilder(private val baseDir: Path? = null) {
             section = mods.section,
             isZeroPage = mods.isZeroPage,
             offset = mods.offset,
+            visibility = mods.visibility,
         )
         if (mods.isConst) checkConstDeclaration(global, ctx.start.line)
         return global
@@ -169,10 +172,13 @@ class AstBuilder(private val baseDir: Path? = null) {
 
     private fun buildStruct(ctx: KotlinParser.StructDeclarationContext): StructDecl {
         var isVolatile = false
+        var visibility = Visibility.PUBLIC
         ctx.modifierList()?.let { mods ->
             if (mods.annotations().isNotEmpty()) unsupported("struct annotation")
             for (modifier in mods.modifier()) {
-                if (modifier.propertyModifier()?.VOLATILE() != null) {
+                if (modifier.visibilityModifier() != null) {
+                    visibility = visibilityOf(modifier, ctx.start.line)
+                } else if (modifier.propertyModifier()?.VOLATILE() != null) {
                     isVolatile = true
                 } else {
                     val kw = modifier.children?.firstOrNull()?.text ?: "struct modifier"
@@ -218,6 +224,7 @@ class AstBuilder(private val baseDir: Path? = null) {
             fields = members.filterIsInstance<Ast.StructMember.Field>().map { it.decl },
             isVolatile = isVolatile,
             members = members,
+            visibility = visibility,
         )
     }
 
@@ -226,6 +233,7 @@ class AstBuilder(private val baseDir: Path? = null) {
         val entries: List<EnumEntry>,
         val line: Int,
         val type: WolinType,
+        val visibility: Visibility,
     )
 
     /**
@@ -233,6 +241,18 @@ class AstBuilder(private val baseDir: Path? = null) {
      * Entry initialiser expressions and autonumbering are evaluated by [TypeChecker].
      */
     private fun buildEnum(ctx: KotlinParser.EnumDeclarationContext): BuiltEnum {
+        var visibility = Visibility.PUBLIC
+        ctx.modifierList()?.let { mods ->
+            if (mods.annotations().isNotEmpty()) unsupported("enum annotation")
+            for (modifier in mods.modifier()) {
+                if (modifier.visibilityModifier() != null) {
+                    visibility = visibilityOf(modifier, ctx.start.line)
+                } else {
+                    val kw = modifier.children?.firstOrNull()?.text ?: "enum modifier"
+                    unsupported("enum modifier '$kw'")
+                }
+            }
+        }
         val type = ctx.type()?.let { typeCtx ->
             val info = buildType(typeCtx)
             if (info.location != null) {
@@ -251,10 +271,22 @@ class AstBuilder(private val baseDir: Path? = null) {
             val init = entry.expression()?.let { buildExpression(it) }
             entries += EnumEntry(name, value = 0L, line = entry.start.line, init = init)
         }
-        return BuiltEnum(ctx.simpleIdentifier()?.text, entries, ctx.start.line, type)
+        return BuiltEnum(ctx.simpleIdentifier()?.text, entries, ctx.start.line, type, visibility)
     }
 
     private fun buildTrait(ctx: KotlinParser.TraitDeclarationContext): TraitDecl {
+        var visibility = Visibility.PUBLIC
+        ctx.modifierList()?.let { mods ->
+            if (mods.annotations().isNotEmpty()) unsupported("trait annotation")
+            for (modifier in mods.modifier()) {
+                if (modifier.visibilityModifier() != null) {
+                    visibility = visibilityOf(modifier, ctx.start.line)
+                } else {
+                    val kw = modifier.children?.firstOrNull()?.text ?: "trait modifier"
+                    unsupported("trait modifier '$kw'")
+                }
+            }
+        }
         val names = ctx.simpleIdentifier()
         val name = names[0].text
         val superTraits = names.drop(1).map { it.text }
@@ -262,13 +294,14 @@ class AstBuilder(private val baseDir: Path? = null) {
         return TraitDecl(
             name = name,
             methods = funcs.map { function ->
-                buildFunction(function).copy(
+                buildFunction(function, allowNonPublicVisibility = false).copy(
                     isAbstract = function.functionBody() == null,
                     traitName = name,
                 )
             },
             superTraits = superTraits,
             line = ctx.start.line,
+            visibility = visibility,
         )
     }
 
@@ -293,7 +326,7 @@ class AstBuilder(private val baseDir: Path? = null) {
         }
         val init = ctx.expression()?.let { buildExpression(it) }
         checkAccessors(ctx)
-        val mods = checkPropertyModifiers(ctx)
+        val mods = checkPropertyModifiers(ctx, allowVisibility = false)
         if (mods.offset != null) {
             throw SemaException("@offset can only be used on struct fields", ctx.start.line)
         }
@@ -323,11 +356,23 @@ class AstBuilder(private val baseDir: Path? = null) {
         return local
     }
 
-    private fun buildFunction(ctx: KotlinParser.FunctionDeclarationContext): FunDecl {
+    private fun buildFunction(
+        ctx: KotlinParser.FunctionDeclarationContext,
+        allowNonPublicVisibility: Boolean = true,
+    ): FunDecl {
         if (ctx.DOT() != null) unsupported("extension function")
         val name = ctx.identifier()?.let { qualifiedName(it) } ?: unsupported("anonymous function")
         val modifiers = ctx.modifierList()?.modifier().orEmpty()
+        var visibility = Visibility.PUBLIC
         for (m in modifiers) {
+            if (m.visibilityModifier() != null) {
+                val parsed = visibilityOf(m, ctx.start.line)
+                if (!allowNonPublicVisibility && parsed != Visibility.PUBLIC) {
+                    throw SemaException("Trait methods are always public", ctx.start.line)
+                }
+                visibility = parsed
+                continue
+            }
             val fm = m.functionModifier()
             val pm = m.parameterModifier()
             val allowed = (fm != null && (fm.INTERRUPT() != null || fm.NAKED() != null || fm.EXTERNAL() != null || fm.INLINE() != null)) ||
@@ -394,6 +439,7 @@ class AstBuilder(private val baseDir: Path? = null) {
                 isNaked = isNaked,
                 typeParams = typeParams,
                 typeBounds = typeBounds,
+                visibility = visibility,
             )
         } finally {
             activeTypeParams.clear()
@@ -407,6 +453,12 @@ class AstBuilder(private val baseDir: Path? = null) {
         ctx.modifierList()?.let { mods ->
             if (mods.annotations().isNotEmpty()) unsupported("parameter annotation")
             for (modifier in mods.modifier()) {
+                if (modifier.visibilityModifier() != null) {
+                    throw SemaException(
+                        "Visibility is only allowed on file-scope declarations and struct members, not parameters",
+                        modifier.start.line,
+                    )
+                }
                 if (modifier.varianceAnnotation()?.OUT() != null) {
                     isOut = true
                 } else {
@@ -458,12 +510,30 @@ class AstBuilder(private val baseDir: Path? = null) {
      * A modifier that is parsed and ignored is a silent acceptance, so the
      * list is closed: only `const` and `volatile` have a meaning in this language.
      */
-    private fun checkPropertyModifiers(ctx: KotlinParser.PropertyDeclarationContext): PropertyModifiers {
+    private fun visibilityOf(modifier: KotlinParser.ModifierContext, line: Int): Visibility {
+        val visibility = modifier.visibilityModifier()
+            ?: throw SemaException("Unsupported construct: visibility modifier", line)
+        return when {
+            visibility.PUBLIC() != null -> Visibility.PUBLIC
+            visibility.PRIVATE() != null -> Visibility.PRIVATE
+            visibility.INTERNAL() != null -> Visibility.INTERNAL
+            else -> throw SemaException(
+                "Unsupported construct: visibility modifier '${modifier.text.trim()}'",
+                line,
+            )
+        }
+    }
+
+    private fun checkPropertyModifiers(
+        ctx: KotlinParser.PropertyDeclarationContext,
+        allowVisibility: Boolean = true,
+    ): PropertyModifiers {
         val modifiers = ctx.modifierList() ?: return PropertyModifiers()
         var align: Int? = null
         var section: String? = null
         var isZeroPage = false
         var offset: Int? = null
+        var visibility = Visibility.PUBLIC
         for (annGroup in modifiers.annotations()) {
             val ann = annGroup.annotation() ?: unsupported("annotation")
             val labelRef = ann.LabelReference() ?: unsupported("annotation")
@@ -519,6 +589,17 @@ class AstBuilder(private val baseDir: Path? = null) {
         var isConst = false
         var isVolatile = false
         for (modifier in modifiers.modifier()) {
+            if (modifier.visibilityModifier() != null) {
+                val parsed = visibilityOf(modifier, ctx.start.line)
+                if (!allowVisibility) {
+                    throw SemaException(
+                        "Visibility is only allowed on file-scope declarations and struct members",
+                        ctx.start.line,
+                    )
+                }
+                visibility = parsed
+                continue
+            }
             val property = modifier.propertyModifier()
             if (property != null) {
                 if (property.CONST() != null) {
@@ -543,6 +624,7 @@ class AstBuilder(private val baseDir: Path? = null) {
             section = section,
             isZeroPage = isZeroPage,
             offset = offset,
+            visibility = visibility,
         )
     }
 
