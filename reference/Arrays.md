@@ -110,6 +110,11 @@ fun main() {
 - **`slice(arr, offset)`.** Returns a `T[]` view pointing `offset`
   elements into `arr` (where `arr` is any sized array or another `T[]`
   view; `offset` is an integer promoted to `uword`). Does not copy bytes.
+- **`strBytes(s)`.** Returns a `ubyte[]` view over a NUL-terminated
+  `string`, with no copy and no instruction: both values are a 2-byte
+  pointer. Indexing the view reads the same PETSCII bytes. The view has no
+  length; a caller that needs a bound passes one, as with `slice`. There is
+  no `ubyte[]`→`string` conversion.
 - **Overload preference.** When a function has both an exact sized-array
   overload (`fun draw(buf: ubyte[16])`) and a slice overload (`fun
   draw(buf: ubyte[])`), calling it with a `ubyte[16]` selects the exact

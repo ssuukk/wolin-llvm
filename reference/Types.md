@@ -20,6 +20,10 @@ A declaration without a type takes the type of its initialiser. A declaration
 with neither a type nor an initialiser is an error (global arrays excepted —
 they are zero-init and sized by the index type).
 
+A `string` is a NUL-terminated view and an `ubyte[]` is an unsized byte view;
+both are one 2-byte pointer. `strBytes(s)` returns the `ubyte[]` view of a
+`string` without copying. The reverse conversion does not exist.
+
 ```kotlin
 var x = 5            // ubyte (smallest type holding 5)
 var x = 300          // uword
