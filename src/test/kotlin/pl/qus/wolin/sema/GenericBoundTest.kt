@@ -95,6 +95,15 @@ class GenericBoundTest {
         )
     }
 
+    @Test fun `accepts the bound trait itself as a type argument`() {
+        check(
+            "trait A { fun f(): ubyte }\n" +
+                "fun <T : A> call(x: T): ubyte { return x.f() }\n" +
+                "var a: A\n" +
+                "fun main() { val n: ubyte = call<A>(a); while (true) {} }"
+        )
+    }
+
     @Test fun `a bounded template declared after its caller resolves the bound`() {
         check(
             "trait Shape { fun area(): uword }\n" +
