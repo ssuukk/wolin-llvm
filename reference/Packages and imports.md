@@ -24,6 +24,9 @@ fun main() {
 - `internal` declarations of a package are visible to every file in that
   package; `private` declarations are visible only in their own file. Imports
   bring only declarations the importing file may access.
+- Visibility does not create a separate overload: a file that can see both a
+  `private` declaration and a same-package `public`/`internal` declaration
+  with the same name and signature reports a duplicate.
 - `import a.b.*` (wildcard) is supported; `import a.b as c` (alias) is a
   compile error.
 - A file's own globals shadow same-package globals of other files; a global
