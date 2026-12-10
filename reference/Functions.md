@@ -24,10 +24,12 @@ noinline fun heavy(x: ubyte): ubyte { return x * 3 }
   **explicit at every call** (`f<ubyte>(x)`); there is no inference. Each
   instantiation is monomorphised, including across files. A type parameter may
   carry one trait bound (`fun <T : Shape>`); every explicit type argument must
-  be that trait, a struct implementing it, or a subtrait. The bound gives the
-  body the trait's methods: with a struct argument those calls resolve
-  statically, with a trait argument they dispatch through the vtable. Generic
-  traits are rejected.
+  be that trait, a struct implementing it, or a subtrait. Every bound is
+  resolved before any function body is checked, so a call may instantiate a
+  template declared later in the same file or in another file, in any
+  command-line order. The bound gives the body the trait's methods: with a
+  struct argument those calls resolve statically, with a trait argument they
+  dispatch through the vtable. Generic traits are rejected.
 - Borrowed view parameters use the same type syntax as function-type
   parameters: `(val view: T^) -> R` / `(var view: T^) -> R` inside an
   `inline fun` parameter type, and `fun peek(e: T^)` /

@@ -11,7 +11,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 /**
- * End-to-end 6502 execution tests for `stdlib/wolin/meatloaf.wtk`
+ * End-to-end 6502 execution tests for `stdlib/util/meatloaf.wtk`
  * (`HttpClient` and `DosChannel`), exercising the full command/response
  * protocol through a custom `IoStream` mock on VICE.
  */
@@ -40,7 +40,7 @@ class MeatloafLibTest {
             Path.of("stdlib/wolin/mem.wtk"),
             Path.of("stdlib/wolin/string.wtk"),
             Path.of("stdlib/wolin/io.wtk"),
-            Path.of("stdlib/wolin/meatloaf.wtk"),
+            Path.of("stdlib/util/meatloaf.wtk"),
             main,
         )
         files.forEach { check(it.exists()) { "$it is missing" } }

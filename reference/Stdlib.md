@@ -8,7 +8,7 @@ order they appear:
 wolinc stdlib/c64/kernal.wtk stdlib/c64/petscii.wtk stdlib/c64/vic.wtk \
   stdlib/c64/sid.wtk stdlib/c64/cia.wtk stdlib/c64/ultimate.wtk \
   stdlib/c64/reu.wtk stdlib/wolin/mem.wtk stdlib/wolin/string.wtk \
-  stdlib/wolin/io.wtk stdlib/wolin/meatloaf.wtk stdlib/wolin/heap.wtk \
+  stdlib/wolin/io.wtk stdlib/util/meatloaf.wtk stdlib/wolin/heap.wtk \
   stdlib/wolin/reu_heap.wtk stdlib/wolin/screen.wtk stdlib/wolin/input.wtk \
   stdlib/wolin/math_int.wtk stdlib/wolin/math_float.wtk \
   myprog.wtk -o myprog.prg
@@ -16,11 +16,11 @@ wolinc stdlib/c64/kernal.wtk stdlib/c64/petscii.wtk stdlib/c64/vic.wtk \
 
 `c64/hires.wtk` and `c64/hires_tables.wtk` need `--hires` (link the tables
 first); `c64/reu.wtk` must precede `wolin/reu_heap.wtk`; `wolin/io.wtk` needs
-`kernal.wtk`, `wolin/mem.wtk` and `wolin/string.wtk`; `wolin/meatloaf.wtk`
+`kernal.wtk`, `wolin/mem.wtk` and `wolin/string.wtk`; `util/meatloaf.wtk`
 needs `wolin/io.wtk` and `wolin/string.wtk`; `wolin/input.wtk` needs
 `wolin/screen.wtk`.
 
-### Runtime and text (`wolin/`, all `package wolin`)
+### Runtime and text (`wolin/` and `util/`, all `package wolin`)
 
 - `mem.wtk` — runtime memory access helpers built as `inline fun` wrappers
   over dynamic `^expr` locals:
@@ -79,7 +79,7 @@ needs `wolin/io.wtk` and `wolin/string.wtk`; `wolin/input.wtk` needs
     `rewind()`, `length()`, `remaining()`.
   - `copyStream(src: Reader, dst: Writer, buf, bufSize): uword`.
 
-- `meatloaf.wtk` (requires `io.wtk` and `string.wtk`) — Meatloaf ESP32 IEC
+- `util/meatloaf.wtk` (requires `io.wtk` and `string.wtk`) — Meatloaf ESP32 IEC
   clients built on `IoStream`:
   - `HttpClient` (secondary address `2`, full-mode HTTP/HTTPS plus RFC 6901
     JSON Pointer): `open`, `attach`, `close`, `isOpen`, `isEof`, `error`,
