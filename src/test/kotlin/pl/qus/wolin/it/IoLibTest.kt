@@ -11,7 +11,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 /**
- * End-to-end 6502 execution tests for `stdlib/c64/io/channel.kt` and `stdlib/c64/io/file.kt` and the
+ * End-to-end 6502 execution tests for `stdlib/c64/io/stream.kt` and `stdlib/c64/io/file.kt` and the
  * `kopen(out err)` overload in `stdlib/c64/kernal.kt`.
  */
 class IoLibTest {
@@ -42,7 +42,7 @@ class IoLibTest {
             Path.of("stdlib/wolin/mem.kt"),
             Path.of("stdlib/wolin/screen.kt"),
             Path.of("stdlib/wolin/string.kt"),
-            Path.of("stdlib/c64/io/channel.kt"),
+            Path.of("stdlib/c64/io/stream.kt"),
             Path.of("stdlib/c64/io/file.kt"),
             main,
         )
@@ -55,7 +55,7 @@ class IoLibTest {
         val workDir = Files.createTempDirectory("wolinc-iolib-ir")
         try {
             val linked = compileToPrgFile(files, output, sdk, workDir)
-            check(linked != null) { "program with channel/file.kt failed to compile" }
+            check(linked != null) { "program with stream/file.kt failed to compile" }
             return ViceRunner().run(output, rangeStart, rangeEnd)
         } finally {
             workDir.toFile().deleteRecursively()
@@ -67,7 +67,7 @@ class IoLibTest {
     private fun wordAt(mem: ByteArray, offset: Int): Int =
         (mem[offset].toInt() and 0xFF) or ((mem[offset + 1].toInt() and 0xFF) shl 8)
 
-    @Test fun `MemStream supports long strings above 255 bytes through traits and copyStream`() {
+    @Test fun `MemStream supports long strings above 255 bytes through Stream and copyStream`() {
         val longChunk = "a".repeat(310)
         val mem = runIoProgram(
             declarations = """
@@ -84,12 +84,12 @@ class IoLibTest {
                     out[at + 1] = v.hi
                 }
 
-                fun writeViaTrait(w: Writer): uword {
-                    return w.writeString("$longChunk")
+                fun writeViaTrait(w: Stream): uword {
+                    return writeString(w, "$longChunk")
                 }
 
-                fun readViaTrait(r: Reader, buf: ubyte[], maxLen: uword): uword {
-                    return r.readString(buf, maxLen)
+                fun readViaTrait(r: Stream, buf: ubyte[], maxLen: uword): uword {
+                    return readString(r, buf, maxLen)
                 }
             """.trimIndent(),
             mainBody = """
@@ -100,10 +100,10 @@ class IoLibTest {
                 val copied: uword = copyStream(src, dst, copyScratch, 32)
                 dst.rewind()
                 val readLen: uword = readViaTrait(dst, readScratch, 400)
-                val io: IoStream = dst
+                val io: Stream = dst
                 out[0] = if (io.isOpen()) 1 else 0
                 out[1] = if (io.isEof()) 1 else 0
-                out[2] = if (io.hasError()) 1 else 0
+                out[2] = if (hasError(io)) 1 else 0
                 out[3] = readScratch[0]
                 out[4] = readScratch[309]
                 out[5] = readScratch[310]
@@ -127,7 +127,7 @@ class IoLibTest {
         assertEquals(0, byteAt(mem, 13))
     }
 
-    @Test fun `Reader handles lines, delimiters, embedded NUL bytes, skip, and overflow`() {
+    @Test fun `Stream handles lines, delimiters, embedded NUL bytes, skip, and overflow`() {
         val mem = runIoProgram(
             declarations = """
                 var out: ubyte[ubyte]^0xC000
@@ -142,22 +142,22 @@ class IoLibTest {
             """.trimIndent(),
             mainBody = """
                 ms.attach(addrOf(raw), 16)
-                val w1: uword = ms.writeLine("k:val")
-                val w2: uword = ms.writeCrLf("xy")
+                val w1: uword = writeLine(ms, "k:val")
+                val w2: uword = writeCrLf(ms, "xy")
                 val okZero: bool = ms.writeByte(0)
                 val okEnd: bool = ms.writeByte(42)
                 ms.rewind()
 
-                var r: Reader = ms
-                val nKey: uword = r.readUntil(lineBuf, 16, ':')
+                var r: Stream = ms
+                val nKey: uword = readUntil(r, lineBuf, 16, ':')
                 out[0] = lineBuf[0]
                 out[1] = lineBuf[1]
-                val nVal: uword = r.readLine(lineBuf, 16)
+                val nVal: uword = readLine(r, lineBuf, 16)
                 out[2] = lineBuf[0]
                 out[3] = lineBuf[2]
                 out[4] = lineBuf[3]
-                val nCrLf: uword = r.readLine(lineBuf, 16)
-                val skippedLf: uword = r.skip(1)
+                val nCrLf: uword = readLine(r, lineBuf, 16)
+                val skippedLf: uword = skip(r, 1)
                 val bZero: word = r.readByte()
                 val bEnd: word = r.readByte()
                 val bEof: word = r.readByte()
@@ -176,11 +176,11 @@ class IoLibTest {
 
                 // Capacity overflow sets IoError.FULL and clearError clears it
                 ms.reset()
-                var fullCount: uword = ms.writeString("0123456789abcdefX")
+                var fullCount: uword = writeString(ms, "0123456789abcdefX")
                 putWord(23, fullCount)
                 out[25] = ms.error()
                 ms.clearError()
-                out[26] = if (ms.hasError()) 1 else 0
+                out[26] = if (hasError(ms)) 1 else 0
             """.trimIndent(),
         )
         assertEquals(0x4B, byteAt(mem, 0)) // 'k'
@@ -236,10 +236,10 @@ class IoLibTest {
                 out[6] = f.error()
 
                 // 4. Trait ops on closed File fail cleanly
-                var io: IoStream = f
+                var io: Stream = f
                 buf[0] = 99
                 val b: word = io.readByte()
-                val n: uword = io.readLine(buf, 16)
+                val n: uword = readLine(io, buf, 16)
                 out[7] = if (b < 0 && n == 0 && buf[0] == 0) 1 else 0
                 out[8] = io.error()
                 out[9] = if (io.writeByte(65)) 1 else 0

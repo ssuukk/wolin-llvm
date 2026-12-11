@@ -42,7 +42,7 @@ class StdlibVisibilityTest {
     @Test fun `documented io API is public`() {
         compileWithStdlib(
             "stdlib/c64/kernal.kt", "stdlib/wolin/mem.kt",
-            "stdlib/wolin/string.kt", "stdlib/c64/io/channel.kt", "stdlib/c64/io/file.kt",
+            "stdlib/wolin/string.kt", "stdlib/c64/io/stream.kt", "stdlib/c64/io/file.kt",
             user = "import c64.io.*\nimport wolin.*\nfun f() { var s: File; s.open(IoDevice.DISK, SecondaryAddr.DATA, \"x\") }",
         )
     }
@@ -51,7 +51,7 @@ class StdlibVisibilityTest {
         assertFailsWith<SemaException> {
             compileWithStdlib(
                 "stdlib/c64/kernal.kt", "stdlib/wolin/mem.kt",
-                "stdlib/wolin/string.kt", "stdlib/c64/io/channel.kt", "stdlib/c64/io/file.kt",
+                "stdlib/wolin/string.kt", "stdlib/c64/io/stream.kt", "stdlib/c64/io/file.kt",
                 user = "import c64.io.ioAllocLfn\nfun f() { val l: ubyte = ioAllocLfn() }",
             )
         }
@@ -60,7 +60,7 @@ class StdlibVisibilityTest {
     @Test fun `documented meatloaf API is public`() {
         compileWithStdlib(
             "stdlib/c64/kernal.kt", "stdlib/wolin/mem.kt",
-            "stdlib/wolin/string.kt", "stdlib/c64/io/channel.kt", "stdlib/c64/io/file.kt",
+            "stdlib/wolin/string.kt", "stdlib/c64/io/stream.kt", "stdlib/c64/io/file.kt",
             "stdlib/c64/io/meatloaf.kt",
             user = "import c64.io.*\nimport wolin.*\nfun f() { var h: HttpClient; h.open(IoDevice.DISK, \"https://example.com\") }",
         )
@@ -70,7 +70,7 @@ class StdlibVisibilityTest {
         assertFailsWith<SemaException> {
             compileWithStdlib(
                 "stdlib/c64/kernal.kt", "stdlib/wolin/mem.kt",
-                "stdlib/wolin/string.kt", "stdlib/c64/io/channel.kt", "stdlib/c64/io/file.kt",
+                "stdlib/wolin/string.kt", "stdlib/c64/io/stream.kt", "stdlib/c64/io/file.kt",
                 "stdlib/c64/io/meatloaf.kt",
                 user = "import c64.io.*\nimport wolin.*\nfun f() { var h: HttpClient; h.sendCmd(\"m\") }",
             )

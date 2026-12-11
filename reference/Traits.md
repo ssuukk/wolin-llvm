@@ -48,7 +48,7 @@ fun main() {
   struct (directly or via a subtrait).
 - An impl must be in the **same file** as the struct. A trait from another
   package must be imported to write the impl.
-- **Trait hierarchy (`trait IoStream : Reader, Writer`).** A trait may declare
+- **Trait hierarchy (`trait Shape : Named`).** A trait may declare
   one or more supertraits. A subtrait inherits all effective methods of its
   supertraits (with subtrait defaults overriding supertrait defaults, and
   conflicting defaults from unrelated supertraits requiring an override in the
@@ -104,11 +104,10 @@ fun main() {
 A struct's method table is the union of its inherent methods and the
 effective methods of every trait it implements — inherited supertraits and
 copied default bodies included. A struct value therefore already has every
-trait method, and `f.readLine(...)` is an ordinary static call resolved on
-the struct: no vtable, no trait cell, no temporary. `File`, which implements
-`IoStream : Reader, Writer`, has `open` (inherent `impl File`),
-`readLine`/`close` (its `IoStream` impl), and `hasError` (a copied `Channel`
-default) in that one method table.
+trait method, and `s.name(...)` is an ordinary static call resolved on
+the struct: no vtable, no trait cell, no temporary. `Square`, which implements
+`Shape : Named`, has `area` (inherent `impl Square`), `name`/`describe` (its
+`Shape` impl), and `label` (a copied `Named` default) in that one method table.
 
 A concrete struct is converted to a trait value implicitly wherever a trait
 is expected: a function argument, a `val`/`var` initializer with a declared
@@ -165,8 +164,8 @@ fun pick(which: ubyte): Shape {   // a trait return
   address is passed, so the callee reads the same data and vtable pointers.
   Call sites may pass a `Shape`, a subtrait of `Shape` (upcast), or a concrete
   struct that implements `Shape` directly.
-- **Trait upcasting.** A subtrait value (`IoStream`) may be assigned, returned,
-  unified in `if`/`when`, or passed anywhere a supertrait (`Reader`) is
+- **Trait upcasting.** A subtrait value (`Shape`) may be assigned, returned,
+  unified in `if`/`when`, or passed anywhere a supertrait (`Named`) is
   expected; the compiler loads the supertrait vtable pointer from the subtrait
   vtable while keeping the same data pointer.
 - A trait value may be returned and stored in a struct field. It may not be

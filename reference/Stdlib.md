@@ -8,7 +8,7 @@ order they appear:
 wolinc stdlib/c64/kernal.kt stdlib/c64/petscii.kt stdlib/c64/vic.kt \
   stdlib/c64/sid.kt stdlib/c64/cia.kt stdlib/c64/ultimate.kt \
   stdlib/c64/reu.kt stdlib/wolin/mem.kt stdlib/wolin/string.kt \
-  stdlib/c64/io/channel.kt stdlib/c64/io/file.kt stdlib/util/json.kt stdlib/c64/io/doschannel.kt \
+  stdlib/c64/io/stream.kt stdlib/c64/io/file.kt stdlib/util/json.kt \
   stdlib/c64/io/meatloaf.kt stdlib/wolin/heap.kt \
   stdlib/wolin/reu_heap.kt stdlib/wolin/screen.kt stdlib/wolin/input.kt \
   stdlib/wolin/math_int.kt stdlib/wolin/math_float.kt \
@@ -16,11 +16,11 @@ wolinc stdlib/c64/kernal.kt stdlib/c64/petscii.kt stdlib/c64/vic.kt \
 ```
 
 `c64/hires.kt` and `c64/hires_tables.kt` need `--hires` (link the tables
-first); `c64/reu.kt` must precede `wolin/reu_heap.kt`; `c64/io/channel.kt` needs
-`wolin/mem.kt`; `c64/io/file.kt` needs `c64/io/channel.kt`, `kernal.kt`,
-`wolin/mem.kt`, `wolin/screen.kt` and `wolin/string.kt`; `util/json.kt` needs
-`c64/io/channel.kt`; `c64/io/doschannel.kt` and `c64/io/meatloaf.kt` need
-`c64/io/channel.kt`, `c64/io/file.kt` and `wolin/string.kt`; `wolin/input.kt` needs `wolin/screen.kt`.
+first); `c64/reu.kt` must precede `wolin/reu_heap.kt`; `c64/io/stream.kt` needs
+`wolin/mem.kt`; `c64/io/file.kt` needs `c64/io/stream.kt`, `kernal.kt`,
+`wolin/mem.kt` and `wolin/string.kt`; `util/json.kt` needs
+`c64/io/stream.kt`; `c64/io/meatloaf.kt` needs `c64/io/stream.kt`,
+`c64/io/file.kt` and `wolin/string.kt`; `wolin/input.kt` needs `wolin/screen.kt`.
 
 ### Runtime, text, and I/O (`wolin/` and `util/`: `package wolin`; `c64/io/`: `package c64.io`)
 
@@ -59,45 +59,48 @@ first); `c64/reu.kt` must precede `wolin/reu_heap.kt`; `c64/io/channel.kt` needs
   - Number formatting and parsing: `uwordToStr`, `wordToStr`, `ubyteToHex`,
     `uwordToHex`, `strToUword(s, maxLen)`, `strToWord(s, maxLen)`.
 
-- `c64/io/channel.kt` (`package c64.io`; requires `mem.kt`) — trait-based
-  structured I/O and RAM streams, using `uword` bounds so reads, writes, and
-  IEC filenames/URLs work beyond 255 bytes.
+- `c64/io/stream.kt` (`package c64.io`; requires `mem.kt`) — one `Stream`
+  trait plus RAM streams and free helpers, using `uword` bounds so reads,
+  writes, and IEC filenames/URLs work beyond 255 bytes.
   - Enums: `IoStatus` (the READST byte and its masks), `IoError` (the
     library's error codes, `OK` = 0), `IoDevice` (KEYBOARD, TAPE, RS232,
-    SCREEN, PRINTER, DISK), `SecondaryAddr` (READ, WRITE, DATA, CMD).
-  - Trait hierarchy: `Channel` (`close`, `isOpen`, `isEof`, `status`,
-    `error`, `hasError`, `clearError`, `resetEof`) → `Reader`
-    (`readByte(): word`, `readBytes`, `readDelimited`, `readString`,
-    `readLine`, `readUntil`, `skip`, `drain`) and `Writer` (`writeByte`,
-    `writeBytes`, `writeString`, `writeLine`, `writeCrLf`) → `IoStream :
-    Reader, Writer` (`flush`).
-  - `MemStream` (`impl MemStream : IoStream`) over a caller-supplied RAM
-    buffer: `attach(addr, cap)`, `attachRead(addr, len)`, `reset()`,
-    `rewind()`, `length()`, `remaining()`.
-  - `copyStream(src: Reader, dst: Writer, buf, bufSize): uword`.
+    SCREEN, PRINTER, DISK), `SecondaryAddr` (READ, WRITE, DATA, CMD),
+    `StreamMode` (READ, WRITE, UPDATE).
+  - `Stream`: `close`, `isOpen`, `isEof`, `status`, `error`, `clearError`,
+    `resetEof`, `readByte(): word`, `writeByte(b)`, `mode(): StreamMode`.
+    Wrong-direction calls return `-1`/`false` and set `IoError.NOT_INPUT` or
+    `IoError.NOT_OUTPUT`.
+  - Free helpers: `hasError(s)`, `readBytes`, `readString`, `readLine`,
+    `readUntil`, `skip`, `drain`, `writeBytes`, `writeString`, `writeLine`,
+    `writeCrLf`.
+  - `MemStream` (`impl MemStream : Stream`) over a caller-supplied RAM
+    buffer: `attach` (UPDATE), `attachRead` (READ), `reset()`, `rewind()`,
+    `length()`, `remaining()`.
+  - `copyStream(src: Stream, dst: Stream, buf, bufSize): uword`.
 
-- `c64/io/file.kt` (`package c64.io`; requires `channel.kt`, `kernal.kt`, `mem.kt`, `screen.kt`, `string.kt`) —
+- `c64/io/file.kt` (`package c64.io`; requires `stream.kt`, `kernal.kt`, `mem.kt`, `string.kt`) —
   C64 KERNAL logical file stream.
-  - `File` (`impl File : IoStream`) with inherent `open` overloads (auto-LFN
+  - `File` (`impl File : Stream`) with inherent `open` overloads (auto-LFN
     or explicit LFN; `string` or `ubyte[]` name; `SETNAM` up to 255 bytes,
     direct IEC `LISTEN`/`SECOND`/`CIOUT` for longer names/URLs on `dev >= 4`),
     per-operation `chkin`/`chkout` plus `clrchn`, `$0090` status clearing,
-    EOI-on-last-byte tracking, and `beginInput`/`beginOutput`. The logical
-    file number assigned by `open()` is readable as `lfn`.
+    and EOI-on-last-byte tracking. One open channel per `File`; `open` returns
+    `bool`. `mode()` derives from SA: `0` = READ, `1` = WRITE, `2`/`15` =
+    UPDATE. The logical file number assigned by `open()` is readable as `lfn`.
 
-- `c64/io/meatloaf.kt` (`package c64.io`; requires `channel.kt`, `file.kt` and `string.kt`) — Meatloaf ESP32 IEC
+- `c64/io/meatloaf.kt` (`package c64.io`; requires `stream.kt`, `file.kt` and `string.kt`) — Meatloaf ESP32 IEC
   `HttpClient` (secondary address `2`, full-mode HTTP/HTTPS plus RFC 6901
-  JSON Pointer): `open`, `attach`, `close`, `isOpen`, `isEof`, `error`,
-  `hasError`, `httpStatus`, `stream`, `clear`, `method`, `header` (`string`
+  JSON Pointer): `open`, `close`, `isOpen`, `isEof`, `error`,
+  `hasError`, `httpStatus`, `clear`, `method`, `header` (`string`
   and `ubyte[]` overloads), `addHeader`, `body`/`bodyString`,
   `appendBody`/`appendBodyString`, `send`, `readStatus`, `readByte`,
   `beginHeaders`/`readHeaderLine`, `beginBody`/`readBody`/`readBodyString`,
   `beginJson`/`readJsonString`/`json`.
   Error constants: `ML_HTTP_IO_ERR` (`-100`), `ML_JSON_ERR` (`-99`).
 
-- `util/json.kt` (requires `channel.kt`) — JSON request helpers:
+- `util/json.kt` (requires `stream.kt`) — JSON request helpers:
   `jsonWriteEscapedByte`, `jsonWriteEscaped` (write JSON-escaped `string` or
-  `ubyte[]` text to any `Writer`).
+  `ubyte[]` text to any `Stream`).
 
 - `screen.kt` — C64 KERNAL screen output and direct screen RAM access:
   - `SCREEN_COLS` (40), `SCREEN_ROWS` (25), `SCREEN_SIZE` (1000).
@@ -254,11 +257,6 @@ first); `c64/reu.kt` must precede `wolin/reu_heap.kt`; `c64/io/channel.kt` needs
   `HIRES_HEIGHT`, `HIRES_BITMAP_BYTES`, `HIRES_CELLS`, `HIRES_MEM_POINTERS`.
   The tables are `rowTable`, `bitMask`, `leftMask`, `rightMask`.
 
-- `c64/io/doschannel.kt` (`package c64.io`; requires `c64/io/channel.kt`, `c64/io/file.kt` and
-  `wolin/string.kt`) — Meatloaf / CBM DOS command channel (`DosChannel`,
-  secondary address `15`): `open`, `attach`, `close`, `isOpen`, `error`,
-  `code`, `stream`, `send`, `readStatus`, `command`, `query`. Error constant:
-  `ML_DOS_IO_ERR` (`255`).
 
 ### Linker scripts (`link/`)
 

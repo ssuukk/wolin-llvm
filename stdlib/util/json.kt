@@ -1,15 +1,16 @@
 package wolin
 
-import c64.io.Writer
+import c64.io.Stream
+import c64.io.hasError
 
 // JSON string-escaping helpers for Meatloaf request bodies, built on the
-// `Writer` trait (`stdlib/c64/io/channel.kt`).
+// `Stream` trait (`stdlib/c64/io/stream.kt`).
 //
-// Link order: `kernal.kt mem.kt string.kt c64/io/channel.kt util/json.kt`
+// Link order: `kernal.kt mem.kt string.kt c64/io/stream.kt util/json.kt`
 
 // Write one PETSCII byte to `dst` escaped for a JSON string literal.
 // Returns the number of bytes written (`0..2`).
-fun jsonWriteEscapedByte(dst: Writer, b: ubyte): uword {
+fun jsonWriteEscapedByte(dst: Stream, b: ubyte): uword {
     var esc: ubyte = 0
     when (b) {
         '"' -> esc = '"'
@@ -37,12 +38,12 @@ fun jsonWriteEscapedByte(dst: Writer, b: ubyte): uword {
 
 // Write NUL-terminated `text` to `dst` with JSON string escaping (without
 // surrounding quotes). Returns total bytes written.
-fun jsonWriteEscaped(dst: Writer, text: string): uword {
+fun jsonWriteEscaped(dst: Stream, text: string): uword {
     var written: uword = 0
     var i: uword = 0
     while (i < 0xffff && text[i] != 0) {
         written += jsonWriteEscapedByte(dst, text[i])
-        if (dst.hasError()) {
+        if (hasError(dst)) {
             break
         }
         i++
@@ -52,12 +53,12 @@ fun jsonWriteEscaped(dst: Writer, text: string): uword {
 
 // Write NUL-terminated `buf` (up to `maxLen` bytes) to `dst` with JSON
 // string escaping (without surrounding quotes). Returns total bytes written.
-fun jsonWriteEscaped(dst: Writer, buf: ubyte[], maxLen: uword): uword {
+fun jsonWriteEscaped(dst: Stream, buf: ubyte[], maxLen: uword): uword {
     var written: uword = 0
     var i: uword = 0
     while (i < maxLen && buf[i] != 0) {
         written += jsonWriteEscapedByte(dst, buf[i])
-        if (dst.hasError()) {
+        if (hasError(dst)) {
             break
         }
         i++

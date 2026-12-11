@@ -3,14 +3,13 @@ package c64.io
 import wolin.strLen
 import wolin.strToWord
 
-// Meatloaf ESP32 IEC HTTP client built on `IoStream` (`stdlib/c64/io/channel.kt`,
+// Meatloaf ESP32 IEC HTTP client built on `Stream` (`stdlib/c64/io/stream.kt`,
 // `stdlib/c64/io/file.kt`)
 // and bounded string helpers (`stdlib/wolin/string.kt`).
 //
-// The JSON request helpers live in `stdlib/util/json.kt`; the CBM DOS command
-// channel (`DosChannel`) lives in `stdlib/c64/io/doschannel.kt`.
+// The JSON request helpers live in `stdlib/util/json.kt`.
 //
-// Link order: `kernal.kt mem.kt string.kt c64/io/channel.kt c64/io/file.kt c64/io/meatloaf.kt`
+// Link order: `kernal.kt mem.kt string.kt c64/io/stream.kt c64/io/file.kt c64/io/meatloaf.kt`
 //
 // Example (HTTP POST + RFC 6901 JSON Pointer query):
 //   var http: HttpClient
@@ -32,20 +31,17 @@ const val ML_JSON_ERR: word = -99      // Meatloaf status code on JSON parse/poi
 // --- Full-mode Meatloaf HTTP client (secondary address SecondaryAddr.DATA = 2) ---
 
 // Drives Meatloaf's line-oriented HTTP client protocol (`m`, `h`, `h+`, `b`,
-// `b+`, `s`, `status`, `r-h`, `r-b`, `j`, `c`) over any `IoStream`.
-// Call `open(dev, url)` for direct IEC access via the embedded `File`, or
-// `attach(stream)` to run over a custom `IoStream` (e.g. `MemStream` in tests).
+// `b+`, `s`, `status`, `r-h`, `r-b`, `j`, `c`) over one `File`.
+// Call `open(dev, url)` for direct IEC access.
 struct HttpClient {
     internal var file: File
-    internal var io: IoStream
-    internal var attached: bool = false
     internal var statusCode: word = 0
     internal var lastErr: IoError = IoError.OK
 }
 
 impl HttpClient {
     private fun prepareOpen(): bool {
-        if (this.attached && this.io.isOpen()) {
+        if (this.file.isOpen()) {
             this.lastErr = IoError.ALREADY_OPEN
             return false
         }
@@ -55,18 +51,15 @@ impl HttpClient {
     private fun finishOpen(ok: bool): bool {
         if (!ok) {
             this.lastErr = this.file.error()
-            this.attached = false
             return false
         }
-        this.io = this.file
-        this.attached = true
         this.statusCode = 0
         this.lastErr = IoError.OK
         return true
     }
 
     private noinline fun checkOpen(): bool {
-        if (!this.attached || !this.io.isOpen()) {
+        if (!this.file.isOpen()) {
             this.lastErr = IoError.NOT_OPEN
             return false
         }
@@ -77,13 +70,13 @@ impl HttpClient {
         if (!this.checkOpen()) {
             return false
         }
-        this.io.clearError()
+        this.file.clearError()
         return true
     }
 
     private noinline fun finishIo(): bool {
-        if (this.io.hasError()) {
-            this.lastErr = this.io.error()
+        if (hasError(this.file)) {
+            this.lastErr = this.file.error()
             return false
         }
         this.lastErr = IoError.OK
@@ -94,7 +87,7 @@ impl HttpClient {
         if (!this.ensureOpen()) {
             return false
         }
-        this.io.writeLine(cmd)
+        this.file.writeLine(cmd)
         return this.finishIo()
     }
 
@@ -102,9 +95,9 @@ impl HttpClient {
         if (!this.ensureOpen()) {
             return false
         }
-        this.io.writeString(prefix)
-        if (!this.io.hasError()) {
-            this.io.writeLine(arg)
+        this.file.writeString(prefix)
+        if (!hasError(this.file)) {
+            this.file.writeLine(arg)
         }
         return this.finishIo()
     }
@@ -113,9 +106,9 @@ impl HttpClient {
         if (!this.ensureOpen()) {
             return false
         }
-        this.io.writeString(prefix)
-        if (!this.io.hasError()) {
-            this.io.writeLine(buf, maxLen)
+        this.file.writeString(prefix)
+        if (!hasError(this.file)) {
+            this.file.writeLine(buf, maxLen)
         }
         return this.finishIo()
     }
@@ -124,15 +117,15 @@ impl HttpClient {
         if (!this.ensureOpen()) {
             return false
         }
-        this.io.writeString(prefix)
-        if (!this.io.hasError()) {
-            this.io.writeString(name)
+        this.file.writeString(prefix)
+        if (!hasError(this.file)) {
+            this.file.writeString(name)
         }
-        if (!this.io.hasError()) {
-            this.io.writeString(": ")
+        if (!hasError(this.file)) {
+            this.file.writeString(": ")
         }
-        if (!this.io.hasError()) {
-            this.io.writeLine(value)
+        if (!hasError(this.file)) {
+            this.file.writeLine(value)
         }
         return this.finishIo()
     }
@@ -141,15 +134,15 @@ impl HttpClient {
         if (!this.ensureOpen()) {
             return false
         }
-        this.io.writeString(prefix)
-        if (!this.io.hasError()) {
-            this.io.writeString(name)
+        this.file.writeString(prefix)
+        if (!hasError(this.file)) {
+            this.file.writeString(name)
         }
-        if (!this.io.hasError()) {
-            this.io.writeString(": ")
+        if (!hasError(this.file)) {
+            this.file.writeString(": ")
         }
-        if (!this.io.hasError()) {
-            this.io.writeLine(value, maxLen)
+        if (!hasError(this.file)) {
+            this.file.writeLine(value, maxLen)
         }
         return this.finishIo()
     }
@@ -158,12 +151,12 @@ impl HttpClient {
         if (!this.ensureOpen()) {
             return false
         }
-        this.io.writeString(prefix)
-        if (!this.io.hasError() && len > 0) {
-            this.io.writeBytes(buf, len)
+        this.file.writeString(prefix)
+        if (!hasError(this.file) && len > 0) {
+            this.file.writeBytes(buf, len)
         }
-        if (!this.io.hasError()) {
-            this.io.writeByte(0x0d)
+        if (!hasError(this.file)) {
+            this.file.writeByte(0x0d)
         }
         return this.finishIo()
     }
@@ -172,7 +165,7 @@ impl HttpClient {
         if (!this.sendCmd(cmd)) {
             return false
         }
-        this.io.resetEof()
+        this.file.resetEof()
         return true
     }
 
@@ -180,7 +173,7 @@ impl HttpClient {
         if (!this.sendArgCmd(prefix, arg)) {
             return false
         }
-        this.io.resetEof()
+        this.file.resetEof()
         return true
     }
 
@@ -188,7 +181,7 @@ impl HttpClient {
         if (!this.sendBufLineCmd(prefix, buf, maxLen)) {
             return false
         }
-        this.io.resetEof()
+        this.file.resetEof()
         return true
     }
 
@@ -206,8 +199,8 @@ impl HttpClient {
             buf[0] = 0
             return 0
         }
-        val n: uword = this.io.readString(buf, maxLen)
-        this.lastErr = this.io.error()
+        val n: uword = this.file.readString(buf, maxLen)
+        this.lastErr = this.file.error()
         return n
     }
 
@@ -227,35 +220,26 @@ impl HttpClient {
         return this.finishOpen(this.file.open(dev, SecondaryAddr.DATA, url, maxLen))
     }
 
-    // Attach an already-open `IoStream` instead of calling `open()`.
-    fun attach(stream: IoStream) {
-        this.io = stream
-        this.attached = true
-        this.statusCode = 0
-        this.lastErr = IoError.OK
-    }
-
-    // Close the underlying stream and detach it.
+    // Close the underlying file.
     fun close(): bool {
-        if (!this.attached) {
+        if (!this.file.isOpen()) {
             return true
         }
-        val ok: bool = this.io.close()
+        val ok: bool = this.file.close()
         if (!ok) {
-            this.lastErr = this.io.error()
+            this.lastErr = this.file.error()
         }
-        this.attached = false
         return ok
     }
 
-    // Return true while attached to an open stream.
+    // Return true while the underlying file is open.
     fun isOpen(): bool {
-        return this.attached && this.io.isOpen()
+        return this.file.isOpen()
     }
 
-    // Return true when detached or when the underlying stream reached EOI/EOF.
+    // Return true when closed or when the underlying stream reached EOI/EOF.
     fun isEof(): bool {
-        return !this.attached || this.io.isEof()
+        return !this.file.isOpen() || this.file.isEof()
     }
 
     // Return the last `IoError` code.
@@ -272,12 +256,6 @@ impl HttpClient {
     // `-1` connection refused, `-2` DNS error, `-99` JSON error, `-100` I/O error).
     fun httpStatus(): word {
         return this.statusCode
-    }
-
-    // Return the underlying `IoStream` for direct `Reader`/`Writer`/`copyStream` use.
-    // Requires `isOpen()` (or `attach()`).
-    fun stream(): IoStream {
-        return this.io
     }
 
     // Send `c` to reset queued method, headers, and body while keeping the
@@ -373,9 +351,9 @@ impl HttpClient {
             return ML_HTTP_IO_ERR
         }
         var buf: ubyte[16]
-        val n: uword = this.io.readLine(buf, 16)
-        if (this.io.hasError() || n == 0) {
-            return this.failStatus(if (this.io.hasError()) this.io.error() else IoError.READ)
+        val n: uword = this.file.readLine(buf, 16)
+        if (hasError(this.file) || n == 0) {
+            return this.failStatus(if (hasError(this.file)) this.file.error() else IoError.READ)
         }
         this.statusCode = strToWord(buf, 16)
         this.lastErr = IoError.OK
@@ -397,8 +375,8 @@ impl HttpClient {
         if (!this.checkOpen()) {
             return -1
         }
-        val ch: word = this.io.readByte()
-        this.lastErr = this.io.error()
+        val ch: word = this.file.readByte()
+        this.lastErr = this.file.error()
         return ch
     }
 
@@ -415,8 +393,8 @@ impl HttpClient {
             }
             return 0
         }
-        val n: uword = this.io.readLine(buf, maxLen)
-        this.lastErr = this.io.error()
+        val n: uword = this.file.readLine(buf, maxLen)
+        this.lastErr = this.file.error()
         return n
     }
 
@@ -430,13 +408,13 @@ impl HttpClient {
         if (!this.checkOpen()) {
             return 0
         }
-        val n: uword = this.io.readBytes(buf, maxLen)
-        this.lastErr = this.io.error()
+        val n: uword = this.file.readBytes(buf, maxLen)
+        this.lastErr = this.file.error()
         return n
     }
 
     // Read up to `maxLen - 1` response body bytes into `buf` and NUL-terminate.
-    // Call repeatedly (or via `stream()`) while `!isEof()` for larger bodies.
+    // Call repeatedly while `!isEof()` for larger bodies.
     noinline fun readBodyString(buf: ubyte[], maxLen: uword): uword {
         return this.readStringChunk(buf, maxLen)
     }

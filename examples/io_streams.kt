@@ -1,4 +1,4 @@
-// io_streams.kt — structured trait-based I/O with `stdlib/c64/io/channel.kt`
+// io_streams.kt — structured trait-based I/O with `stdlib/c64/io/stream.kt`
 // and `stdlib/c64/io/file.kt`.
 //
 // Build:
@@ -6,10 +6,10 @@
 //
 // Demonstrates:
 //   - Named enums (`IoDevice`, `SecondaryAddr`, `IoError`, `IoStatus`)
-//   - RAM-backed `MemStream` with `Writer`, `Reader`, and `IoStream` traits
-//   - Streaming between any `Reader` and `Writer` via `copyStream`
+//   - RAM-backed `MemStream` implementing `Stream`
+//   - Streaming between any two `Stream` values via `copyStream`
 //   - C64 KERNAL `File` channel handling with safe `clrchn()` restoration
-//   - Iterating through a two-column CSV file via `Reader.readUntil` / `readLine`
+//   - Iterating through a two-column CSV file via `readUntil` / `readLine`
 
 package demo.io
 
@@ -29,11 +29,11 @@ var dst: MemStream
 var diskFile: File
 var csvFile: File
 
-// Write a small key/value payload through the `Writer` trait.
-fun writeSample(w: Writer) {
-    w.writeLine("host:c64")
-    w.writeLine("mode:iec")
-    w.writeLine("status:ok")
+// Write a small key/value payload through the `Stream` trait.
+fun writeSample(w: Stream) {
+    writeLine(w, "host:c64")
+    writeLine(w, "mode:iec")
+    writeLine(w, "status:ok")
 }
 
 // Print a NUL-terminated `ubyte[]` buffer to the C64 screen.
@@ -45,14 +45,14 @@ fun printBuf(buf: ubyte[], maxLen: uword) {
     }
 }
 
-// Parse two-column delimited records (`col1<delim>col2\r`) through `Reader`.
-fun dumpTwoColumn(r: Reader, delim: ubyte, sep: string) {
-    while (!r.isEof() && !r.hasError()) {
-        val c1Len: uword = r.readUntil(col1Buf, 32, delim)
+// Parse two-column delimited records (`col1<delim>col2\r`) through `Stream`.
+fun dumpTwoColumn(r: Stream, delim: ubyte, sep: string) {
+    while (!r.isEof() && !hasError(r)) {
+        val c1Len: uword = readUntil(r, col1Buf, 32, delim)
         if (c1Len == 0 && r.isEof()) {
             break
         }
-        r.readLine(col2Buf, 64)
+        readLine(r, col2Buf, 64)
         print("  ")
         printBuf(col1Buf, 32)
         print(sep)
@@ -62,10 +62,10 @@ fun dumpTwoColumn(r: Reader, delim: ubyte, sep: string) {
 }
 
 fun main() {
-    println("wolin channel.kt demo")
+    println("wolin stream.kt demo")
     println("-----------------")
 
-    // 1. Stage data in RAM with `MemStream` and copy through `Reader`/`Writer`.
+    // 1. Stage data in RAM with `MemStream` and copy through `Stream`.
     src.attach(addrOf(srcBuf), 128)
     dst.attach(addrOf(dstBuf), 128)
     writeSample(src)
@@ -79,7 +79,7 @@ fun main() {
     dst.close()
     src.close()
 
-    // 2. Query drive 8 status channel (SA=15) via `File` + `Reader` trait.
+    // 2. Query drive 8 status channel (SA=15) via `File` + `Stream`.
     println("")
     println("reading drive 8 status:")
     if (diskFile.open(IoDevice.DISK, SecondaryAddr.CMD, "")) {
@@ -101,7 +101,7 @@ fun main() {
     println("reading scores.csv:")
     if (csvFile.open(IoDevice.DISK, SecondaryAddr.DATA, "scores.csv,s,r")) {
         dumpTwoColumn(csvFile, ',', " -> ")
-        if (csvFile.hasError()) {
+        if (hasError(csvFile)) {
             println("  read error (err=${csvFile.error()} st=${csvFile.status()})")
         }
         csvFile.close()
