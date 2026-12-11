@@ -66,25 +66,17 @@ fun printSafeByte(b: ubyte, prevCr: bool): bool {
     return false
 }
 
-fun printBuf(buf: ubyte[], maxLen: uword) {
-    var i: uword = 0
-    while (i < maxLen && buf[i] != 0) {
-        chrout(buf[i])
-        i++
-    }
-}
-
 fun showConfig() {
     chrout(Petscii.CYAN)
     print("url: ")
     chrout(Petscii.LIGHT_GREY)
-    printBuf(urlBuf, URL_CAP)
+    print(urlBuf, URL_CAP)
     chrout(Petscii.RETURN)
 
     chrout(Petscii.CYAN)
     print("model: ")
     chrout(Petscii.LIGHT_GREY)
-    printBuf(modelBuf, MODEL_CAP)
+    print(modelBuf, MODEL_CAP)
     print("  auth: ")
     println(if (authBuf[0] == 0) "none" else "bearer")
 }

@@ -20,7 +20,9 @@ the case it was written in.
 Screen RAM holds **screen codes**, not PETSCII: the VIC-II indexes the
 character ROM by the screen code, and the two differ. `chrout` does the
 conversion; a program that writes screen RAM directly has to do it too,
-which is what `wolin.printAt` does through `wolin.screenCode`:
+which `wolin.screenCode` (`stdlib/util/screen_code.kt`) does for direct
+screen-RAM writes. `wolin.printAt` uses CHROUT instead, so the KERNAL does
+the conversion:
 
 | PETSCII | screen code |
 |---------|-------------|

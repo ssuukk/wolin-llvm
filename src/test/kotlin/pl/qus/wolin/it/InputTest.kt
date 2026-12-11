@@ -42,6 +42,7 @@ class InputTest {
                     stdlib.resolve("c64/kernal.kt"),
                     stdlib.resolve("c64/petscii.kt"),
                     stdlib.resolve("wolin/screen.kt"),
+                    stdlib.resolve("util/screen_code.kt"),
                     stdlib.resolve("wolin/input.kt"),
                     main,
                 ),
@@ -50,7 +51,7 @@ class InputTest {
                 workDir,
             )
             check(llFiles != null) { "input.kt failed to compile" }
-            val inputIr = llFiles[3].toFile().readText()
+            val inputIr = llFiles[4].toFile().readText()
             assertTrue(inputIr.contains("define i8 @\"wolin.input.waitKey\$\""), inputIr)
             assertTrue(inputIr.contains("call i8 @\"c64.kernal.kernal.getin\$\"()"), inputIr)
         } finally {
@@ -84,6 +85,7 @@ class InputTest {
                     stdlib.resolve("c64/kernal.kt"),
                     stdlib.resolve("c64/petscii.kt"),
                     stdlib.resolve("wolin/screen.kt"),
+                    stdlib.resolve("util/screen_code.kt"),
                     stdlib.resolve("wolin/input.kt"),
                     main,
                 ),
@@ -92,7 +94,7 @@ class InputTest {
                 workDir,
             )
             check(llFiles != null) { "inputLine failed to compile" }
-            val inputIr = llFiles[3].toFile().readText()
+            val inputIr = llFiles[4].toFile().readText()
             assertTrue(inputIr.contains("define i16 @\"wolin.input.inputLine\$V_u8\$u16\""), inputIr)
             assertTrue(inputIr.contains("c64.kernal.kernal.getin\$"), inputIr)
             assertTrue(inputIr.contains("c64.kernal.kernal.plot\$"), inputIr)
@@ -240,6 +242,7 @@ class InputTest {
                     stdlib.resolve("c64/kernal.kt"),
                     stdlib.resolve("c64/petscii.kt"),
                     stdlib.resolve("wolin/screen.kt"),
+                    stdlib.resolve("util/screen_code.kt"),
                     stdlib.resolve("wolin/input.kt"),
                     main,
                 ),
@@ -288,6 +291,7 @@ class InputTest {
                     stdlib.resolve("c64/kernal.kt"),
                     stdlib.resolve("c64/petscii.kt"),
                     stdlib.resolve("wolin/screen.kt"),
+                    stdlib.resolve("util/screen_code.kt"),
                     stdlib.resolve("wolin/input.kt"),
                     main,
                 ),

@@ -11,6 +11,7 @@ wolinc stdlib/c64/kernal.kt stdlib/c64/petscii.kt stdlib/c64/vic.kt \
   stdlib/c64/io/stream.kt stdlib/c64/io/file.kt stdlib/util/json.kt \
   stdlib/c64/io/meatloaf.kt stdlib/wolin/heap.kt \
   stdlib/wolin/reu_heap.kt stdlib/wolin/screen.kt stdlib/wolin/input.kt \
+  stdlib/util/screen_code.kt \
   stdlib/wolin/math_int.kt stdlib/wolin/math_float.kt \
   myprog.kt -o myprog.prg
 ```
@@ -20,7 +21,8 @@ first); `c64/reu.kt` must precede `wolin/reu_heap.kt`; `c64/io/stream.kt` needs
 `wolin/mem.kt`; `c64/io/file.kt` needs `c64/io/stream.kt`, `kernal.kt`,
 `wolin/mem.kt` and `wolin/string.kt`; `util/json.kt` needs
 `c64/io/stream.kt`; `c64/io/meatloaf.kt` needs `c64/io/stream.kt`,
-`c64/io/file.kt` and `wolin/string.kt`; `wolin/input.kt` needs `wolin/screen.kt`.
+`c64/io/file.kt` and `wolin/string.kt`; `wolin/input.kt` needs `wolin/screen.kt`
+and `util/screen_code.kt`.
 
 ### Runtime, text, and I/O (`wolin/` and `util/`: `package wolin`; `c64/io/`: `package c64.io`)
 
@@ -98,6 +100,10 @@ first); `c64/reu.kt` must precede `wolin/reu_heap.kt`; `c64/io/stream.kt` needs
   `beginJson`/`readJsonString`/`json`.
   Error constants: `ML_HTTP_IO_ERR` (`-100`), `ML_JSON_ERR` (`-99`).
 
+- `util/screen_code.kt` — `screenCode(p: ubyte): ubyte` converts PETSCII to
+  screen code for programs that write screen RAM directly (screen RAM holds
+  screen codes, not PETSCII — see [PETSCII](#petscii)).
+
 - `util/json.kt` (requires `stream.kt`) — JSON request helpers:
   `jsonWriteEscapedByte`, `jsonWriteEscaped` (write JSON-escaped `string` or
   `ubyte[]` text to any `Stream`).
@@ -106,13 +112,13 @@ first); `c64/reu.kt` must precede `wolin/reu_heap.kt`; `c64/io/stream.kt` needs
   - `SCREEN_COLS` (40), `SCREEN_ROWS` (25), `SCREEN_SIZE` (1000).
   - Fixed-address windows `screen` (`$0400`) and `colorRam` (`$d800`).
   - `print(x: string)` writes every byte up to the NUL terminator through
-    `chrout`; `println(x: string)` appends `\r` (`0x0D`). The index is a
+    `chrout`; `print(buf: ubyte[], maxLen)` prints a NUL-terminated buffer;
+    `println(x: string)` appends `\r` (`0x0D`). The index is a
     `ubyte`, so strings longer than 255 bytes wrap and print forever (the v1
     string-indexing limit).
-  - `screenCode(p: ubyte): ubyte` converts PETSCII to screen code (screen
-    RAM holds screen codes, not PETSCII — see [PETSCII](#petscii)).
-  - `printAt(row, col, s, color)` writes a PETSCII string straight into
-    screen RAM and colour RAM.
+  - `printAt(row, col, s, color)` positions the cursor with KERNAL `plot`,
+    sets the colour through CHROUT, prints the string, and restores the
+    previous text colour.
   - `clearScreen^0xe544()` clears the screen through the KERNAL.
 
 - `input.kt` (requires `kernal.kt` and `screen.kt`) — keyboard input:

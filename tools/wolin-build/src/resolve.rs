@@ -19,6 +19,7 @@ const STDLIB_ORDER: &[&str] = &[
     "wolin/screen.kt",
     "wolin/mem.kt",
     "wolin/input.kt",
+    "util/screen_code.kt",
     "wolin/string.kt",
     "c64/io/stream.kt",
     "c64/io/file.kt",

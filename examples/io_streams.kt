@@ -36,15 +36,6 @@ fun writeSample(w: Stream) {
     writeLine(w, "status:ok")
 }
 
-// Print a NUL-terminated `ubyte[]` buffer to the C64 screen.
-fun printBuf(buf: ubyte[], maxLen: uword) {
-    var i: uword = 0
-    while (i < maxLen && buf[i] != 0) {
-        chrout(buf[i])
-        i++
-    }
-}
-
 // Parse two-column delimited records (`col1<delim>col2\r`) through `Stream`.
 fun dumpTwoColumn(r: Stream, delim: ubyte, sep: string) {
     while (!r.isEof() && !hasError(r)) {
@@ -54,9 +45,9 @@ fun dumpTwoColumn(r: Stream, delim: ubyte, sep: string) {
         }
         readLine(r, col2Buf, 64)
         print("  ")
-        printBuf(col1Buf, 32)
+        print(col1Buf, 32)
         print(sep)
-        printBuf(col2Buf, 64)
+        print(col2Buf, 64)
         chrout(Petscii.RETURN)
     }
 }
@@ -86,7 +77,7 @@ fun main() {
         val n: uword = diskFile.readLine(col2Buf, 64)
         if (n > 0) {
             print("  ")
-            printBuf(col2Buf, 64)
+            print(col2Buf, 64)
             chrout(Petscii.RETURN)
         } else {
             println("  no data (err=${diskFile.error()} st=${diskFile.status()})")

@@ -20,45 +20,60 @@ fun print(x: string) {
     }
 }
 
+// Write a NUL-terminated `ubyte[]` buffer (up to `maxLen` bytes) to the screen.
+fun print(buf: ubyte[], maxLen: uword) {
+    var i: uword = 0
+    while (i < maxLen && buf[i] != 0) {
+        chrout(buf[i])
+        i++
+    }
+}
+
 fun println(x: string) {
     print(x)
     chrout(13)
 }
 
-// The screen code for a PETSCII byte.
-//
-// Screen RAM holds screen codes, not PETSCII: the VIC-II indexes the
-// character ROM by the screen code, and the two differ. CHROUT converts
-// between them on the way to the screen, so a program that writes screen
-// RAM directly has to convert itself.
-//
-// The mapping was measured on a C64: every PETSCII byte was sent through
-// CHROUT and the resulting screen RAM read back.
-//
-// The $40 bit carries the case, which is why the halves of the range swap:
-// PETSCII $41 is a lowercase 'a' and screen code $41 is an uppercase 'A'.
-fun screenCode(p: ubyte): ubyte {
-    if (p >= 0x20 && p <= 0x3F) { return p }
-    if (p >= 0x40 && p <= 0x5F) { return p - 0x40 }
-    if (p >= 0x60 && p <= 0x7F) { return p - 0x20 }
-    if (p >= 0x80 && p <= 0x9F) { return 0x00 }
-    if (p >= 0xA0 && p <= 0xBF) { return p - 0x40 }
-    if (p >= 0xC0 && p <= 0xFE) { return p - 0x80 }
-    // The KERNAL maps $FF to $5E rather than $7F.
-    return 0x5E
+// Map a VIC-II palette index (0..15) to its PETSCII colour control code.
+private fun colorCode(color: ubyte): ubyte {
+    when (color) {
+        0 -> return 0x90
+        1 -> return 0x05
+        2 -> return 0x1c
+        3 -> return 0x9f
+        4 -> return 0x9c
+        5 -> return 0x1e
+        6 -> return 0x1f
+        7 -> return 0x9e
+        8 -> return 0x81
+        9 -> return 0x95
+        10 -> return 0x96
+        11 -> return 0x97
+        12 -> return 0x98
+        13 -> return 0x99
+        14 -> return 0x9a
+        else -> return 0x9b
+    }
+    return 0x9b
 }
 
 // Write [s] to the screen at row [row], column [col], in colour [color].
 //
-// The string is PETSCII, so every byte is converted to its screen code
-// before it goes into screen RAM.
+// Uses the KERNAL PLOT call to position the cursor, then CHROUT via `print`,
+// which also converts PETSCII to screen codes. The previous text colour is
+// restored so this does not leak into later output.
 fun printAt(row: ubyte, col: ubyte, s: string, color: ubyte) {
-    var i: ubyte = 0
-    while (s[i] != 0) {
-        val at = row.toUword() * SCREEN_COLS.toUword() + col.toUword() + i.toUword()
-        screen[at] = screenCode(s[i])
-        colorRam[at] = color
-        i++
+    if (s[0] == 0) {
+        return
+    }
+    val code: ubyte = colorCode(color)
+    var charColor: ubyte^0x0286
+    val saved: ubyte = charColor
+    plot(false, row, col)
+    chrout(code)
+    print(s)
+    if (saved != color) {
+        chrout(colorCode(saved))
     }
 }
 

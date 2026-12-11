@@ -40,14 +40,6 @@ struct HttpClient {
 }
 
 impl HttpClient {
-    private fun prepareOpen(): bool {
-        if (this.file.isOpen()) {
-            this.lastErr = IoError.ALREADY_OPEN
-            return false
-        }
-        return true
-    }
-
     private fun finishOpen(ok: bool): bool {
         if (!ok) {
             this.lastErr = this.file.error()
@@ -55,22 +47,6 @@ impl HttpClient {
         }
         this.statusCode = 0
         this.lastErr = IoError.OK
-        return true
-    }
-
-    private noinline fun checkOpen(): bool {
-        if (!this.file.isOpen()) {
-            this.lastErr = IoError.NOT_OPEN
-            return false
-        }
-        return true
-    }
-
-    private noinline fun ensureOpen(): bool {
-        if (!this.checkOpen()) {
-            return false
-        }
-        this.file.clearError()
         return true
     }
 
@@ -84,17 +60,13 @@ impl HttpClient {
     }
 
     private noinline fun sendCmd(cmd: string): bool {
-        if (!this.ensureOpen()) {
-            return false
-        }
+        this.file.clearError()
         this.file.writeLine(cmd)
         return this.finishIo()
     }
 
     private noinline fun sendArgCmd(prefix: string, arg: string): bool {
-        if (!this.ensureOpen()) {
-            return false
-        }
+        this.file.clearError()
         this.file.writeString(prefix)
         if (!hasError(this.file)) {
             this.file.writeLine(arg)
@@ -103,9 +75,7 @@ impl HttpClient {
     }
 
     private noinline fun sendBufLineCmd(prefix: string, buf: ubyte[], maxLen: uword): bool {
-        if (!this.ensureOpen()) {
-            return false
-        }
+        this.file.clearError()
         this.file.writeString(prefix)
         if (!hasError(this.file)) {
             this.file.writeLine(buf, maxLen)
@@ -114,9 +84,7 @@ impl HttpClient {
     }
 
     private noinline fun sendPairCmd(prefix: string, name: string, value: string): bool {
-        if (!this.ensureOpen()) {
-            return false
-        }
+        this.file.clearError()
         this.file.writeString(prefix)
         if (!hasError(this.file)) {
             this.file.writeString(name)
@@ -131,9 +99,7 @@ impl HttpClient {
     }
 
     private noinline fun sendPairBufCmd(prefix: string, name: string, value: ubyte[], maxLen: uword): bool {
-        if (!this.ensureOpen()) {
-            return false
-        }
+        this.file.clearError()
         this.file.writeString(prefix)
         if (!hasError(this.file)) {
             this.file.writeString(name)
@@ -148,9 +114,7 @@ impl HttpClient {
     }
 
     private noinline fun sendBufCmd(prefix: string, buf: ubyte[], len: uword): bool {
-        if (!this.ensureOpen()) {
-            return false
-        }
+        this.file.clearError()
         this.file.writeString(prefix)
         if (!hasError(this.file) && len > 0) {
             this.file.writeBytes(buf, len)
@@ -195,10 +159,6 @@ impl HttpClient {
         if (maxLen == 0) {
             return 0
         }
-        if (!this.checkOpen()) {
-            buf[0] = 0
-            return 0
-        }
         val n: uword = this.file.readString(buf, maxLen)
         this.lastErr = this.file.error()
         return n
@@ -206,17 +166,11 @@ impl HttpClient {
 
     // Open `url` on IEC device `dev` using secondary address `SecondaryAddr.DATA` (2).
     fun open(dev: IoDevice, url: string): bool {
-        if (!this.prepareOpen()) {
-            return false
-        }
         return this.finishOpen(this.file.open(dev, SecondaryAddr.DATA, url))
     }
 
     // Open a URL stored in a mutable `ubyte[]` buffer (up to `maxLen` bytes).
     fun open(dev: IoDevice, url: ubyte[], maxLen: uword): bool {
-        if (!this.prepareOpen()) {
-            return false
-        }
         return this.finishOpen(this.file.open(dev, SecondaryAddr.DATA, url, maxLen))
     }
 
@@ -372,9 +326,6 @@ impl HttpClient {
     // Read the next raw byte (`0..255`) from the active response view (`r-h`,
     // `r-b`, or `j`), or `-1` on EOI/EOF or error.
     noinline fun readByte(): word {
-        if (!this.checkOpen()) {
-            return -1
-        }
         val ch: word = this.file.readByte()
         this.lastErr = this.file.error()
         return ch
@@ -387,12 +338,6 @@ impl HttpClient {
 
     // Read the next CR-terminated response header line after `beginHeaders()`.
     noinline fun readHeaderLine(buf: ubyte[], maxLen: uword): uword {
-        if (!this.checkOpen()) {
-            if (maxLen > 0) {
-                buf[0] = 0
-            }
-            return 0
-        }
         val n: uword = this.file.readLine(buf, maxLen)
         this.lastErr = this.file.error()
         return n
@@ -405,9 +350,6 @@ impl HttpClient {
 
     // Read up to `maxLen` raw response body bytes after `beginBody()`.
     noinline fun readBody(buf: ubyte[], maxLen: uword): uword {
-        if (!this.checkOpen()) {
-            return 0
-        }
         val n: uword = this.file.readBytes(buf, maxLen)
         this.lastErr = this.file.error()
         return n

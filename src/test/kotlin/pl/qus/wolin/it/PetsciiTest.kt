@@ -105,7 +105,7 @@ class PetsciiTest {
      * A string written straight into screen RAM holds screen codes, not
      * PETSCII: the VIC-II indexes the character ROM by the screen code.
      *
-     * `wolin.printAt` does the conversion, so a box-drawing character lands
+     * `wolin.printAt` goes through CHROUT, so a box-drawing character lands
      * on the screen as the corner glyph and not as the raw PETSCII byte.
      */
     @Test fun `printAt writes screen codes, not PETSCII`() {
@@ -114,5 +114,20 @@ class PetsciiTest {
         """)
         // PETSCII $B0 is the top-left corner; its screen code is $70.
         assertEquals(0x70, bytes[0].toInt() and 0xFF)
+    }
+
+    @Test fun `printAt sets the cell colour and restores the text colour`() {
+        val bytes = runStdlibProgram("""
+            var scr: ubyte[uword]^0x0400
+            var col: ubyte[uword]^0xd800
+            var charColor: ubyte^0x0286
+            charColor = 1
+            printAt(0, 0, "A", 2)
+            scr[5] = col[0]
+            var saved: ubyte = charColor
+            scr[6] = saved
+        """)
+        assertEquals(2, bytes[5].toInt() and 0xFF) // colour RAM = red
+        assertEquals(1, bytes[6].toInt() and 0xFF) // text colour restored to white
     }
 }
