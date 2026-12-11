@@ -1,10 +1,12 @@
-package wolin
+package c64.io
 
 import c64.kernal.*
+import wolin.peek
+import wolin.strLen
 
 // C64 KERNAL logical file stream and its internal helpers.
 //
-// Link order: `kernal.kt mem.kt string.kt channel.kt file.kt`
+// Link order: `kernal.kt mem.kt string.kt c64/io/channel.kt c64/io/file.kt`
 //
 // Example (file usage):
 //   var f: File

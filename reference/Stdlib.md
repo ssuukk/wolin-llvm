@@ -8,21 +8,21 @@ order they appear:
 wolinc stdlib/c64/kernal.kt stdlib/c64/petscii.kt stdlib/c64/vic.kt \
   stdlib/c64/sid.kt stdlib/c64/cia.kt stdlib/c64/ultimate.kt \
   stdlib/c64/reu.kt stdlib/wolin/mem.kt stdlib/wolin/string.kt \
-  stdlib/wolin/channel.kt stdlib/wolin/file.kt stdlib/util/json.kt stdlib/c64/dos.kt \
-  stdlib/util/meatloaf.kt stdlib/wolin/heap.kt \
+  stdlib/c64/io/channel.kt stdlib/c64/io/file.kt stdlib/util/json.kt stdlib/c64/io/doschannel.kt \
+  stdlib/c64/io/meatloaf.kt stdlib/wolin/heap.kt \
   stdlib/wolin/reu_heap.kt stdlib/wolin/screen.kt stdlib/wolin/input.kt \
   stdlib/wolin/math_int.kt stdlib/wolin/math_float.kt \
   myprog.kt -o myprog.prg
 ```
 
 `c64/hires.kt` and `c64/hires_tables.kt` need `--hires` (link the tables
-first); `c64/reu.kt` must precede `wolin/reu_heap.kt`; `wolin/channel.kt` needs
-`wolin/mem.kt`; `wolin/file.kt` needs `wolin/channel.kt`, `kernal.kt`,
+first); `c64/reu.kt` must precede `wolin/reu_heap.kt`; `c64/io/channel.kt` needs
+`wolin/mem.kt`; `c64/io/file.kt` needs `c64/io/channel.kt`, `kernal.kt`,
 `wolin/mem.kt`, `wolin/screen.kt` and `wolin/string.kt`; `util/json.kt` needs
-`wolin/channel.kt`; `c64/dos.kt` and `util/meatloaf.kt` need
-`wolin/channel.kt`, `wolin/file.kt` and `wolin/string.kt`; `wolin/input.kt` needs `wolin/screen.kt`.
+`c64/io/channel.kt`; `c64/io/doschannel.kt` and `c64/io/meatloaf.kt` need
+`c64/io/channel.kt`, `c64/io/file.kt` and `wolin/string.kt`; `wolin/input.kt` needs `wolin/screen.kt`.
 
-### Runtime and text (`wolin/` and `util/`, all `package wolin`)
+### Runtime, text, and I/O (`wolin/` and `util/`: `package wolin`; `c64/io/`: `package c64.io`)
 
 - `mem.kt` — runtime memory access helpers built as `inline fun` wrappers
   over dynamic `^expr` locals:
@@ -59,7 +59,7 @@ first); `c64/reu.kt` must precede `wolin/reu_heap.kt`; `wolin/channel.kt` needs
   - Number formatting and parsing: `uwordToStr`, `wordToStr`, `ubyteToHex`,
     `uwordToHex`, `strToUword(s, maxLen)`, `strToWord(s, maxLen)`.
 
-- `channel.kt` (requires `mem.kt`) — trait-based
+- `c64/io/channel.kt` (`package c64.io`; requires `mem.kt`) — trait-based
   structured I/O and RAM streams, using `uword` bounds so reads, writes, and
   IEC filenames/URLs work beyond 255 bytes.
   - Enums: `IoStatus` (the READST byte and its masks), `IoError` (the
@@ -76,7 +76,7 @@ first); `c64/reu.kt` must precede `wolin/reu_heap.kt`; `wolin/channel.kt` needs
     `rewind()`, `length()`, `remaining()`.
   - `copyStream(src: Reader, dst: Writer, buf, bufSize): uword`.
 
-- `file.kt` (requires `channel.kt`, `kernal.kt`, `mem.kt`, `screen.kt`, `string.kt`) —
+- `c64/io/file.kt` (`package c64.io`; requires `channel.kt`, `kernal.kt`, `mem.kt`, `screen.kt`, `string.kt`) —
   C64 KERNAL logical file stream.
   - `File` (`impl File : IoStream`) with inherent `open` overloads (auto-LFN
     or explicit LFN; `string` or `ubyte[]` name; `SETNAM` up to 255 bytes,
@@ -85,7 +85,7 @@ first); `c64/reu.kt` must precede `wolin/reu_heap.kt`; `wolin/channel.kt` needs
     EOI-on-last-byte tracking, and `beginInput`/`beginOutput`. The logical
     file number assigned by `open()` is readable as `lfn`.
 
-- `util/meatloaf.kt` (requires `channel.kt`, `file.kt` and `string.kt`) — Meatloaf ESP32 IEC
+- `c64/io/meatloaf.kt` (`package c64.io`; requires `channel.kt`, `file.kt` and `string.kt`) — Meatloaf ESP32 IEC
   `HttpClient` (secondary address `2`, full-mode HTTP/HTTPS plus RFC 6901
   JSON Pointer): `open`, `attach`, `close`, `isOpen`, `isEof`, `error`,
   `hasError`, `httpStatus`, `stream`, `clear`, `method`, `header` (`string`
@@ -254,7 +254,7 @@ first); `c64/reu.kt` must precede `wolin/reu_heap.kt`; `wolin/channel.kt` needs
   `HIRES_HEIGHT`, `HIRES_BITMAP_BYTES`, `HIRES_CELLS`, `HIRES_MEM_POINTERS`.
   The tables are `rowTable`, `bitMask`, `leftMask`, `rightMask`.
 
-- `dos.kt` (`package wolin`; requires `wolin/channel.kt`, `wolin/file.kt` and
+- `c64/io/doschannel.kt` (`package c64.io`; requires `c64/io/channel.kt`, `c64/io/file.kt` and
   `wolin/string.kt`) — Meatloaf / CBM DOS command channel (`DosChannel`,
   secondary address `15`): `open`, `attach`, `close`, `isOpen`, `error`,
   `code`, `stream`, `send`, `readStatus`, `command`, `query`. Error constant:

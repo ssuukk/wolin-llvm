@@ -1,10 +1,13 @@
-package wolin
+package c64.io
+
+import wolin.isDigit
+import wolin.strToUword
 
 // Meatloaf / CBM DOS command channel commands built on `IoStream`
-// (`stdlib/wolin/channel.kt`, `stdlib/wolin/file.kt`) and bounded string helpers
+// (`stdlib/c64/io/channel.kt`, `stdlib/c64/io/file.kt`) and bounded string helpers
 // (`stdlib/wolin/string.kt`).
 //
-// Link order: `kernal.kt mem.kt string.kt channel.kt file.kt c64/dos.kt`
+// Link order: `kernal.kt mem.kt string.kt c64/io/channel.kt c64/io/file.kt c64/io/doschannel.kt`
 
 const val ML_DOS_IO_ERR: ubyte = 255   // Local channel/parse failure in DosChannel
 

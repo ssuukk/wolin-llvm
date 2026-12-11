@@ -1,13 +1,16 @@
-package wolin
+package c64.io
 
-// Meatloaf ESP32 IEC HTTP client built on `IoStream` (`stdlib/wolin/channel.kt`,
-// `stdlib/wolin/file.kt`)
+import wolin.strLen
+import wolin.strToWord
+
+// Meatloaf ESP32 IEC HTTP client built on `IoStream` (`stdlib/c64/io/channel.kt`,
+// `stdlib/c64/io/file.kt`)
 // and bounded string helpers (`stdlib/wolin/string.kt`).
 //
 // The JSON request helpers live in `stdlib/util/json.kt`; the CBM DOS command
-// channel (`DosChannel`) lives in `stdlib/c64/dos.kt`.
+// channel (`DosChannel`) lives in `stdlib/c64/io/doschannel.kt`.
 //
-// Link order: `kernal.kt mem.kt string.kt channel.kt file.kt meatloaf.kt`
+// Link order: `kernal.kt mem.kt string.kt c64/io/channel.kt c64/io/file.kt c64/io/meatloaf.kt`
 //
 // Example (HTTP POST + RFC 6901 JSON Pointer query):
 //   var http: HttpClient

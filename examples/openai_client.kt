@@ -17,6 +17,7 @@
 
 package demo.openai
 
+import c64.io.*
 import c64.kernal.chrout
 import c64.petscii.Petscii
 import c64.vic.Color

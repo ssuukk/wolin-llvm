@@ -42,8 +42,8 @@ class StdlibVisibilityTest {
     @Test fun `documented io API is public`() {
         compileWithStdlib(
             "stdlib/c64/kernal.kt", "stdlib/wolin/mem.kt",
-            "stdlib/wolin/string.kt", "stdlib/wolin/channel.kt", "stdlib/wolin/file.kt",
-            user = "import wolin.*\nfun f() { var s: File; s.open(IoDevice.DISK, SecondaryAddr.DATA, \"x\") }",
+            "stdlib/wolin/string.kt", "stdlib/c64/io/channel.kt", "stdlib/c64/io/file.kt",
+            user = "import c64.io.*\nimport wolin.*\nfun f() { var s: File; s.open(IoDevice.DISK, SecondaryAddr.DATA, \"x\") }",
         )
     }
 
@@ -51,8 +51,8 @@ class StdlibVisibilityTest {
         assertFailsWith<SemaException> {
             compileWithStdlib(
                 "stdlib/c64/kernal.kt", "stdlib/wolin/mem.kt",
-                "stdlib/wolin/string.kt", "stdlib/wolin/channel.kt", "stdlib/wolin/file.kt",
-                user = "import wolin.ioAllocLfn\nfun f() { val l: ubyte = ioAllocLfn() }",
+                "stdlib/wolin/string.kt", "stdlib/c64/io/channel.kt", "stdlib/c64/io/file.kt",
+                user = "import c64.io.ioAllocLfn\nfun f() { val l: ubyte = ioAllocLfn() }",
             )
         }
     }
@@ -60,9 +60,9 @@ class StdlibVisibilityTest {
     @Test fun `documented meatloaf API is public`() {
         compileWithStdlib(
             "stdlib/c64/kernal.kt", "stdlib/wolin/mem.kt",
-            "stdlib/wolin/string.kt", "stdlib/wolin/channel.kt", "stdlib/wolin/file.kt",
-            "stdlib/util/meatloaf.kt",
-            user = "import wolin.*\nfun f() { var h: HttpClient; h.open(IoDevice.DISK, \"https://example.com\") }",
+            "stdlib/wolin/string.kt", "stdlib/c64/io/channel.kt", "stdlib/c64/io/file.kt",
+            "stdlib/c64/io/meatloaf.kt",
+            user = "import c64.io.*\nimport wolin.*\nfun f() { var h: HttpClient; h.open(IoDevice.DISK, \"https://example.com\") }",
         )
     }
 
@@ -70,9 +70,9 @@ class StdlibVisibilityTest {
         assertFailsWith<SemaException> {
             compileWithStdlib(
                 "stdlib/c64/kernal.kt", "stdlib/wolin/mem.kt",
-                "stdlib/wolin/string.kt", "stdlib/wolin/channel.kt", "stdlib/wolin/file.kt",
-                "stdlib/util/meatloaf.kt",
-                user = "import wolin.*\nfun f() { var h: HttpClient; h.sendCmd(\"m\") }",
+                "stdlib/wolin/string.kt", "stdlib/c64/io/channel.kt", "stdlib/c64/io/file.kt",
+                "stdlib/c64/io/meatloaf.kt",
+                user = "import c64.io.*\nimport wolin.*\nfun f() { var h: HttpClient; h.sendCmd(\"m\") }",
             )
         }
     }

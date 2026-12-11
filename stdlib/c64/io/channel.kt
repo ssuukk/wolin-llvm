@@ -1,9 +1,12 @@
-package wolin
+package c64.io
+
+import wolin.peek
+import wolin.poke
 
 // Structured, trait-based I/O library: channel traits and RAM-backed streams.
-// The C64 KERNAL logical file stream lives in `file.kt`.
+// The C64 KERNAL logical file stream lives in `c64/io/file.kt`.
 //
-// Link order: `kernal.kt mem.kt string.kt channel.kt file.kt`
+// Link order: `kernal.kt mem.kt string.kt c64/io/channel.kt c64/io/file.kt`
 //
 // Example (RAM stream + copyStream):
 //   var buf: ubyte[512]

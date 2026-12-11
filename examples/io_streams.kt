@@ -1,5 +1,5 @@
-// io_streams.kt — structured trait-based I/O with `stdlib/wolin/channel.kt`
-// and `stdlib/wolin/file.kt`.
+// io_streams.kt — structured trait-based I/O with `stdlib/c64/io/channel.kt`
+// and `stdlib/c64/io/file.kt`.
 //
 // Build:
 //   wolin-build examples/io_streams.yml
@@ -13,6 +13,7 @@
 
 package demo.io
 
+import c64.io.*
 import c64.kernal.chrout
 import c64.petscii.Petscii
 import wolin.*

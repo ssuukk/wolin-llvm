@@ -11,7 +11,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 /**
- * End-to-end 6502 execution tests for `stdlib/util/meatloaf.kt`
+ * End-to-end 6502 execution tests for `stdlib/c64/io/meatloaf.kt`
  * (`HttpClient` and `DosChannel`), exercising the full command/response
  * protocol through a custom `IoStream` mock on VICE.
  */
@@ -27,6 +27,7 @@ class MeatloafLibTest {
         val main = dir.resolve("main.kt")
         main.writeText(
             "package app\n" +
+                "import c64.io.*\n" +
                 "import c64.kernal.*\n" +
                 "import wolin.*\n" +
                 declarations + "\n" +
@@ -39,11 +40,11 @@ class MeatloafLibTest {
             Path.of("stdlib/c64/kernal.kt"),
             Path.of("stdlib/wolin/mem.kt"),
             Path.of("stdlib/wolin/string.kt"),
-            Path.of("stdlib/wolin/channel.kt"),
-            Path.of("stdlib/wolin/file.kt"),
+            Path.of("stdlib/c64/io/channel.kt"),
+            Path.of("stdlib/c64/io/file.kt"),
             Path.of("stdlib/util/json.kt"),
-            Path.of("stdlib/c64/dos.kt"),
-            Path.of("stdlib/util/meatloaf.kt"),
+            Path.of("stdlib/c64/io/doschannel.kt"),
+            Path.of("stdlib/c64/io/meatloaf.kt"),
             main,
         )
         files.forEach { check(it.exists()) { "$it is missing" } }

@@ -11,7 +11,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 /**
- * End-to-end 6502 execution tests for `stdlib/wolin/channel.kt` and `stdlib/wolin/file.kt` and the
+ * End-to-end 6502 execution tests for `stdlib/c64/io/channel.kt` and `stdlib/c64/io/file.kt` and the
  * `kopen(out err)` overload in `stdlib/c64/kernal.kt`.
  */
 class IoLibTest {
@@ -27,6 +27,7 @@ class IoLibTest {
         val main = dir.resolve("main.kt")
         main.writeText(
             "package app\n" +
+                "import c64.io.*\n" +
                 "import c64.kernal.*\n" +
                 "import wolin.*\n" +
                 extraImports + "\n" +
@@ -41,8 +42,8 @@ class IoLibTest {
             Path.of("stdlib/wolin/mem.kt"),
             Path.of("stdlib/wolin/screen.kt"),
             Path.of("stdlib/wolin/string.kt"),
-            Path.of("stdlib/wolin/channel.kt"),
-            Path.of("stdlib/wolin/file.kt"),
+            Path.of("stdlib/c64/io/channel.kt"),
+            Path.of("stdlib/c64/io/file.kt"),
             main,
         )
         files.forEach { check(it.exists()) { "$it is missing" } }
