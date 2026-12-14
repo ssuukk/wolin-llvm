@@ -60,6 +60,7 @@ internal fun substituteFunDecl(
     isNaked = decl.isNaked,
     typeParams = emptyList(),
     visibility = decl.visibility,
+    receiverType = decl.receiverType?.let { substituteType(it, typeMap) },
 ).apply {
     monomorphizedTypeArgs = concreteTypeArgs
 }

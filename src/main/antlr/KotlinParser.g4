@@ -187,8 +187,8 @@ enumEntry
 
 functionDeclaration
     : modifierList? FUN
-    (NL* type NL* DOT)?
     (NL* typeParameters)?
+    (NL* type NL* DOT)?
     (NL* identifier)?
     (NL* CARON locationReference)?
     NL* functionValueParameters

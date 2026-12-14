@@ -126,6 +126,7 @@ class StmtEmitter(
         val traitCells = IdentityHashMap<Expr, IrValue>()
         val traitBranchCells = IdentityHashMap<Expr, List<IrValue>>()
         val traitArgCells = IdentityHashMap<Call, Array<IrValue?>>()
+        val receiverTraitCells = IdentityHashMap<Call, IrValue>()
         val envSlots = IdentityHashMap<FunctionLit, IrValue>()
         val inlineResultSlots = IdentityHashMap<Call, IrValue>()
         /** Handle slots for `own` parameters of this spliced inline fun call. */
@@ -171,6 +172,8 @@ class StmtEmitter(
 
     /** Entry-block temporary trait cells for call arguments coerced from struct or subtrait. */
     private val traitArgCells get() = activeSlotFrame.traitArgCells
+    /** Entry-block temporary trait cells for extension call receivers coerced from struct or subtrait. */
+    private val receiverTraitCells get() = activeSlotFrame.receiverTraitCells
 
     /** Active IRQ exit-target dispatch when emitting an `interrupt fun` body behind a trampoline. */
     private var irqDispatch: IrqExitDispatch? = null
@@ -1396,6 +1399,9 @@ class StmtEmitter(
                     if ((e.type.kind == TypeKind.TRAIT || e.type.kind == TypeKind.FUNCTION) && e !in frame.traitCells) {
                         frame.traitCells[e] = cell()
                     }
+                    if (e.receiverTraitTarget != null && e !in frame.receiverTraitCells) {
+                        frame.receiverTraitCells[e] = cell()
+                    }
                     if (e.argTraitTargets.any { it != null } && e !in frame.traitArgCells) {
                         frame.traitArgCells[e] = Array(e.argTraitTargets.size) { i ->
                             if (e.argTraitTargets[i] != null) cell() else null
@@ -1551,6 +1557,10 @@ class StmtEmitter(
     /** The entry-block temporary trait cell for argument [index] of [call]. */
     fun traitArgCellFor(call: Call, index: Int): IrValue? =
         traitArgCells[call]?.getOrNull(index) ?: activeSlotFrame.parent?.traitArgCells?.get(call)?.getOrNull(index)
+
+    /** The entry-block temporary trait cell for the coerced receiver of extension [call]. */
+    fun receiverTraitCellFor(call: Call): IrValue? =
+        receiverTraitCells[call] ?: activeSlotFrame.parent?.receiverTraitCells?.get(call)
 
     // ---- label pre-scan ------------------------------------------------------
 
@@ -1822,6 +1832,7 @@ class StmtEmitter(
         valueArgs: Map<Int, IrValue>,
         lambdaArgs: Map<Int, FunctionLit>,
         forwardedLambdas: Map<Int, BoundInlinedLambda> = emptyMap(),
+        receiverValue: IrValue? = null,
     ): IrValue {
         val callerVars = vars.snapshot()
         val callerLambdas = HashMap(inlineLambdas)
@@ -1870,7 +1881,7 @@ class StmtEmitter(
 
         vars.resetToGlobalsAndPush(paramBindings)
         inlineLambdas = boundLambdas
-        thisValue = null
+        thisValue = receiverValue
         currentModulePrefix = call.inlinedCalleePrefix.ifEmpty { callerPrefix }
         activeSlotFrame = childSlotFrame
         loops.clear()

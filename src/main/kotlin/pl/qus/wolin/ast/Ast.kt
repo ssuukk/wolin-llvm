@@ -290,6 +290,8 @@ sealed interface Ast {
         /** Bounds on [typeParams] (`fun <T : Shape>`), keyed by parameter name. */
         val typeBounds: Map<String, WolinType> = emptyMap(),
         val visibility: Visibility = Visibility.PUBLIC,
+        /** Receiver type for an extension function (`fun Stream.foo(...)`), or null for ordinary functions. */
+        val receiverType: WolinType? = null,
     ) : Ast {
         /** Trait qualifier added to mangled symbol when two trait impls on one struct share a signature. */
         var mangledTraitQualifier: String? = null
@@ -384,6 +386,12 @@ sealed interface Ast {
         var resolvedMethod: FunDecl? = null
         /** The mangled prefix of the file that implements the method. */
         var methodPrefix: String = ""
+        /** The extension function this call resolves to, filled by the checker. */
+        var resolvedExtension: FunDecl? = null
+        /** The mangled prefix of the file that defines [resolvedExtension]. */
+        var extensionPrefix: String = ""
+        /** Non-null when an extension call's receiver must be packed/upcast into a temporary trait cell. */
+        var receiverTraitTarget: WolinType? = null
         /** The trait-method slot for a dynamic call, or -1 for a static call. */
         var traitSlot: Int = -1
         /** Non-null entry `i` means argument `i` (in parameter order) must be packed/upcast into a temporary trait cell. */

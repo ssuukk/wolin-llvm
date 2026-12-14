@@ -300,7 +300,7 @@ class AstBuilder(private val baseDir: Path? = null) {
         return TraitDecl(
             name = name,
             methods = funcs.map { function ->
-                buildFunction(function, allowNonPublicVisibility = false).copy(
+                buildFunction(function, allowNonPublicVisibility = false, allowExtension = false).copy(
                     isAbstract = function.functionBody() == null,
                     traitName = name,
                 )
@@ -318,7 +318,7 @@ class AstBuilder(private val baseDir: Path? = null) {
             structName = names[0].text,
             traitNames = names.drop(1).map { it.text },
             methods = funcs.map { function ->
-                buildFunction(function).copy(isAbstract = function.functionBody() == null)
+                buildFunction(function, allowExtension = false).copy(isAbstract = function.functionBody() == null)
             },
             line = ctx.start.line,
         )
@@ -365,8 +365,11 @@ class AstBuilder(private val baseDir: Path? = null) {
     private fun buildFunction(
         ctx: KotlinParser.FunctionDeclarationContext,
         allowNonPublicVisibility: Boolean = true,
+        allowExtension: Boolean = true,
     ): FunDecl {
-        if (ctx.DOT() != null) unsupported("extension function")
+        if (ctx.DOT() != null && !allowExtension) {
+            throw SemaException("Extension functions are only allowed at file scope", ctx.start.line)
+        }
         val name = ctx.identifier()?.let { qualifiedName(it) } ?: unsupported("anonymous function")
         val modifiers = ctx.modifierList()?.modifier().orEmpty()
         var visibility = Visibility.PUBLIC
@@ -412,6 +415,23 @@ class AstBuilder(private val baseDir: Path? = null) {
         val prevTypeParams = activeTypeParams.toSet()
         activeTypeParams.addAll(typeParams)
         return try {
+            val receiverInfo = ctx.DOT()?.let { dot ->
+                ctx.type().firstOrNull { it.stop.tokenIndex < dot.symbol.tokenIndex }
+            }?.let { buildType(it) }
+            if (receiverInfo != null) {
+                if (receiverInfo.isView) {
+                    throw SemaException("Extension receiver cannot be a borrowed view type T^", ctx.start.line)
+                }
+                if (receiverInfo.location != null) {
+                    throw SemaException("Extension receiver cannot have a fixed address", ctx.start.line)
+                }
+                if (isInterrupt || isNaked || isExternal || fixedAddress != null) {
+                    throw SemaException(
+                        "Extension functions cannot be external, interrupt, naked, or fixed-address: $name",
+                        ctx.start.line,
+                    )
+                }
+            }
             val params = ctx.functionValueParameters()?.functionValueParameter().orEmpty().map { buildParam(it) }
             val retInfo = ctx.type().lastOrNull { type ->
                 val colon = ctx.COLON() ?: return@lastOrNull false
@@ -448,6 +468,7 @@ class AstBuilder(private val baseDir: Path? = null) {
                 typeParams = typeParams,
                 typeBounds = typeBounds,
                 visibility = visibility,
+                receiverType = receiverInfo?.type,
             )
         } finally {
             activeTypeParams.clear()

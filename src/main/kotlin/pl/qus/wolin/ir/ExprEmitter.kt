@@ -217,7 +217,12 @@ class ExprEmitter(
         is StringLit -> emitStringLit(e)
         is StringTemplate -> emitStringTemplate(e)
         is VarRef -> emitVarRef(e)
-        is ThisRef -> throw error("this is not a value; access a field or call a method")
+        is ThisRef -> {
+            if (e.type.kind == TypeKind.STRUCT) {
+                throw error("this is not a value; access a field or call a method")
+            }
+            stmt.thisValue ?: throw error("this outside an impl method or extension function")
+        }
         is UnaryOp -> emitUnary(e)
         is BinaryOp -> emitBinary(e)
         is Assign -> emitAssign(e)
@@ -1588,7 +1593,7 @@ class ExprEmitter(
             is ArrayAccess -> isVolatileStorage(expr.array)
             is MemberAccess ->
                 memberField(expr).isVolatile || (expr.owner?.isVolatile == true) || isVolatileStorage(expr.receiver)
-            is ThisRef -> structOf(expr.type).isVolatile
+            is ThisRef -> expr.type.kind == TypeKind.STRUCT && structOf(expr.type).isVolatile
             else -> false
         }
     }
@@ -1975,7 +1980,29 @@ class ExprEmitter(
         }
     }
 
+    private fun emitExtensionReceiver(call: Call, receiverExpr: Expr, ext: FunDecl): IrValue {
+        val traitTarget = call.receiverTraitTarget
+        if (traitTarget != null) {
+            val cell = stmt.receiverTraitCellFor(call)
+                ?: error("No receiver trait cell for extension call ${ext.name}")
+            storeTraitRef(cell, traitTarget, receiverExpr)
+            return cell
+        }
+        val recvType = ext.receiverType ?: error("Extension ${ext.name} has no receiver type")
+        return when (recvType.kind) {
+            TypeKind.STRUCT -> structBase(receiverExpr)
+            else -> emit(receiverExpr)
+        }
+    }
+
     private fun emitInlinedHigherOrderCall(call: Call, fn: FunDecl): IrValue {
+        val receiverValue = if (fn.receiverType != null) {
+            val member = call.callee as? MemberAccess
+                ?: throw error("Extension call without a receiver")
+            emitExtensionReceiver(call, member.receiver, fn)
+        } else {
+            null
+        }
         val valueArgs = mutableMapOf<Int, IrValue>()
         val lambdaArgs = mutableMapOf<Int, FunctionLit>()
         val forwardedLambdas = mutableMapOf<Int, StmtEmitter.BoundInlinedLambda>()
@@ -2009,7 +2036,7 @@ class ExprEmitter(
                 val name = call.defaultParamNames.getOrElse(k) { fn.params[k].name }
                 initialBindings[name] = paramStorageForDefault(fn.params[k], v)
             }
-            stmt.withDefaultEvalScope(call, null, initialBindings) {
+            stmt.withDefaultEvalScope(call, receiverValue, initialBindings) {
                 for ((paramIdx, defExpr) in call.defaultArgs) {
                     val param = fn.params[paramIdx]
                     if (defExpr is FunctionLit && defExpr.isInlined) {
@@ -2023,7 +2050,7 @@ class ExprEmitter(
                 }
             }
         }
-        return stmt.emitInlinedCall(call, fn, valueArgs, lambdaArgs, forwardedLambdas)
+        return stmt.emitInlinedCall(call, fn, valueArgs, lambdaArgs, forwardedLambdas, receiverValue = receiverValue)
     }
 
     private fun emitCall(e: Call): IrValue {
@@ -2064,6 +2091,14 @@ class ExprEmitter(
             val receiverForDefault = if (method.traitName == null) self else null
             val args = listOf(self) + emitCallArgsInParamOrder(e, method.params, receiver = receiverForDefault)
             return callWithResult(e, Mangler.methodSymbol(e.methodPrefix, method), args)
+        }
+        val ext = e.resolvedExtension
+        if (ext != null) {
+            val member = e.callee as? MemberAccess ?: throw error("Extension call without a receiver")
+            val self = emitExtensionReceiver(e, member.receiver, ext)
+            val args = listOf(self) + emitCallArgsInParamOrder(e, ext.params, receiver = self)
+            val targetPrefix = e.extensionPrefix.ifEmpty { stmt.activeModulePrefix() }
+            return callWithResult(e, Mangler.functionSymbol(targetPrefix, ext), args)
         }
         val callee = e.callee as? VarRef ?: throw error("Unsupported call target")
         val symbol = resolved[callee]

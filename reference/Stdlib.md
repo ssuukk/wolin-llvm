@@ -113,9 +113,10 @@ and `util/screen_code.kt`.
   screen code for programs that write screen RAM directly (screen RAM holds
   screen codes, not PETSCII — see [PETSCII](#petscii)).
 
-- `util/json.kt` (requires `stream.kt`) — JSON request helpers:
-  `jsonWriteEscapedByte`, `jsonWriteEscaped(dst, text[, maxLen = 0xffff])`
-  (write JSON-escaped `string` or `ubyte[]` text to any `Stream`).
+- `util/json.kt` (requires `stream.kt`) — JSON request helpers as `Stream`
+  extension functions: `Stream.jsonWriteEscapedByte(b)`,
+  `Stream.jsonWriteEscaped(text[, maxLen = 0xffff])` (write JSON-escaped
+  `string` or `ubyte[]` text to any `Stream` or `Stream` implementor).
 
 - `screen.kt` — C64 KERNAL screen output and direct screen RAM access:
   - `SCREEN_COLS` (40), `SCREEN_ROWS` (25), `SCREEN_SIZE` (1000).

@@ -7,9 +7,9 @@ import c64.io.Stream
 //
 // Link order: `kernal.kt mem.kt string.kt c64/io/stream.kt util/json.kt`
 
-// Write one PETSCII byte to `dst` escaped for a JSON string literal.
+// Write one PETSCII byte to `this` stream escaped for a JSON string literal.
 // Returns the number of bytes written (`0..2`).
-fun jsonWriteEscapedByte(dst: Stream, b: ubyte): uword {
+fun Stream.jsonWriteEscapedByte(b: ubyte): uword {
     var esc: ubyte = 0
     when (b) {
         '"' -> esc = '"'
@@ -23,27 +23,27 @@ fun jsonWriteEscapedByte(dst: Stream, b: ubyte): uword {
                 return 0
             }
             val outByte: ubyte = if (b == 0xa0) ' ' else b
-            return if (dst.writeByte(outByte)) 1 else 0
+            return if (this.writeByte(outByte)) 1 else 0
         }
     }
-    if (!dst.writeByte('\\')) {
+    if (!this.writeByte('\\')) {
         return 0
     }
-    if (!dst.writeByte(esc)) {
+    if (!this.writeByte(esc)) {
         return 1
     }
     return 2
 }
 
 // Write NUL-terminated `text` (a `string` or `ubyte[]` view, up to `maxLen`
-// bytes) to `dst` with JSON string escaping (without surrounding quotes).
+// bytes) to `this` stream with JSON string escaping (without surrounding quotes).
 // Returns total bytes written.
-fun jsonWriteEscaped(dst: Stream, text: ubyte[], maxLen: uword = 0xffff): uword {
+fun Stream.jsonWriteEscaped(text: ubyte[], maxLen: uword = 0xffff): uword {
     var written: uword = 0
     var i: uword = 0
     while (i < maxLen && text[i] != 0) {
-        written += jsonWriteEscapedByte(dst, text[i])
-        if (dst.hasError()) {
+        written += this.jsonWriteEscapedByte(text[i])
+        if (this.hasError()) {
             break
         }
         i++

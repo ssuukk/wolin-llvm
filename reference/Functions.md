@@ -93,6 +93,32 @@ noinline fun heavy(x: ubyte): ubyte { return x * 3 }
   (`@"t.main"`) and `external fun` (`@"t.wol_add"`), which stay unmangled for
   the runtime entry point and `--rust-map`.
 
+**Extension functions (`fun Receiver.name(...)`):**
+
+- File-scope functions may declare a receiver type before the function name:
+  `fun Stream.jsonWriteEscapedByte(b: ubyte): uword`, `fun ubyte.double(): ubyte`,
+  `fun Point.sum(): uword`, or generic `fun <T : Stream> T.writeTwice(b: ubyte)`.
+- Inside the body (and default parameter expressions), `this` names the receiver
+  explicitly (`this.writeByte(...)`, `this.x`, `this + this`). The receiver is
+  immutable (`val`): writing to struct fields or slice elements through `this`,
+  or passing `this` to a `var`/`out` struct or `var T^` parameter, is rejected.
+- Extension functions are resolved **statically** at compile time from the
+  receiver's static type and visible scope (same file, same package, or
+  explicit/wildcard `import`), respecting `public`/`internal`/`private`
+  visibility. They add no vtable slots and compile as ordinary functions taking
+  the receiver as their first parameter (with automatic struct→trait packing and
+  subtrait→supertrait upcasting for trait receivers, and `own T` auto-borrow for
+  struct receivers).
+- Real members (inherent `impl` methods, trait methods, and built-in conversions)
+  take precedence over extensions. Among matching extensions, exact receiver
+  matches beat slice coercions and trait matches, and subtraits beat supertraits;
+  unrelated competing traits are rejected as ambiguous.
+- Extension functions support `inline`/`noinline`, higher-order `inline`
+  splicing, generics (`fun <T : Trait> T.f()`), default parameters, named
+  arguments, and overloading. They cannot be declared inside `trait`/`impl`
+  bodies or combined with `external`, `interrupt`, `naked`, fixed addresses,
+  `unit`, `own T`, or `T^` receivers.
+
 Two distinct function-value forms exist:
 
 ```kotlin

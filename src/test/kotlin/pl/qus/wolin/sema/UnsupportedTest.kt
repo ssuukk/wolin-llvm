@@ -103,10 +103,6 @@ class UnsupportedTest {
         assertRejected("fun f() { val x = super.foo() }")
     }
 
-    @Test fun `extension functions are rejected`() {
-        assertRejected("fun ubyte.foo(): ubyte { return 1 }")
-    }
-
     @Test fun `the not-null assertion is rejected`() {
         assertRejected("fun f() { val x: ubyte = 1!! }")
     }

@@ -51,6 +51,10 @@ class TypeChecker {
 
     /** The receiver of the impl method being checked, or null outside one. */
     private var currentThis: StructDecl? = null
+    /** The type of `this` inside an impl method or extension function, or null outside both. */
+    private var currentThisType: WolinType? = null
+    /** True inside an extension function where `this` is read-only (`val`). */
+    private var currentThisIsVal: Boolean = false
     /** The `impl` block whose method body is currently being checked. */
     private var currentImpl: ImplDecl? = null
 
@@ -453,6 +457,8 @@ class TypeChecker {
         val savedFile = currentFile
         val savedPackage = currentPackage
         val savedThis = currentThis
+        val savedThisType = currentThisType
+        val savedThisIsVal = currentThisIsVal
         val savedImpl = currentImpl
         val savedBorrowDepth = currentBorrowDepth
         val savedLambdas = activeLambdas.toList()
@@ -464,6 +470,8 @@ class TypeChecker {
             traitTypes = traitsByScope.getValue(traitScope)
             enumTypes = enumsByScope.getValue(traitScope)
             currentThis = null
+            currentThisType = null
+            currentThisIsVal = false
             currentImpl = null
             currentBorrowDepth = 0
             activeLambdas.clear()
@@ -480,6 +488,8 @@ class TypeChecker {
             currentBorrowDepth = savedBorrowDepth
             currentImpl = savedImpl
             currentThis = savedThis
+            currentThisType = savedThisType
+            currentThisIsVal = savedThisIsVal
             currentPackage = savedPackage
             currentFile = savedFile
             scope = savedScope
@@ -1136,6 +1146,7 @@ class TypeChecker {
         fileScope.functions.forEach { fn ->
             if (fn.typeParams.isNotEmpty()) return@forEach
             val canHaveView = fn.isInline && fn.fixedAddress == null && !fn.isExternal && !fn.isInterrupt
+            fn.receiverType?.let { resolveType(it) }
             fn.params.forEach { resolveType(it.type, allowViewParams = canHaveView) }
             fn.retType?.let { resolveType(it) }
         }
@@ -1550,12 +1561,14 @@ class TypeChecker {
         val prog = program
         structsByScope.getValue(fileScope).values.forEach { s.declare(it.name, Symbol.StructSymbol(it)) }
         enumsByScope.getValue(fileScope).values.forEach { s.declare(it.name!!, Symbol.EnumSymbol(it)) }
-        fileScope.functions.forEach { fn -> registerFunction(s, fn, fileScope.mangledPrefix) }
+        fileScope.functions.filter { it.receiverType == null }.forEach { fn ->
+            registerFunction(s, fn, fileScope.mangledPrefix)
+        }
         if (prog != null) {
             prog.files.filter { it.packageName == fileScope.packageName && it !== fileScope }
                 .forEach { other ->
                     other.functions
-                        .filter { isVisibleFrom(it.visibility, other, fileScope) }
+                        .filter { it.receiverType == null && isVisibleFrom(it.visibility, other, fileScope) }
                         .forEach { fn -> registerFunction(s, fn, other.mangledPrefix) }
                 }
             fileScope.imports.forEach { import ->
@@ -1917,9 +1930,11 @@ class TypeChecker {
         sameParams(a, b) &&
             sameType(a.retType ?: Types.unit, b.retType ?: Types.unit)
 
-    private fun signatureText(method: FunDecl): String =
-        "fun ${method.name}(${method.params.joinToString(", ") { "${it.name}: ${it.type}" }})" +
+    private fun signatureText(method: FunDecl): String {
+        val recv = method.receiverType?.let { "$it." } ?: ""
+        return "fun $recv${method.name}(${method.params.joinToString(", ") { "${it.name}: ${it.type}" }})" +
             (method.retType?.let { ": $it" } ?: "")
+    }
 
 
     /**
@@ -2051,14 +2066,33 @@ class TypeChecker {
             globals.declare(decl.name!!, Symbol.EnumSymbol(decl))
         }
 
-        fileScope.functions.forEach { fn ->
+        fileScope.functions.filter { it.receiverType == null }.forEach { fn ->
             registerFunction(globals, fn, fileScope.mangledPrefix)
         }
+        val visibleExts = mutableListOf<FunDecl>()
+        fun checkExtensionDup(fn: FunDecl) {
+            val recv = fn.receiverType ?: return
+            if (visibleExts.any { existing ->
+                    existing !== fn &&
+                        existing.name == fn.name &&
+                        existing.receiverType != null &&
+                        sameType(existing.receiverType, recv) &&
+                        sameParams(existing, fn)
+                }
+            ) {
+                throw SemaException("Duplicate function ${signatureText(fn)}")
+            }
+            if (visibleExts.none { it === fn }) visibleExts += fn
+        }
+        fileScope.functions.filter { it.receiverType != null }.forEach(::checkExtensionDup)
         program.files.filter { it.packageName == fileScope.packageName && it !== fileScope }
             .forEach { other ->
                 other.functions
-                    .filter { isVisibleFrom(it.visibility, other, fileScope) }
+                    .filter { it.receiverType == null && isVisibleFrom(it.visibility, other, fileScope) }
                     .forEach { fn -> registerFunction(globals, fn, other.mangledPrefix) }
+                other.functions
+                    .filter { it.receiverType != null && isVisibleFrom(it.visibility, other, fileScope) }
+                    .forEach(::checkExtensionDup)
                 other.globals
                     .filter { isVisibleFrom(it.visibility, other, fileScope) }
                     .forEach { global ->
@@ -2086,7 +2120,8 @@ class TypeChecker {
             // through the visible type maps.
             if (traitsByScope.getValue(fileScope).containsKey(imported)) return@forEach
             val importedFns = importResolver.resolveFunctions(imported, listOf(import), program, fileScope)
-            if (importedFns.isNotEmpty()) {
+            val importedExts = importResolver.resolveExtensionFunctions(imported, listOf(import), program, fileScope)
+            if (importedFns.isNotEmpty() || importedExts.isNotEmpty()) {
                 importedFns.forEach { fnSym -> registerFunction(globals, fnSym.decl, fnSym.prefix) }
                 return@forEach
             }
@@ -2152,11 +2187,13 @@ class TypeChecker {
             val list = functionNames.getOrPut(fn.name) { mutableListOf() }
             if (list.none { it.decl === fn }) list += Symbol.FunSymbol(fn, prefix)
         }
-        fileScope.functions.forEach { fn -> addConstFn(fn, fileScope.mangledPrefix) }
+        fileScope.functions.filter { it.receiverType == null }.forEach { fn ->
+            addConstFn(fn, fileScope.mangledPrefix)
+        }
         program.files.filter { it.packageName == fileScope.packageName && it !== fileScope }
             .forEach { other ->
                 other.functions
-                    .filter { isVisibleFrom(it.visibility, other, fileScope) }
+                    .filter { it.receiverType == null && isVisibleFrom(it.visibility, other, fileScope) }
                     .forEach { fn -> addConstFn(fn, other.mangledPrefix) }
             }
         fileScope.imports.forEach { import ->
@@ -2164,7 +2201,7 @@ class TypeChecker {
                 val pkg = import.path.removeSuffix(".*")
                 program.files.filter { it.packageName == pkg }.forEach { other ->
                     other.functions
-                        .filter { isVisibleFrom(it.visibility, other, fileScope) }
+                        .filter { it.receiverType == null && isVisibleFrom(it.visibility, other, fileScope) }
                         .forEach { fn -> addConstFn(fn, other.mangledPrefix) }
                 }
             } else {
@@ -2425,6 +2462,38 @@ class TypeChecker {
         }
     }
 
+    private fun resolveTemplateType(type: WolinType, line: Int? = null) {
+        when (type.kind) {
+            TypeKind.TYPE_PARAM -> Unit
+            TypeKind.ARRAY -> {
+                type.elementType?.let { resolveTemplateType(it, line) }
+                type.indexType?.let { resolveTemplateType(it, line) }
+            }
+            TypeKind.OWN -> {
+                type.elementType?.let { resolveTemplateType(it, line) }
+            }
+            TypeKind.FUNCTION -> {
+                type.params.forEach { resolveTemplateType(it, line) }
+                type.retType?.let { resolveTemplateType(it, line) }
+            }
+            else -> resolveType(type, line)
+        }
+    }
+
+    private fun validateExtensionReceiver(receiverType: WolinType, fnName: String, allowTypeParam: Boolean = false) {
+        if (allowTypeParam) {
+            resolveTemplateType(receiverType)
+        } else {
+            resolveType(receiverType)
+        }
+        if (receiverType.kind == TypeKind.UNIT) {
+            throw SemaException("Extension receiver cannot be unit: $fnName")
+        }
+        if (receiverType.kind == TypeKind.OWN) {
+            throw SemaException("Extension receiver cannot be own T; extend the underlying struct instead: $fnName")
+        }
+    }
+
     private fun validateGenericTemplate(fn: FunDecl) {
         // The compiler-recognised owner bridge is declared `external` because
         // its body is the pointer conversion, not Wolin code.
@@ -2433,6 +2502,7 @@ class TypeChecker {
         ) {
             throw SemaException("Generic type parameters are not supported on external, interrupt, naked, or fixed-address functions: ${fn.name}")
         }
+        fn.receiverType?.let { validateExtensionReceiver(it, fn.name, allowTypeParam = true) }
         fn.params.forEach { param ->
             if (param.type.kind == TypeKind.FUNCTION && param.type.paramModes.any { it.isView } && !fn.isInline) {
                 throw SemaException("Borrowed view parameter T^ is only supported on inline fun parameters")
@@ -2624,6 +2694,10 @@ class TypeChecker {
             throw SemaException("An interrupt handler cannot be inline: ${fn.name}")
         }
         val canHaveViewParam = fn.isInline && fn.fixedAddress == null && !fn.isExternal && !fn.isInterrupt
+        fn.receiverType?.let { recv ->
+            validateExtensionReceiver(recv, fn.name, allowTypeParam = false)
+            validateOwnFunctionType(recv, allow = fn.isInline)
+        }
         fn.params.forEach { param ->
             resolveType(param.type, allowViewParams = canHaveViewParam)
             validateOwnFunctionType(param.type, allow = fn.isInline)
@@ -2661,7 +2735,11 @@ class TypeChecker {
         currentFunctionName = fn.name
         val outerLabels = currentLabels
         val outerThis = currentThis
+        val outerThisType = currentThisType
+        val outerThisIsVal = currentThisIsVal
         currentThis = null
+        currentThisType = fn.receiverType
+        currentThisIsVal = fn.receiverType != null
         val outerLambdaDepth = currentLambdaDepth
         currentLambdaDepth = 1
         val outerInDeferDepth = inDeferDepth
@@ -2684,6 +2762,8 @@ class TypeChecker {
             currentFunctionName = outerFunctionName
             currentLabels = outerLabels
             currentThis = outerThis
+            currentThisType = outerThisType
+            currentThisIsVal = outerThisIsVal
             currentLambdaDepth = outerLambdaDepth
             inDeferDepth = outerInDeferDepth
         }
@@ -2769,7 +2849,11 @@ class TypeChecker {
         currentReturnType = fn.retType
         currentFunctionName = fn.name
         val outerThis = currentThis
+        val outerThisType = currentThisType
+        val outerThisIsVal = currentThisIsVal
         currentThis = struct
+        currentThisType = Types.struct(struct.name)
+        currentThisIsVal = false
         val outerLambdaDepth = currentLambdaDepth
         currentLambdaDepth = 1
         val outerFun = currentCheckingFun
@@ -2787,6 +2871,8 @@ class TypeChecker {
             currentFunctionName = ""
             currentLabels = null
             currentThis = outerThis
+            currentThisType = outerThisType
+            currentThisIsVal = outerThisIsVal
             currentLambdaDepth = outerLambdaDepth
         }
     }
@@ -3981,11 +4067,11 @@ class TypeChecker {
         return expr.type
     }
 
-    /** `this` is the receiver storage of the impl method being checked. */
+    /** `this` is the receiver of the impl method or extension function being checked. */
     private fun checkThis(expr: ThisRef): WolinType {
-        val struct = currentThis
-            ?: throw SemaException("this is only available in an impl method")
-        expr.type = Types.struct(struct.name)
+        val type = currentThisType
+            ?: throw SemaException("this is only available in an impl method or extension function")
+        expr.type = type
         return expr.type
     }
 
@@ -4374,6 +4460,9 @@ class TypeChecker {
             }
             return
         }
+        if (name == "this") {
+            throw SemaException("Cannot $what a val this")
+        }
         val symbol = lookup(name) as? Symbol.DataSymbol ?: return
         when {
             symbol.constValue != null -> throw SemaException("Cannot $what a constant $name")
@@ -4392,6 +4481,11 @@ class TypeChecker {
         if (target is ArrayAccess && target.array is VarRef) {
             val symbol = lookup(target.array.name) as? Symbol.DataSymbol
             if (symbol?.isConst == true || symbol?.isReadOnlyElements == true) return target.array.name
+        }
+        if (target is ArrayAccess && target.array is ThisRef && currentThisIsVal &&
+            (target.array.type.isSlice || target.array.type.kind == TypeKind.STRING)
+        ) {
+            return "this"
         }
         val member = when (target) {
             is MemberAccess -> target
@@ -4412,8 +4506,10 @@ class TypeChecker {
 
     private fun valRootOfReceiver(receiver: Expr): String? = when (receiver) {
         is MemberAccess -> valRootOfReceiver(receiver.receiver)
+        is ThisRef -> if (currentThisIsVal) "this" else null
         is ArrayAccess -> when (val array = receiver.array) {
             is MemberAccess -> valRootOfReceiver(array.receiver)
+            is ThisRef -> if (currentThisIsVal && array.type.isSlice) "this" else null
             is VarRef -> {
                 val symbol = lookup(array.name) as? Symbol.DataSymbol
                 array.name.takeIf { symbol?.isConst == true || symbol?.isReadOnlyElements == true }
@@ -4423,6 +4519,7 @@ class TypeChecker {
         }
         is SliceExpr -> when (val arr = receiver.array) {
             is MemberAccess -> valRootOfReceiver(arr.receiver)
+            is ThisRef -> if (currentThisIsVal && (arr.type.isSlice || arr.type.kind == TypeKind.STRING)) "this" else null
             is VarRef -> {
                 val symbol = lookup(arr.name) as? Symbol.DataSymbol
                 arr.name.takeIf { symbol?.isConst == true || symbol?.isReadOnlyElements == true }
@@ -4580,6 +4677,188 @@ class TypeChecker {
         }
     }
 
+    /** All extension functions named [name] visible in the current file (same file, same package, imports). */
+    private fun lookupExtensions(name: String): List<Symbol.FunSymbol> {
+        val result = mutableListOf<Symbol.FunSymbol>()
+        val seen = java.util.Collections.newSetFromMap(IdentityHashMap<FunDecl, Boolean>())
+        fun add(fn: FunDecl, prefix: String) {
+            if (fn.receiverType != null && fn.name == name && seen.add(fn)) {
+                result += Symbol.FunSymbol(fn, prefix)
+            }
+        }
+        val file = currentFile
+        if (file != null) {
+            file.functions.forEach { add(it, file.mangledPrefix) }
+        }
+        val prog = program
+        if (prog != null) {
+            if (file != null) {
+                prog.files.filter { it.packageName == file.packageName && it !== file }.forEach { other ->
+                    other.functions
+                        .filter { isVisibleFrom(it.visibility, other, file) }
+                        .forEach { add(it, other.mangledPrefix) }
+                }
+            }
+            importResolver.resolveExtensionFunctions(name, fileImports, prog, file).forEach {
+                add(it.decl, it.prefix)
+            }
+        }
+        return result
+    }
+
+    /**
+     * Specificity rank for matching [actual] receiver type against extension
+     * receiver [target], or null if incompatible. Lower rank is more specific:
+     * 0 = exact (or `own T` auto-borrowed to `T`), 1 = array/string -> slice,
+     * 2 = trait / supertrait coercion.
+     */
+    private fun receiverMatchRank(actual: WolinType, target: WolinType): Int? = when {
+        sameType(actual, target) -> 0
+        actual.kind == TypeKind.OWN && target.kind == TypeKind.STRUCT &&
+            actual.elementType != null && sameType(actual.elementType, target) -> 0
+        target.isSlice && assignableTo(actual, target) -> 1
+        target.kind == TypeKind.TRAIT && isAssignable(actual, target) -> 2
+        else -> null
+    }
+
+    private fun hasMatchingExtension(name: String, receiverType: WolinType, typeArgs: List<WolinType>): Boolean {
+        val allExts = lookupExtensions(name)
+        if (allExts.isEmpty()) return false
+        if (typeArgs.isNotEmpty()) {
+            return allExts.any { it.decl.typeParams.size == typeArgs.size }
+        }
+        return allExts.any { ext ->
+            ext.decl.typeParams.isEmpty() &&
+                ext.decl.receiverType?.let { receiverMatchRank(receiverType, it) } != null
+        }
+    }
+
+    /**
+     * Picks the most specific extension in [group] (candidates sharing the same
+     * `(name, paramTypes)` signature), or returns the competing list when ambiguous.
+     */
+    private fun pickMostSpecificExtension(
+        group: List<Pair<Symbol.FunSymbol, Int>>,
+    ): Pair<Symbol.FunSymbol, List<Symbol.FunSymbol>?> {
+        val minRank = group.minOf { it.second }
+        val best = group.filter { it.second == minRank }
+        if (best.size == 1) return best.single().first to null
+        if (minRank == 2) {
+            val minimal = best.filter { cand ->
+                val candTrait = cand.first.decl.receiverType?.traitName ?: return@filter false
+                best.none { other ->
+                    val otherTrait = other.first.decl.receiverType?.traitName ?: return@none false
+                    otherTrait != candTrait && isSubTrait(otherTrait, candTrait)
+                }
+            }
+            if (minimal.size == 1) return minimal.single().first to null
+            return minimal.first().first to minimal.map { it.first }
+        }
+        return best.first().first to best.map { it.first }
+    }
+
+    /**
+     * Attempts to resolve `callee.receiver.<name>(...)` as a visible extension
+     * function call. Returns the call's result type if matched, or null when no
+     * visible extension applies (so the caller can report member errors).
+     */
+    private fun tryResolveExtensionCall(expr: Call, callee: MemberAccess, receiverType: WolinType): WolinType? {
+        val allExts = lookupExtensions(callee.name)
+        if (allExts.isEmpty()) return null
+        val matched: List<Pair<Symbol.FunSymbol, Int>> = if (expr.typeArgs.isNotEmpty()) {
+            val genericExts = allExts.filter { it.decl.typeParams.isNotEmpty() }
+            if (genericExts.isEmpty()) return null
+            val arityMatches = genericExts.filter { it.decl.typeParams.size == expr.typeArgs.size }
+            if (arityMatches.isEmpty()) {
+                if (genericExts.size == 1) {
+                    instantiateGenericFun(genericExts.single().decl, expr.typeArgs, expr.line)
+                }
+                throw SemaException(
+                    "No generic extension ${callee.name} takes ${expr.typeArgs.size} type arguments",
+                    expr.line,
+                )
+            }
+            val boundFailures = mutableListOf<BoundException>()
+            val instantiated = mutableListOf<Pair<Symbol.FunSymbol, Int>>()
+            for (candidate in arityMatches) {
+                val mono = try {
+                    instantiateGenericFun(candidate.decl, expr.typeArgs, expr.line)
+                } catch (e: BoundException) {
+                    boundFailures += e
+                    continue
+                }
+                val recv = mono.decl.receiverType ?: continue
+                val rank = receiverMatchRank(receiverType, recv)
+                if (rank != null) {
+                    instantiated += mono to rank
+                }
+            }
+            if (instantiated.isEmpty()) {
+                if (boundFailures.isNotEmpty()) throw boundFailures.first()
+                throw SemaException(
+                    "Extension function ${callee.name} cannot be called on receiver of type $receiverType",
+                    expr.line,
+                )
+            }
+            instantiated
+        } else {
+            val nonGeneric = allExts.filter { it.decl.typeParams.isEmpty() }
+            val candidates = nonGeneric.mapNotNull { sym ->
+                val rank = sym.decl.receiverType?.let { receiverMatchRank(receiverType, it) }
+                if (rank != null) sym to rank else null
+            }
+            if (candidates.isEmpty()) {
+                if (allExts.any { it.decl.typeParams.isNotEmpty() }) {
+                    throw SemaException("Extension function ${callee.name} requires type arguments", expr.line)
+                }
+                return null
+            }
+            candidates
+        }
+
+        // Group by parameter signature, picking the most specific receiver per bucket.
+        val buckets = mutableListOf<MutableList<Pair<Symbol.FunSymbol, Int>>>()
+        for (entry in matched) {
+            val bucket = buckets.firstOrNull { sameParams(it.first().first.decl, entry.first.decl) }
+            if (bucket != null) bucket += entry else buckets += mutableListOf(entry)
+        }
+        val resolvedBuckets = buckets.map { pickMostSpecificExtension(it) }
+        val chosenIdx = resolveOverload(callee.name, resolvedBuckets.map { it.first.decl }, expr)
+        val (chosen, ambiguousGroup) = resolvedBuckets[chosenIdx]
+        if (ambiguousGroup != null) {
+            val receivers = ambiguousGroup.mapNotNull { it.decl.receiverType?.toString() }.distinct().joinToString(", ")
+            throw SemaException(
+                "Ambiguous extension function ${callee.name} for receiver $receiverType (defined for $receivers)",
+                expr.line,
+            )
+        }
+        val targetReceiver = chosen.decl.receiverType!!
+        if (targetReceiver.isSlice && isVolatileSliceSource(callee.receiver)) {
+            throw SemaException("Cannot pass volatile array to non-volatile slice receiver", expr.line)
+        }
+        if (receiverType.kind == TypeKind.OWN) {
+            borrowedOwnerRoot(callee.receiver)?.let(ownership::borrow)
+        }
+        recordCallEdge(chosen.decl)
+        if (isHigherOrderInlineFun(chosen.decl)) {
+            if (chosen.decl in visitingInlineHigherOrder) {
+                throw SemaException("Higher-order inline function ${chosen.decl.name} cannot be recursive")
+            }
+            currentCheckingFun?.let { caller ->
+                inlineCallEdges.getOrPut(caller) {
+                    java.util.Collections.newSetFromMap(IdentityHashMap())
+                }.add(chosen.decl)
+            }
+            expr.inlinedCallee = chosen.decl
+            expr.inlinedCalleePrefix = chosen.prefix
+        }
+        expr.resolvedExtension = chosen.decl
+        expr.extensionPrefix = chosen.prefix
+        expr.receiverTraitTarget = coercedTraitTarget(receiverType, targetReceiver)
+        expr.type = chosen.decl.retType ?: Types.unit
+        return expr.type
+    }
+
     private fun checkCall(expr: Call, expected: WolinType?): WolinType {
         // A borrow taken by any argument lives until this call ends, including
         // the spliced bodies of its inlined lambdas and callee.
@@ -4596,44 +4875,68 @@ class TypeChecker {
         if (callee is MemberAccess) {
             val receiverType = checkExpr(callee.receiver, null, allowStruct = true)
             checkOwnReceiver(callee.receiver, receiverType)
+            if (expr.typeArgs.isNotEmpty()) {
+                tryResolveExtensionCall(expr, callee, receiverType)?.let { return it }
+            }
             if (receiverType.kind == TypeKind.TRAIT) {
                 val trait = traitTypes[receiverType.traitName]
                     ?: throw SemaException("Unknown trait ${receiverType.traitName}")
                 val matching = trait.effectiveMethods.withIndex().filter { it.value.name == callee.name }
-                if (matching.isEmpty()) {
-                    throw SemaException("Trait ${trait.name} has no method ${callee.name}")
+                if (matching.isNotEmpty() &&
+                    (expr.typeArgs.isEmpty() &&
+                        (matching.any { bindCallArguments(callee.name, it.value, expr) is ArgBindResult.Ok } ||
+                            !hasMatchingExtension(callee.name, receiverType, expr.typeArgs)))
+                ) {
+                    val chosenIdx = resolveOverload(callee.name, matching.map { it.value }, expr)
+                    val chosen = matching[chosenIdx]
+                    expr.traitSlot = chosen.index
+                    expr.resolvedMethod = chosen.value
+                    recordCallEdge(chosen.value)
+                    // A dynamic trait call can reach any impl of the receiver trait,
+                    // including impls of its sub-traits.
+                    receiverType.traitName?.let { traitName ->
+                        methodBindings.filter { binding ->
+                            binding.name == chosen.value.name &&
+                                binding.decl.params.size == chosen.value.params.size &&
+                                binding.traitNames.any { bindingTrait -> isSubTrait(bindingTrait, traitName) }
+                        }.forEach { binding -> recordCallEdge(binding.decl) }
+                    }
+                    expr.type = chosen.value.retType ?: Types.unit
+                    return expr.type
                 }
-                val chosenIdx = resolveOverload(callee.name, matching.map { it.value }, expr)
-                val chosen = matching[chosenIdx]
-                expr.traitSlot = chosen.index
-                expr.resolvedMethod = chosen.value
-                recordCallEdge(chosen.value)
-                // A dynamic trait call can reach any impl of the receiver trait,
-                // including impls of its sub-traits.
-                receiverType.traitName?.let { traitName ->
-                    methodBindings.filter { binding ->
-                        binding.name == chosen.value.name &&
-                            binding.decl.params.size == chosen.value.params.size &&
-                            binding.traitNames.any { bindingTrait -> isSubTrait(bindingTrait, traitName) }
-                    }.forEach { binding -> recordCallEdge(binding.decl) }
+                if (matching.isNotEmpty() && expr.typeArgs.isNotEmpty()) {
+                    throw SemaException("Type arguments are not supported on method calls", expr.line)
                 }
-                expr.type = chosen.value.retType ?: Types.unit
-                return expr.type
+                tryResolveExtensionCall(expr, callee, receiverType)?.let { return it }
+                if (matching.isNotEmpty()) {
+                    resolveOverload(callee.name, matching.map { it.value }, expr)
+                }
+                throw SemaException("Trait ${trait.name} has no method ${callee.name}")
             }
             val owner = receiverStructDecl(receiverType)
-                ?: throw SemaException("Unsupported construct: member call ${callee.name}")
+            if (owner == null) {
+                tryResolveExtensionCall(expr, callee, receiverType)?.let { return it }
+                throw SemaException("Unsupported construct: member call ${callee.name}")
+            }
             val candidates = methodsByStruct[owner]?.get(callee.name)
-            if (candidates.isNullOrEmpty()) {
-                throw SemaException("Struct ${owner.name} has no method ${callee.name}")
-            }
-            val visibleCandidates = candidates.filter {
+            val visibleCandidates = candidates?.filter {
                 isVisibleFrom(it.decl.visibility, structScopes[owner], currentFile)
-            }
+            }.orEmpty()
             if (visibleCandidates.isEmpty()) {
+                tryResolveExtensionCall(expr, callee, receiverType)?.let { return it }
+                if (candidates.isNullOrEmpty()) {
+                    throw SemaException("Struct ${owner.name} has no method ${callee.name}")
+                }
                 val hidden = candidates.first { it.decl.visibility != Visibility.PUBLIC }
                 throw SemaException(
                     "Cannot access ${hidden.decl.visibility.name.lowercase()} method '${callee.name}' of ${owner.name}",
                 )
+            }
+            if (expr.typeArgs.isEmpty() &&
+                visibleCandidates.none { bindCallArguments(callee.name, it.decl, expr) is ArgBindResult.Ok } &&
+                hasMatchingExtension(callee.name, receiverType, expr.typeArgs)
+            ) {
+                tryResolveExtensionCall(expr, callee, receiverType)?.let { return it }
             }
             val groups = groupBindingsByParams(visibleCandidates)
             val thisCallImpl = if (callee.receiver is ThisRef && currentThis === owner) currentImpl else null
@@ -4816,6 +5119,9 @@ class TypeChecker {
                             if (valRoot != null) {
                                 throw SemaException("Cannot pass val $valRoot to mutable var view parameter")
                             }
+                            if (argument is ThisRef && currentThisIsVal) {
+                                throw SemaException("Cannot pass val this to mutable var view parameter")
+                            }
                             if (argument is VarRef) {
                                 val argSym = resolved[argument] as? Symbol.DataSymbol
                                 if (argSym?.isReadOnlyElements == true) {
@@ -4898,6 +5204,15 @@ class TypeChecker {
                 }
             }
             is ArrayAccess -> Unit
+            is ThisRef -> {
+                if (target.type.kind != TypeKind.ARRAY &&
+                    target.type.kind != TypeKind.TRAIT &&
+                    target.type.kind != TypeKind.STRING &&
+                    target.type.kind != TypeKind.STRUCT
+                ) {
+                    throw SemaException("Cannot take address of parameter this")
+                }
+            }
             else -> throw SemaException("Cannot take address of expression")
         }
         return Types.uword.also { expr.type = it }
@@ -5018,6 +5333,8 @@ class TypeChecker {
         val savedTraits = traitTypes
         val savedEnums = enumTypes
         val savedThis = currentThis
+        val savedThisType = currentThisType
+        val savedThisIsVal = currentThisIsVal
         val savedReturnType = currentReturnType
         val savedFunctionName = currentFunctionName
         val savedLabels = currentLabels
@@ -5052,8 +5369,14 @@ class TypeChecker {
             } ?: savedScope
             val paramScope = ownerGlobals.child()
             scope = paramScope
-            // Only inherent impl methods have a concrete struct `this` in default expressions.
+            // Inherent impl methods and extension functions have `this` in default expressions.
             currentThis = if (src.owner != null && src.traitName == null) structTypes[src.owner] else null
+            currentThisType = when {
+                src.owner != null && src.traitName == null -> Types.struct(src.owner)
+                src.receiverType != null -> src.receiverType
+                else -> null
+            }
+            currentThisIsVal = src.receiverType != null
             currentReturnType = null
             currentFunctionName = src.name
             currentLabels = emptySet()
@@ -5151,6 +5474,8 @@ class TypeChecker {
             traitTypes = savedTraits
             enumTypes = savedEnums
             currentThis = savedThis
+            currentThisType = savedThisType
+            currentThisIsVal = savedThisIsVal
             currentReturnType = savedReturnType
             currentFunctionName = savedFunctionName
             currentLabels = savedLabels
@@ -5490,6 +5815,7 @@ class TypeChecker {
             if (expr.type.kind == TypeKind.STRING) true
             else valRootOf(expr) != null || valFieldOf(expr) != null
         }
+        is ThisRef -> currentThisIsVal && (expr.type.isSlice || expr.type.kind == TypeKind.STRING)
         is ArrayAccess -> expr.type.kind == TypeKind.STRING || isReadOnlySliceSource(expr.array)
         is IfExpr -> expr.type.kind == TypeKind.STRING ||
             (expr.then.lastOrNull() as? ExprStmt)?.expr?.let(::isReadOnlySliceSource) == true ||
@@ -5731,6 +6057,9 @@ class TypeChecker {
             valFieldOf(argument)?.let {
                 throw SemaException("Cannot pass val field ${it.name} to mutable var view parameter")
             }
+            if (argument is ThisRef && currentThisIsVal) {
+                throw SemaException("Cannot pass val this to mutable var view parameter")
+            }
             if (argument is VarRef) {
                 val symbol = resolved[argument] as? Symbol.DataSymbol
                 if (symbol?.isVal == true) {
@@ -5779,7 +6108,11 @@ class TypeChecker {
                     throw SemaException("Cannot pass val ${argument.name} to $kindLabel parameter")
                 }
             }
-            is ThisRef -> Unit
+            is ThisRef -> {
+                if (currentThisIsVal) {
+                    throw SemaException("Cannot pass val this to $kindLabel parameter")
+                }
+            }
             is ArrayAccess, is MemberAccess -> {
                 val valRoot = valRootOf(argument)
                 if (valRoot != null) {
@@ -5909,7 +6242,13 @@ class TypeChecker {
         val outerLabels = currentLabels
         currentLabels = collectLabels(expr.body)
         val outerThis = currentThis
-        if (!isInlined) currentThis = null
+        val outerThisType = currentThisType
+        val outerThisIsVal = currentThisIsVal
+        if (!isInlined) {
+            currentThis = null
+            currentThisType = null
+            currentThisIsVal = false
+        }
         val outerReturnType = currentReturnType
         val hasViewParams = expected?.paramModes?.any { it.isView } == true
         if (hasViewParams && !isInlined) {
@@ -5970,6 +6309,8 @@ class TypeChecker {
             scope = outer
             currentLabels = outerLabels
             currentThis = outerThis
+            currentThisType = outerThisType
+            currentThisIsVal = outerThisIsVal
             currentReturnType = outerReturnType
         }
         if (ctx != null) {

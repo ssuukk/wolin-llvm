@@ -26,11 +26,6 @@ catalogue in `UnsupportedTest`, and a code audit of 2026-11-15.
       vtable shape the hierarchy item settles.
 - [ ] **Associated types and constants** — `trait S { type Item }` and
       `trait S { const val K: ubyte }`. Independent of the items above.
-- [x] **Generic trait bounds** — `fun <T : Shape> f(x: T)`. The bound is
-      resolved when the declaring file is checked, and every explicit type
-      argument must be the bound trait, a struct implementing it, or a
-      subtrait. Monomorphisation then checks the body as usual, so a struct
-      instantiation calls the bound's methods directly.
 
 ## Design-level v2 items (spec §3 and §12)
 

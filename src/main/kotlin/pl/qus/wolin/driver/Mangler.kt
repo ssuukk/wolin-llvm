@@ -82,16 +82,20 @@ object Mangler {
             }
         }
 
-    /** Base symbol name (without file prefix) for free function [decl]. */
-    fun functionBase(decl: FunDecl): String =
-        if (decl.isExternal || (decl.name == "main" && decl.params.isEmpty() && decl.monomorphizedTypeArgs.isEmpty())) {
+    /** Base symbol name (without file prefix) for free or extension function [decl]. */
+    fun functionBase(decl: FunDecl): String {
+        val extPrefix = decl.receiverType?.let { "E_${typeTag(it)}\$" } ?: ""
+        return if (decl.isExternal ||
+            (decl.receiverType == null && decl.name == "main" && decl.params.isEmpty() && decl.monomorphizedTypeArgs.isEmpty())
+        ) {
             decl.name
         } else if (decl.monomorphizedTypeArgs.isNotEmpty()) {
             val gTag = decl.monomorphizedTypeArgs.joinToString("_", transform = ::typeTag)
-            "${decl.name}\$G_$gTag\$${signatureTag(decl)}"
+            "${decl.name}\$${extPrefix}G_$gTag\$${signatureTag(decl)}"
         } else {
-            "${decl.name}\$${signatureTag(decl)}"
+            "${decl.name}\$${extPrefix}${signatureTag(decl)}"
         }
+    }
 
     /** Full mangled symbol name for free function [decl] under [prefix]. */
     fun functionSymbol(prefix: String, decl: FunDecl): String =

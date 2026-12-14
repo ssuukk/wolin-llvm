@@ -155,7 +155,7 @@ class ImportResolver {
     }
 
     /**
-     * All functions [name] refers to through [imports] (across all matching
+     * All non-extension functions [name] refers to through [imports] (across all matching
      * files in the imported package), deduplicated by declaration identity.
      */
     fun resolveFunctions(
@@ -163,6 +163,25 @@ class ImportResolver {
         imports: List<ImportDecl>,
         program: Ast.Program,
         viewer: FileScope? = null,
+    ): List<Symbol.FunSymbol> = resolveFunctionsMatching(name, imports, program, viewer, extension = false)
+
+    /**
+     * All extension functions [name] refers to through [imports] (across all matching
+     * files in the imported package), deduplicated by declaration identity.
+     */
+    fun resolveExtensionFunctions(
+        name: String,
+        imports: List<ImportDecl>,
+        program: Ast.Program,
+        viewer: FileScope? = null,
+    ): List<Symbol.FunSymbol> = resolveFunctionsMatching(name, imports, program, viewer, extension = true)
+
+    private fun resolveFunctionsMatching(
+        name: String,
+        imports: List<ImportDecl>,
+        program: Ast.Program,
+        viewer: FileScope?,
+        extension: Boolean,
     ): List<Symbol.FunSymbol> {
         val result = mutableListOf<Symbol.FunSymbol>()
         val seenDecls = java.util.Collections.newSetFromMap(
@@ -186,7 +205,8 @@ class ImportResolver {
             for (scope in program.files) {
                 if (scope.packageName != packageName) continue
                 for (fn in scope.functions) {
-                    if (fn.name == name &&
+                    if ((fn.receiverType != null) == extension &&
+                        fn.name == name &&
                         isVisibleFrom(fn.visibility, scope, viewer) &&
                         seenDecls.add(fn)
                     ) {

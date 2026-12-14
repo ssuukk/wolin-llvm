@@ -76,7 +76,7 @@ object VTablePruner {
         if (program.vtables.isEmpty()) return emptySet()
 
         val mains = program.functions.filter {
-            it.name == "main" && it.params.isEmpty() && it.monomorphizedTypeArgs.isEmpty()
+            it.receiverType == null && it.name == "main" && it.params.isEmpty() && it.monomorphizedTypeArgs.isEmpty()
         }
         if (mains.isEmpty()) return emptySet()
 
@@ -228,6 +228,12 @@ object VTablePruner {
                     expr.defaultArgs.forEach { (_, defExpr) -> walkExpr(defExpr, returnType) }
                     expr.inlinedCallee?.let(::enqueue)
                     expr.resolvedMethod?.let(::enqueue)
+                    expr.resolvedExtension?.let(::enqueue)
+                    expr.receiverTraitTarget?.traitName?.let { targetTrait ->
+                        (expr.callee as? MemberAccess)?.receiver?.type?.let { recvType ->
+                            recordTraitCoercion(recvType, targetTrait)
+                        }
+                    }
                     if (expr.callee is VarRef) {
                         (program.resolved[expr.callee] as? Symbol.FunSymbol)?.decl?.let(::enqueue)
                     }

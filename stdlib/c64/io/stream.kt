@@ -65,6 +65,9 @@ enum IoDevice {
     RS232 = 2,
     SCREEN = 3,
     PRINTER = 4,
+    PRINTER2 = 5,
+    PLOTTER = 6,
+    RAMDISK = 7,
     DISK = 8
 }
 

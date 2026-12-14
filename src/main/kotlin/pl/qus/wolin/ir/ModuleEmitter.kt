@@ -152,8 +152,10 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
             } else {
                 null
             }
+            val extThis = if (fn.receiverType != null) params.first() else null
             stmt.startFunction(
                 mangledPrefix, params, program.globals, fn, program.visibleGlobals,
+                thisValue = extThis,
                 sharedSelfPair = sharedSelfPair,
             )
             b.endFunction()
@@ -443,7 +445,8 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
      */
     private fun emitForeignDeclarations(program: Program, prefix: String, constants: MutableList<String>) {
         val foreign = linkedMapOf<String, FunDecl>()
-        val refs = collectProgramVarRefs(program)
+        val extCalls = mutableListOf<Pair<FunDecl, String>>()
+        val refs = collectProgramVarRefs(program, extCalls)
         for ((ref, refOwnerPrefix) in refs) {
             val symbol = program.resolved[ref] as? Symbol.FunSymbol ?: continue
             // The owner bridge is emitted as a pointer conversion, not a call.
@@ -451,6 +454,10 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
             val effectivePrefix = symbol.prefix.ifEmpty { refOwnerPrefix }
             if (effectivePrefix == prefix || effectivePrefix.isEmpty()) continue
             foreign[Mangler.functionSymbol(effectivePrefix, symbol.decl)] = symbol.decl
+        }
+        for ((extFn, effectivePrefix) in extCalls) {
+            if (effectivePrefix == prefix || effectivePrefix.isEmpty()) continue
+            foreign[Mangler.functionSymbol(effectivePrefix, extFn)] = extFn
         }
         program.heapClosureRuntime?.let { rt ->
             for (sym in listOf(rt.allocEnv, rt.freeEnv, rt.boxAlloc, rt.boxRetain, rt.boxRelease)) {
@@ -487,18 +494,21 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
         }
     }
 
-    private fun collectProgramVarRefs(program: Program): List<Pair<VarRef, String>> {
+    private fun collectProgramVarRefs(
+        program: Program,
+        extOut: MutableList<Pair<FunDecl, String>>? = null,
+    ): List<Pair<VarRef, String>> {
         val refs = mutableListOf<Pair<VarRef, String>>()
         val visitedInlines = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<FunDecl, Boolean>())
         val visitedDefaults = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Expr, Boolean>())
-        for (g in program.globals) g.init?.let { collectVarRefs(it, refs, visitedInlines, visitedDefaults, "") }
+        for (g in program.globals) g.init?.let { collectVarRefs(it, refs, visitedInlines, visitedDefaults, "", extOut) }
         for (fn in (program.functions + program.monomorphizedFunctions)) {
             if (fn.typeParams.isNotEmpty()) continue
-            for (stmt in fn.body) collectStmtVarRefs(stmt, refs, visitedInlines, visitedDefaults, "")
+            for (stmt in fn.body) collectStmtVarRefs(stmt, refs, visitedInlines, visitedDefaults, "", extOut)
         }
         for (impl in program.impls) for (fn in impl.methods) {
             if (fn.sharedDefaultTarget != null) continue
-            for (stmt in fn.body) collectStmtVarRefs(stmt, refs, visitedInlines, visitedDefaults, "")
+            for (stmt in fn.body) collectStmtVarRefs(stmt, refs, visitedInlines, visitedDefaults, "", extOut)
         }
         return refs
     }
@@ -510,74 +520,80 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
         visitedInlines: MutableSet<FunDecl>,
         visitedDefaults: MutableSet<Expr>,
         ownerPrefix: String,
+        extOut: MutableList<Pair<FunDecl, String>>? = null,
     ) {
         when (expr) {
             is VarRef -> out += expr to ownerPrefix
-            is UnaryOp -> collectVarRefs(expr.operand, out, visitedInlines, visitedDefaults, ownerPrefix)
+            is UnaryOp -> collectVarRefs(expr.operand, out, visitedInlines, visitedDefaults, ownerPrefix, extOut)
             is BinaryOp -> {
-                collectVarRefs(expr.left, out, visitedInlines, visitedDefaults, ownerPrefix)
-                collectVarRefs(expr.right, out, visitedInlines, visitedDefaults, ownerPrefix)
+                collectVarRefs(expr.left, out, visitedInlines, visitedDefaults, ownerPrefix, extOut)
+                collectVarRefs(expr.right, out, visitedInlines, visitedDefaults, ownerPrefix, extOut)
             }
             is Call -> {
                 if (expr.inlinedCallee == null) {
-                    collectVarRefs(expr.callee, out, visitedInlines, visitedDefaults, ownerPrefix)
+                    collectVarRefs(expr.callee, out, visitedInlines, visitedDefaults, ownerPrefix, extOut)
+                    expr.resolvedExtension?.let { extFn ->
+                        extOut?.add(extFn to expr.extensionPrefix.ifEmpty { ownerPrefix })
+                    }
+                } else if (expr.callee is MemberAccess) {
+                    collectVarRefs(expr.callee.receiver, out, visitedInlines, visitedDefaults, ownerPrefix, extOut)
                 }
-                expr.args.forEach { collectVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix) }
+                expr.args.forEach { collectVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix, extOut) }
                 if (expr.defaultArgs.isNotEmpty()) {
                     val defOwner = expr.defaultOwnerPrefix.ifEmpty { ownerPrefix }
                     expr.defaultArgs.forEach { (_, defExpr) ->
                         if (visitedDefaults.add(defExpr)) {
-                            collectVarRefs(defExpr, out, visitedInlines, visitedDefaults, defOwner)
+                            collectVarRefs(defExpr, out, visitedInlines, visitedDefaults, defOwner, extOut)
                         }
                     }
                 }
                 val inlined = expr.inlinedCallee
                 if (inlined != null && visitedInlines.add(inlined)) {
                     val calleeOwner = expr.inlinedCalleePrefix.ifEmpty { ownerPrefix }
-                    inlined.body.forEach { collectStmtVarRefs(it, out, visitedInlines, visitedDefaults, calleeOwner) }
+                    inlined.body.forEach { collectStmtVarRefs(it, out, visitedInlines, visitedDefaults, calleeOwner, extOut) }
                 }
             }
             is ArrayAccess -> {
-                collectVarRefs(expr.array, out, visitedInlines, visitedDefaults, ownerPrefix)
-                collectVarRefs(expr.index, out, visitedInlines, visitedDefaults, ownerPrefix)
+                collectVarRefs(expr.array, out, visitedInlines, visitedDefaults, ownerPrefix, extOut)
+                collectVarRefs(expr.index, out, visitedInlines, visitedDefaults, ownerPrefix, extOut)
             }
             is Assign -> {
-                collectVarRefs(expr.target, out, visitedInlines, visitedDefaults, ownerPrefix)
-                collectVarRefs(expr.value, out, visitedInlines, visitedDefaults, ownerPrefix)
+                collectVarRefs(expr.target, out, visitedInlines, visitedDefaults, ownerPrefix, extOut)
+                collectVarRefs(expr.value, out, visitedInlines, visitedDefaults, ownerPrefix, extOut)
             }
             is IfExpr -> {
-                collectVarRefs(expr.cond, out, visitedInlines, visitedDefaults, ownerPrefix)
-                expr.then.forEach { collectStmtVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix) }
-                expr.otherwise.forEach { collectStmtVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix) }
+                collectVarRefs(expr.cond, out, visitedInlines, visitedDefaults, ownerPrefix, extOut)
+                expr.then.forEach { collectStmtVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix, extOut) }
+                expr.otherwise.forEach { collectStmtVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix, extOut) }
             }
             is WhenExpr -> {
-                expr.subject?.let { collectVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix) }
+                expr.subject?.let { collectVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix, extOut) }
                 expr.entries.forEach { entry ->
-                    entry.conditions.forEach { collectVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix) }
-                    entry.body.forEach { collectStmtVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix) }
+                    entry.conditions.forEach { collectVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix, extOut) }
+                    entry.body.forEach { collectStmtVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix, extOut) }
                 }
             }
-            is MemberAccess -> collectVarRefs(expr.receiver, out, visitedInlines, visitedDefaults, ownerPrefix)
-            is FunctionLit -> expr.body.forEach { collectStmtVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix) }
-            is Convert -> collectVarRefs(expr.value, out, visitedInlines, visitedDefaults, ownerPrefix)
-            is AsmExpr -> expr.args.forEach { collectVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix) }
-            is AddrOf -> collectVarRefs(expr.target, out, visitedInlines, visitedDefaults, ownerPrefix)
+            is MemberAccess -> collectVarRefs(expr.receiver, out, visitedInlines, visitedDefaults, ownerPrefix, extOut)
+            is FunctionLit -> expr.body.forEach { collectStmtVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix, extOut) }
+            is Convert -> collectVarRefs(expr.value, out, visitedInlines, visitedDefaults, ownerPrefix, extOut)
+            is AsmExpr -> expr.args.forEach { collectVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix, extOut) }
+            is AddrOf -> collectVarRefs(expr.target, out, visitedInlines, visitedDefaults, ownerPrefix, extOut)
             is SliceExpr -> {
-                collectVarRefs(expr.array, out, visitedInlines, visitedDefaults, ownerPrefix)
-                collectVarRefs(expr.offset, out, visitedInlines, visitedDefaults, ownerPrefix)
+                collectVarRefs(expr.array, out, visitedInlines, visitedDefaults, ownerPrefix, extOut)
+                collectVarRefs(expr.offset, out, visitedInlines, visitedDefaults, ownerPrefix, extOut)
             }
-            is StrBytesExpr -> collectVarRefs(expr.value, out, visitedInlines, visitedDefaults, ownerPrefix)
+            is StrBytesExpr -> collectVarRefs(expr.value, out, visitedInlines, visitedDefaults, ownerPrefix, extOut)
             is RotateExpr -> {
-                collectVarRefs(expr.value, out, visitedInlines, visitedDefaults, ownerPrefix)
-                expr.count?.let { collectVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix) }
+                collectVarRefs(expr.value, out, visitedInlines, visitedDefaults, ownerPrefix, extOut)
+                expr.count?.let { collectVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix, extOut) }
             }
             is JoinWordsExpr -> {
-                collectVarRefs(expr.hi, out, visitedInlines, visitedDefaults, ownerPrefix)
-                collectVarRefs(expr.lo, out, visitedInlines, visitedDefaults, ownerPrefix)
+                collectVarRefs(expr.hi, out, visitedInlines, visitedDefaults, ownerPrefix, extOut)
+                collectVarRefs(expr.lo, out, visitedInlines, visitedDefaults, ownerPrefix, extOut)
             }
-            is FreeClosureExpr -> collectVarRefs(expr.target, out, visitedInlines, visitedDefaults, ownerPrefix)
+            is FreeClosureExpr -> collectVarRefs(expr.target, out, visitedInlines, visitedDefaults, ownerPrefix, extOut)
             is StringTemplate -> expr.parts.forEach {
-                if (it is Ast.StringTemplate.Value) collectVarRefs(it.expr, out, visitedInlines, visitedDefaults, ownerPrefix)
+                if (it is Ast.StringTemplate.Value) collectVarRefs(it.expr, out, visitedInlines, visitedDefaults, ownerPrefix, extOut)
             }
             else -> Unit
         }
@@ -590,36 +606,37 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
         visitedInlines: MutableSet<FunDecl>,
         visitedDefaults: MutableSet<Expr>,
         ownerPrefix: String,
+        extOut: MutableList<Pair<FunDecl, String>>? = null,
     ) {
         when (stmt) {
             is LocalDecl -> {
-                (stmt.location as? DynamicAddress)?.expr?.let { collectVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix) }
-                stmt.init?.let { collectVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix) }
+                (stmt.location as? DynamicAddress)?.expr?.let { collectVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix, extOut) }
+                stmt.init?.let { collectVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix, extOut) }
             }
-            is ExprStmt -> collectVarRefs(stmt.expr, out, visitedInlines, visitedDefaults, ownerPrefix)
-            is DeferStmt -> stmt.body.forEach { collectStmtVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix) }
-            is BlockStmt -> stmt.body.forEach { collectStmtVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix) }
+            is ExprStmt -> collectVarRefs(stmt.expr, out, visitedInlines, visitedDefaults, ownerPrefix, extOut)
+            is DeferStmt -> stmt.body.forEach { collectStmtVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix, extOut) }
+            is BlockStmt -> stmt.body.forEach { collectStmtVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix, extOut) }
             is IfStmt -> {
-                collectVarRefs(stmt.cond, out, visitedInlines, visitedDefaults, ownerPrefix)
-                stmt.then.forEach { collectStmtVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix) }
-                stmt.otherwise.forEach { collectStmtVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix) }
+                collectVarRefs(stmt.cond, out, visitedInlines, visitedDefaults, ownerPrefix, extOut)
+                stmt.then.forEach { collectStmtVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix, extOut) }
+                stmt.otherwise.forEach { collectStmtVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix, extOut) }
             }
             is WhileStmt -> {
-                collectVarRefs(stmt.cond, out, visitedInlines, visitedDefaults, ownerPrefix)
-                stmt.body.forEach { collectStmtVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix) }
+                collectVarRefs(stmt.cond, out, visitedInlines, visitedDefaults, ownerPrefix, extOut)
+                stmt.body.forEach { collectStmtVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix, extOut) }
             }
             is ForStmt -> {
-                collectVarRefs(stmt.start, out, visitedInlines, visitedDefaults, ownerPrefix)
-                collectVarRefs(stmt.end, out, visitedInlines, visitedDefaults, ownerPrefix)
-                stmt.step?.let { collectVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix) }
-                stmt.body.forEach { collectStmtVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix) }
+                collectVarRefs(stmt.start, out, visitedInlines, visitedDefaults, ownerPrefix, extOut)
+                collectVarRefs(stmt.end, out, visitedInlines, visitedDefaults, ownerPrefix, extOut)
+                stmt.step?.let { collectVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix, extOut) }
+                stmt.body.forEach { collectStmtVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix, extOut) }
             }
-            is ReturnStmt -> stmt.value?.let { collectVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix) }
+            is ReturnStmt -> stmt.value?.let { collectVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix, extOut) }
             is WhenStmt -> {
-                stmt.subject?.let { collectVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix) }
+                stmt.subject?.let { collectVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix, extOut) }
                 stmt.entries.forEach { entry ->
-                    entry.conditions.forEach { collectVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix) }
-                    entry.body.forEach { collectStmtVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix) }
+                    entry.conditions.forEach { collectVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix, extOut) }
+                    entry.body.forEach { collectStmtVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix, extOut) }
                 }
             }
             else -> Unit
@@ -828,7 +845,9 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
             is UnaryOp -> usesStackExpr(e.operand)
             is BinaryOp -> usesStackExpr(e.left) || usesStackExpr(e.right)
             is Call ->
-                usesStackExpr(e.callee) ||
+                e.receiverTraitTarget != null ||
+                    e.argTraitTargets.any { it != null } ||
+                    usesStackExpr(e.callee) ||
                     e.args.any(::usesStackExpr) ||
                     e.defaultArgs.any { usesStackExpr(it.second) } ||
                     (e.inlinedCallee != null && ((e.type.kind != TypeKind.UNIT) || usesStack(e.inlinedCallee!!.body)))
@@ -1100,7 +1119,10 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
             }
             return listOf(IrValue("%__self_data", IrType.Ptr)) + userParams + listOf(IrValue("%__self_vt", IrType.Ptr))
         }
-        return fn.params.map {
+        val selfParam = fn.receiverType?.let {
+            listOf(IrValue("%this", TypeMapper.irParam(it, isOut = false, isView = false)))
+        }.orEmpty()
+        return selfParam + fn.params.map {
             IrValue("%${it.name}", TypeMapper.irParam(it.type, it.isOut, it.isView))
         }
     }
