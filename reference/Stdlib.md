@@ -63,20 +63,22 @@ and `util/screen_code.kt`.
     `uwordToHex`, `strToUword(s[, maxLen])`, `strToWord(s[, maxLen])`.
 
 - `c64/io/stream.kt` (`package c64.io`; requires `mem.kt`) — one `Stream`
-  trait plus RAM streams and free helpers, using `uword` bounds so reads,
-  writes, and IEC filenames/URLs work beyond 255 bytes.
+  trait plus RAM streams, using `uword` bounds so reads, writes, and IEC
+  filenames/URLs work beyond 255 bytes.
   - Enums: `IoStatus` (the READST byte and its masks), `IoError` (the
     library's error codes, `OK` = 0), `IoDevice` (KEYBOARD, TAPE, RS232,
     SCREEN, PRINTER, DISK), `SecondaryAddr` (READ, WRITE, DATA, CMD),
     `StreamMode` (READ, WRITE, UPDATE).
-  - `Stream`: `close`, `isOpen`, `isEof`, `status`, `error`, `clearError`,
-    `resetEof`, `readByte(): word`, `writeByte(b)`, `mode(): StreamMode`.
-    Wrong-direction calls return `-1`/`false` and set `IoError.NOT_INPUT` or
-    `IoError.NOT_OUTPUT`.
-  - Free helpers: `hasError(s)`, `readBytes`, `readDelimited` (with defaults
-    for `stopCrLf`, `hasDelim`, `delim`), `readString`, `readLine`,
-    `readUntil`, `skip`, `drain`, `writeBytes`, `writeString`,
-    `writeLine(s, text[, crLf = false])` (replaces `writeCrLf`).
+  - `Stream` core primitives: `close`, `isOpen`, `isEof`, `status`, `error`,
+    `clearError`, `resetEof`, `readByte(): word`, `writeByte(b)`,
+    `mode(): StreamMode`. Wrong-direction calls return `-1`/`false` and set
+    `IoError.NOT_INPUT` or `IoError.NOT_OUTPUT`.
+  - `Stream` default methods (inherited by `MemStream` and custom streams;
+    overridden by `File` with bulk KERNAL loops; unused slots dead-stripped
+    by RTA): `hasError()`, `readBytes`, `readDelimited` (with defaults for
+    `stopCrLf`, `hasDelim`, `delim`), `readString`, `readLine`, `readUntil`,
+    `skip`, `drain`, `writeBytes`, `writeString(text[, maxLen = 0xffff])`,
+    `writeLine(text[, maxLen = 0xffff, crLf = false])`.
   - `MemStream` (`impl MemStream : Stream`) over a caller-supplied RAM
     buffer: `attach` (UPDATE), `attachRead` (READ), `reset()`, `rewind()`,
     `length()`, `remaining()`.
@@ -88,9 +90,8 @@ and `util/screen_code.kt`.
     (accepts `string` or `ubyte[]`; auto-allocates a free LFN by default via
     `LFN_AUTO = 0xff`, or accepts an explicit `lfn` in `1..127`; `SETNAM` up to
     255 bytes, direct IEC `LISTEN`/`SECOND`/`CIOUT` for longer names/URLs on
-    `dev >= 4`), `writeString(text[, maxLen = 0xffff])`,
-    `writeLine(text[, maxLen = 0xffff, crLf = false])`, per-operation
-    `chkin`/`chkout` plus `clrchn`, `$0090` status clearing, and
+    `dev >= 4`), bulk `Stream` overrides (`readBytes`..`writeLine`) using
+    per-operation `chkin`/`chkout` plus `clrchn`, `$0090` status clearing, and
     EOI-on-last-byte tracking. One open channel per `File`; `open` returns
     `bool`. `mode()` derives from SA: `0` = READ, `1` = WRITE, `2`/`15` =
     UPDATE. The logical file number assigned by `open()` is readable as `lfn`.

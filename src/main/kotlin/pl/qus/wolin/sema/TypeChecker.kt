@@ -71,6 +71,8 @@ class TypeChecker {
 
     /** The file that declares each struct, for resolving its field types. */
     private val structScopes = IdentityHashMap<StructDecl, FileScope>()
+    /** The file that declares each trait, for synthesising shared trait default bodies. */
+    private val traitScopes = IdentityHashMap<TraitDecl, FileScope>()
 
     /** The structs visible in each file, for recursive layout preparation. */
     private val structsByScope = IdentityHashMap<FileScope, MutableMap<String, StructDecl>>()
@@ -174,6 +176,7 @@ class TypeChecker {
         program = file
         preparedStructs.clear()
         structScopes.clear()
+        traitScopes.clear()
         structsByScope.clear()
         enumsByScope.clear()
         traitsByScope.clear()
@@ -233,6 +236,7 @@ class TypeChecker {
             enumsByScope[scope] = visibleEnums(scope, file)
             traitsByScope[scope] = visibleTraits(scope, file)
             scope.structs.forEach { structScopes[it] = scope }
+            scope.traits.forEach { traitScopes[it] = scope }
             scope.enums.forEach { enumOwners[it] = scope }
             scope.globals.forEach { globalOwners[it] = scope }
             scope.functions.forEach { funOwners[it] = scope }
@@ -296,14 +300,194 @@ class TypeChecker {
         }
         checkInlineHigherOrderCycles()
         checkInterruptHeapSafety(scopes)
-        val allMono = scopes.flatMap { it.monomorphizedFunctions }
-        return file.copy(
+        val allMono = scopes.flatMap { it.monomorphizedFunctions }.toMutableList()
+        val result = file.copy(
             resolved = resolved,
             methods = methodBindings.toList(),
             vtables = vtableInfos.toList(),
-            monomorphizedFunctions = allMono.toMutableList(),
+            monomorphizedFunctions = allMono,
             heapClosureRuntime = heapClosureRuntime,
         )
+        shareTraitDefaults(result)
+        return result
+    }
+
+    /**
+     * RTA-guided shared trait defaults:
+     *  - 0 live implementors: dead-stripped by RTA + LTO.
+     *  - 1 live implementor (or concrete-field/inline/trivial default): keeps direct static copy.
+     *  - >= 2 live implementors inheriting a non-trivial trait-polymorphic default body:
+     *    emits one shared `noinline` function taking the 4-byte trait cell and rewrites
+     *    each inheriting implementor method into a tiny forwarding thunk, then re-runs RTA
+     *    so dynamic calls inside the shared body stay live in each implementor's vtable.
+     */
+    private fun shareTraitDefaults(result: Ast.Program) {
+        val attempted = java.util.Collections.newSetFromMap(IdentityHashMap<FunDecl, Boolean>())
+        while (true) {
+            val liveFuns = VTablePruner.analyze(result)
+            if (liveFuns.isEmpty()) return
+
+            // Group live inherited default methods by their originating trait FunDecl.
+            val bySource = IdentityHashMap<FunDecl, MutableList<FunDecl>>()
+            for (fn in liveFuns) {
+                val src = fn.inheritedDefaultSource ?: continue
+                if (fn.sharedDefaultTarget != null || src in attempted) continue
+                bySource.getOrPut(src) { mutableListOf() } += fn
+            }
+
+            // Track which trait defaults already have at least one live vtable slot.
+            val dynamicallyDispatched = java.util.Collections.newSetFromMap(IdentityHashMap<FunDecl, Boolean>())
+            for (vt in result.vtables) {
+                val live = vt.liveMethodSlots ?: continue
+                for (idx in live) {
+                    val m = vt.slots.getOrNull(idx) ?: continue
+                    m.inheritedDefaultSource?.let { dynamicallyDispatched.add(it) }
+                }
+            }
+
+            var sharedAny = false
+            for ((srcDecl, liveInheritors) in bySource) {
+                if (!shouldShareDefault(srcDecl, liveInheritors.size, srcDecl in dynamicallyDispatched)) continue
+                attempted.add(srcDecl)
+                val traitDecl = liveInheritors.first().inheritedDefaultTrait ?: continue
+                val traitScope = traitScopes[traitDecl] ?: continue
+                val sharedFn = trySynthesizeSharedDefault(srcDecl, traitDecl, traitScope) ?: continue
+
+                traitScope.monomorphizedFunctions += sharedFn
+                result.monomorphizedFunctions += sharedFn
+                val target = Ast.SharedDefaultTarget(sharedFn, traitScope.mangledPrefix, traitDecl.name)
+                for (impl in result.impls) {
+                    for (m in impl.methods) {
+                        if (m.inheritedDefaultSource === srcDecl) {
+                            m.sharedDefaultTarget = target
+                        }
+                    }
+                }
+                sharedAny = true
+            }
+            if (!sharedAny) break
+        }
+    }
+
+    /**
+     * Decides whether sharing [decl] across [liveImplCount] live inheriting implementors
+     * is expected to shrink 6502 `.text` size.
+     *
+     * Calibrated against LLVM-MOS 6502 measurements with 11-byte tail-call thunks:
+     *  - `noinline` defaults explicitly opt in at >= 2 live implementors.
+     *  - Heavy bodies (weight >= 24) win at >= 2 implementors for both static and dynamic calls.
+     *  - Medium bodies (weight >= 8) win at >= 3 implementors when dynamic dispatch is already
+     *    active on the method, or >= 5 when static-only (avoiding indirect-call spill overhead).
+     *  - Small/trivial defaults (weight < 8) stay cloned for direct static codegen.
+     */
+    private fun shouldShareDefault(decl: FunDecl, liveImplCount: Int, hasDynamicDispatch: Boolean): Boolean {
+        if (decl.isInline || liveImplCount < 2) return false
+        if (decl.isNoinline) return true
+        val weight = defaultBodyWeight(decl.body)
+        return when {
+            weight >= 24 -> true
+            weight >= 8 -> if (hasDynamicDispatch) liveImplCount >= 3 else liveImplCount >= 5
+            else -> false
+        }
+    }
+
+    private fun defaultBodyWeight(stmts: List<Stmt>): Int {
+        var w = 0
+        for (s in stmts) {
+            w += when (s) {
+                is WhileStmt -> 3 + defaultBodyWeight(s.body)
+                is ForStmt -> 3 + defaultBodyWeight(s.body)
+                is IfStmt -> 2 + defaultBodyWeight(s.then) + defaultBodyWeight(s.otherwise)
+                is WhenStmt -> 2 + s.entries.sumOf { 1 + defaultBodyWeight(it.body) }
+                is BlockStmt -> defaultBodyWeight(s.body)
+                is DeferStmt -> 1 + defaultBodyWeight(s.body)
+                else -> 1
+            }
+        }
+        return w
+    }
+
+    /**
+     * Builds and type-checks a shared `noinline` function for [srcDecl] on [traitDecl],
+     * replacing `this` with a trait-typed parameter `__self: Trait`. Returns null if the
+     * default body relies on concrete struct fields or non-trait inherent methods.
+     */
+    private fun trySynthesizeSharedDefault(
+        srcDecl: FunDecl,
+        traitDecl: TraitDecl,
+        traitScope: FileScope,
+    ): FunDecl? {
+        val selfName = "__self"
+        val selfType = WolinType(TypeKind.TRAIT, traitName = traitDecl.name)
+        val sharedParams = listOf(Param(selfName, selfType, null)) + srcDecl.params.map { p ->
+            Param(
+                name = p.name,
+                type = p.type.copy(),
+                location = p.location,
+                isOut = p.isOut,
+                isVar = p.isVar,
+                isView = p.isView,
+                isVolatile = p.isVolatile,
+                defaultValue = null,
+            )
+        }
+        val sharedFn = FunDecl(
+            name = "__trait_default\$${traitDecl.name}\$${srcDecl.name}",
+            params = sharedParams,
+            retType = srcDecl.retType?.copy(),
+            body = copyBodyReplacingThis(srcDecl.body, selfName),
+            isInterrupt = false,
+            fixedAddress = null,
+            returnAt = emptyList(),
+            isNoinline = true,
+            visibility = srcDecl.visibility,
+        ).also { it.isSharedTraitDefault = true }
+        funOwners[sharedFn] = traitScope
+        funPackages[sharedFn] = traitScope.packageName
+
+        val savedScope = scope
+        val savedImports = fileImports
+        val savedStructs = structTypes
+        val savedTraits = traitTypes
+        val savedEnums = enumTypes
+        val savedFile = currentFile
+        val savedPackage = currentPackage
+        val savedThis = currentThis
+        val savedImpl = currentImpl
+        val savedBorrowDepth = currentBorrowDepth
+        val savedLambdas = activeLambdas.toList()
+        return try {
+            currentFile = traitScope
+            currentPackage = traitScope.packageName
+            fileImports = traitScope.imports
+            structTypes = structsByScope.getValue(traitScope)
+            traitTypes = traitsByScope.getValue(traitScope)
+            enumTypes = enumsByScope.getValue(traitScope)
+            currentThis = null
+            currentImpl = null
+            currentBorrowDepth = 0
+            activeLambdas.clear()
+            val ownerGlobals = fileGlobalsScopes[traitScope] ?: declarationScope(traitScope, requireNotNull(program))
+            checkFunction(sharedFn, ownerGlobals)
+            sharedFn
+        } catch (_: SemaException) {
+            funOwners.remove(sharedFn)
+            funPackages.remove(sharedFn)
+            null
+        } finally {
+            activeLambdas.clear()
+            activeLambdas.addAll(savedLambdas)
+            currentBorrowDepth = savedBorrowDepth
+            currentImpl = savedImpl
+            currentThis = savedThis
+            currentPackage = savedPackage
+            currentFile = savedFile
+            scope = savedScope
+            fileImports = savedImports
+            structTypes = savedStructs
+            traitTypes = savedTraits
+            enumTypes = savedEnums
+        }
     }
 
     /** The scope of a program built from a single file. */
@@ -1245,6 +1429,8 @@ class TypeChecker {
                     traitName = qualifierTrait,
                 )
                 copied.defaultSourceDecl = tm.defaultSourceDecl ?: tm
+                copied.inheritedDefaultSource = tm
+                copied.inheritedDefaultTrait = slot.defaultOrigin ?: slot.originTrait
                 effective += copied
             } else {
                 if (own.params.any { it.defaultValue != null }) {

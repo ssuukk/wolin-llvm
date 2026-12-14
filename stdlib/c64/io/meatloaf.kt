@@ -50,7 +50,7 @@ impl HttpClient {
     }
 
     private noinline fun finishIo(): bool {
-        if (hasError(this.file)) {
+        if (this.file.hasError()) {
             this.lastErr = this.file.error()
             return false
         }
@@ -67,7 +67,7 @@ impl HttpClient {
     private noinline fun sendArgCmd(prefix: ubyte[], arg: ubyte[], maxLen: uword = 0xffff): bool {
         this.file.clearError()
         this.file.writeString(prefix)
-        if (!hasError(this.file)) {
+        if (!this.file.hasError()) {
             this.file.writeLine(arg, maxLen)
         }
         return this.finishIo()
@@ -76,13 +76,13 @@ impl HttpClient {
     private noinline fun sendPairCmd(prefix: ubyte[], name: ubyte[], value: ubyte[], maxLen: uword = 0xffff): bool {
         this.file.clearError()
         this.file.writeString(prefix)
-        if (!hasError(this.file)) {
+        if (!this.file.hasError()) {
             this.file.writeString(name)
         }
-        if (!hasError(this.file)) {
+        if (!this.file.hasError()) {
             this.file.writeString(": ")
         }
-        if (!hasError(this.file)) {
+        if (!this.file.hasError()) {
             this.file.writeLine(value, maxLen)
         }
         return this.finishIo()
@@ -91,10 +91,10 @@ impl HttpClient {
     private noinline fun sendBufCmd(prefix: ubyte[], buf: ubyte[], len: uword): bool {
         this.file.clearError()
         this.file.writeString(prefix)
-        if (!hasError(this.file) && len > 0) {
+        if (!this.file.hasError() && len > 0) {
             this.file.writeBytes(buf, len)
         }
-        if (!hasError(this.file)) {
+        if (!this.file.hasError()) {
             this.file.writeByte(0x0d)
         }
         return this.finishIo()
@@ -221,8 +221,8 @@ impl HttpClient {
         }
         var buf: ubyte[16]
         val n: uword = this.file.readLine(buf, 16)
-        if (hasError(this.file) || n == 0) {
-            return this.failStatus(if (hasError(this.file)) this.file.error() else IoError.READ)
+        if (this.file.hasError() || n == 0) {
+            return this.failStatus(if (this.file.hasError()) this.file.error() else IoError.READ)
         }
         this.statusCode = strToWord(buf, 16)
         this.lastErr = IoError.OK

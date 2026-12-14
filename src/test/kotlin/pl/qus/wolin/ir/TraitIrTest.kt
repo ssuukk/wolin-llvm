@@ -269,7 +269,11 @@ class TraitIrTest {
             fun main() {
                 var io: IoStream = f
                 var r: Reader = io
-                var a: ubyte = useReader(f) + useReader(io) + asReader(io).read()
+                var w: Writer = io
+                w.write(1)
+                io.flush()
+                var a: ubyte = io.read() + useReader(f) + useReader(io) + asReader(io).read()
+                io.write(a)
                 while (true) {}
             }
             """.trimIndent(),
@@ -306,7 +310,8 @@ class TraitIrTest {
             fun main() {
                 var r: Reader = f
                 var w: Writer = f
-                var a: ubyte = r.close() + w.close() + f.read()
+                var a: ubyte = r.read() + r.close() + w.close() + f.read()
+                w.write(a)
                 while (true) {}
             }
             """.trimIndent(),

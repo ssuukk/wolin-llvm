@@ -31,19 +31,19 @@ var csvFile: File
 
 // Write a small key/value payload through the `Stream` trait.
 fun writeSample(w: Stream) {
-    writeLine(w, "host:c64")
-    writeLine(w, "mode:iec")
-    writeLine(w, "status:ok")
+    w.writeLine("host:c64")
+    w.writeLine("mode:iec")
+    w.writeLine("status:ok")
 }
 
 // Parse two-column delimited records (`col1<delim>col2\r`) through `Stream`.
 fun dumpTwoColumn(r: Stream, delim: ubyte, sep: string) {
-    while (!r.isEof() && !hasError(r)) {
-        val c1Len: uword = readUntil(r, col1Buf, 32, delim)
+    while (!r.isEof() && !r.hasError()) {
+        val c1Len: uword = r.readUntil(col1Buf, 32, delim)
         if (c1Len == 0 && r.isEof()) {
             break
         }
-        readLine(r, col2Buf, 64)
+        r.readLine(col2Buf, 64)
         print("  ")
         print(col1Buf, 32)
         print(sep)
@@ -92,7 +92,7 @@ fun main() {
     println("reading scores.csv:")
     if (csvFile.open(IoDevice.DISK, SecondaryAddr.DATA, "scores.csv,s,r")) {
         dumpTwoColumn(csvFile, ',', " -> ")
-        if (hasError(csvFile)) {
+        if (csvFile.hasError()) {
             println("  read error (err=${csvFile.error()} st=${csvFile.status()})")
         }
         csvFile.close()

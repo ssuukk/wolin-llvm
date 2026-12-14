@@ -190,6 +190,16 @@ sealed interface Ast {
         val superTraitNames: List<String> = emptyList(),
     ) : Ast {
         val arity: Int get() = slots.size + superTraitNames.size
+        /**
+         * Method slot indices reachable via dynamic trait dispatch (computed by RTA).
+         * Null means pruning did not run (e.g. library without `main`), so all slots emit.
+         */
+        var liveMethodSlots: Set<Int>? = null
+        /**
+         * Ancestor trait names reachable via dynamic upcast from [traitName] (computed by RTA).
+         * Null means pruning did not run, so all supertrait pointers emit.
+         */
+        var liveSuperTraits: Set<String>? = null
     }
 
     /** A global of another file, visible in this one. */
@@ -287,7 +297,26 @@ sealed interface Ast {
         var monomorphizedTypeArgs: List<WolinType> = emptyList()
         /** For a trait impl method, the trait [FunDecl] whose default parameter values it inherits. */
         var defaultSourceDecl: FunDecl? = null
+        /** For an impl method inheriting a trait default body, the trait's original default [FunDecl]. */
+        var inheritedDefaultSource: FunDecl? = null
+        /** For an impl method inheriting a trait default body, the [TraitDecl] that declared it. */
+        var inheritedDefaultTrait: TraitDecl? = null
+        /** Non-null when RTA replaced this inherited default with a thunk to a single shared body. */
+        var sharedDefaultTarget: SharedDefaultTarget? = null
+        /**
+         * True on a synthesised shared trait-default function whose IR ABI splits the
+         * leading `__self: Trait` parameter into `(ptr %__self_data, <args...>, ptr %__self_vt)`
+         * so per-implementor thunks can tail-call it without stack-allocating a 4-byte trait cell.
+         */
+        var isSharedTraitDefault: Boolean = false
     }
+
+    /** Target of a per-implementor thunk forwarding an inherited trait default to one shared body. */
+    data class SharedDefaultTarget(
+        val sharedFn: FunDecl,
+        val ownerPrefix: String,
+        val traitName: String,
+    ) : Ast
 
     data class Param(
         val name: String,

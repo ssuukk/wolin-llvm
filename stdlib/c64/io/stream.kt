@@ -4,8 +4,9 @@ import wolin.peek
 import wolin.poke
 
 // Byte streams and RAM-backed streams: one `Stream` trait for read, write, and
-// read/write channels. Buffer, line, and delimited helpers are free functions
-// built on `readByte`/`writeByte`.
+// read/write channels, with default buffer, line, and delimited helpers built
+// on `readByte`/`writeByte` (implementations such as `File` override them with
+// fast bulk paths).
 // The C64 KERNAL logical file stream lives in `c64/io/file.kt`.
 //
 // Link order: `kernal.kt mem.kt string.kt c64/io/stream.kt c64/io/file.kt`
@@ -14,7 +15,7 @@ import wolin.poke
 //   var buf: ubyte[512]
 //   var ms: MemStream
 //   ms.attach(addrOf(buf), 512)
-//   writeLine(ms, "hello")
+//   ms.writeLine("hello")
 //   ms.rewind()
 //   copyStream(ms, dst, scratch, 64)
 
@@ -82,10 +83,11 @@ enum StreamMode {
     UPDATE = 2
 }
 
-// --- One stream trait: state plus one-byte primitives ---
+// --- One stream trait: state, one-byte primitives, and default bulk helpers ---
 
 // Any openable/closable byte stream. Holds status, EOF, and error state.
-// Buffer, line, and delimited operations are free functions below.
+// Implementors supply the 10 core primitives and inherit default buffer, line,
+// and delimited operations (or override them with faster bulk implementations).
 trait Stream {
     // Close the stream. Safe/idempotent if already closed; returns true on success.
     fun close(): bool
@@ -117,144 +119,138 @@ trait Stream {
 
     // Return the declared capability of this open stream.
     fun mode(): StreamMode
-}
 
-// Return true if `s.error() != IoError.OK`.
-fun hasError(s: Stream): bool {
-    return s.error() != IoError.OK
-}
-
-// --- Read helpers ---
-
-// Read up to `maxLen` raw bytes into `buf` (does not NUL-terminate or stop on NUL/CR).
-noinline fun readBytes(s: Stream, var buf: ubyte[], maxLen: uword): uword {
-    var count: uword = 0
-    while (count < maxLen) {
-        val ch: word = s.readByte()
-        if (ch < 0) {
-            break
-        }
-        buf[count] = ch.toUbyte()
-        count++
+    // Return true if `this.error() != IoError.OK`.
+    fun hasError(): bool {
+        return this.error() != IoError.OK
     }
-    return count
-}
 
-// Shared bounded delimited read helper for `readString`, `readLine`, and `readUntil`.
-noinline fun readDelimited(
-    s: Stream,
-    var buf: ubyte[],
-    maxLen: uword,
-    stopCrLf: bool = false,
-    hasDelim: bool = false,
-    delim: ubyte = 0
-): uword {
-    if (maxLen == 0) {
-        return 0
-    }
-    val limit: uword = maxLen - 1
-    var count: uword = 0
-    while (count < limit) {
-        val ch: word = s.readByte()
-        if (ch < 0) {
-            break
+    // --- Default read helpers ---
+
+    // Read up to `maxLen` raw bytes into `buf` (does not NUL-terminate or stop on NUL/CR).
+    noinline fun readBytes(var buf: ubyte[], maxLen: uword): uword {
+        var count: uword = 0
+        while (count < maxLen) {
+            val ch: word = this.readByte()
+            if (ch < 0) {
+                break
+            }
+            buf[count] = ch.toUbyte()
+            count++
         }
-        val b: ubyte = ch.toUbyte()
-        if (stopCrLf && (b == 0x0d || b == 0x0a)) {
-            break
-        }
-        if (hasDelim && b == delim) {
-            break
-        }
-        buf[count] = b
-        count++
-    }
-    buf[count] = 0
-    return count
-}
-
-// Read up to `maxLen - 1` bytes until EOF/error, always NUL-terminating when `maxLen > 0`.
-// Returns bytes stored (excluding NUL). If `!isEof()`, call again for the next chunk.
-fun readString(s: Stream, var buf: ubyte[], maxLen: uword): uword {
-    return readDelimited(s, buf, maxLen)
-}
-
-// Read up to `maxLen - 1` bytes stopping at CR (`0x0D`), LF (`0x0A`), EOF, or error.
-// Consumes the CR/LF terminator without storing it and always NUL-terminates.
-fun readLine(s: Stream, var buf: ubyte[], maxLen: uword): uword {
-    return readDelimited(s, buf, maxLen, stopCrLf = true)
-}
-
-// Read up to `maxLen - 1` bytes stopping at `delim` (consuming `delim`), EOF, or error.
-fun readUntil(s: Stream, var buf: ubyte[], maxLen: uword, delim: ubyte): uword {
-    return readDelimited(s, buf, maxLen, hasDelim = true, delim = delim)
-}
-
-// Discard up to `count` bytes and return the actual number of bytes skipped.
-fun skip(s: Stream, count: uword): uword {
-    var skipped: uword = 0
-    while (skipped < count) {
-        if (s.readByte() < 0) {
-            break
-        }
-        skipped++
-    }
-    return skipped
-}
-
-// Discard all remaining bytes until EOF or error; returns bytes drained.
-fun drain(s: Stream): uword {
-    var count: uword = 0
-    while (s.readByte() >= 0) {
-        count++
-    }
-    return count
-}
-
-// --- Write helpers ---
-
-// Write `len` raw bytes from `buf` (does not stop on NUL); returns bytes written.
-noinline fun writeBytes(s: Stream, buf: ubyte[], len: uword): uword {
-    var count: uword = 0
-    while (count < len) {
-        if (!s.writeByte(buf[count])) {
-            break
-        }
-        count++
-    }
-    return count
-}
-
-// Write NUL-terminated `text` (a `string` or `ubyte[]` view) up to `maxLen` bytes;
-// returns bytes written.
-noinline fun writeString(s: Stream, text: ubyte[], maxLen: uword = 0xffff): uword {
-    var count: uword = 0
-    while (count < maxLen && text[count] != 0) {
-        if (!s.writeByte(text[count])) {
-            break
-        }
-        count++
-    }
-    return count
-}
-
-// Append CR (and optional LF) when the preceding string write completed without error.
-noinline fun finishNewline(s: Stream, count: uword, complete: bool, sendLf: bool = false): uword {
-    if (!complete || !s.writeByte(0x0d)) {
         return count
     }
-    var total: uword = count + 1
-    if (sendLf && s.writeByte(0x0a)) {
-        total++
-    }
-    return total
-}
 
-// Write NUL-terminated `text` followed by CR (`0x0D`), or CRLF (`0x0D`, `0x0A`) when
-// `crLf = true`; returns total bytes written.
-fun writeLine(s: Stream, text: ubyte[], maxLen: uword = 0xffff, crLf: bool = false): uword {
-    val count: uword = writeString(s, text, maxLen)
-    return finishNewline(s, count, count >= maxLen || text[count] == 0, crLf)
+    // Shared bounded delimited read helper for `readString`, `readLine`, and `readUntil`.
+    noinline fun readDelimited(
+        var buf: ubyte[],
+        maxLen: uword,
+        stopCrLf: bool = false,
+        hasDelim: bool = false,
+        delim: ubyte = 0
+    ): uword {
+        if (maxLen == 0) {
+            return 0
+        }
+        val limit: uword = maxLen - 1
+        var count: uword = 0
+        while (count < limit) {
+            val ch: word = this.readByte()
+            if (ch < 0) {
+                break
+            }
+            val b: ubyte = ch.toUbyte()
+            if (stopCrLf && (b == 0x0d || b == 0x0a)) {
+                break
+            }
+            if (hasDelim && b == delim) {
+                break
+            }
+            buf[count] = b
+            count++
+        }
+        buf[count] = 0
+        return count
+    }
+
+    // Read up to `maxLen - 1` bytes until EOF/error, always NUL-terminating when `maxLen > 0`.
+    // Returns bytes stored (excluding NUL). If `!isEof()`, call again for the next chunk.
+    fun readString(var buf: ubyte[], maxLen: uword): uword {
+        return this.readDelimited(buf, maxLen)
+    }
+
+    // Read up to `maxLen - 1` bytes stopping at CR (`0x0D`), LF (`0x0A`), EOF, or error.
+    // Consumes the CR/LF terminator without storing it and always NUL-terminates.
+    fun readLine(var buf: ubyte[], maxLen: uword): uword {
+        return this.readDelimited(buf, maxLen, stopCrLf = true)
+    }
+
+    // Read up to `maxLen - 1` bytes stopping at `delim` (consuming `delim`), EOF, or error.
+    fun readUntil(var buf: ubyte[], maxLen: uword, delim: ubyte): uword {
+        return this.readDelimited(buf, maxLen, hasDelim = true, delim = delim)
+    }
+
+    // Discard up to `count` bytes and return the actual number of bytes skipped.
+    fun skip(count: uword): uword {
+        var skipped: uword = 0
+        while (skipped < count) {
+            if (this.readByte() < 0) {
+                break
+            }
+            skipped++
+        }
+        return skipped
+    }
+
+    // Discard all remaining bytes until EOF or error; returns bytes drained.
+    fun drain(): uword {
+        var count: uword = 0
+        while (this.readByte() >= 0) {
+            count++
+        }
+        return count
+    }
+
+    // --- Default write helpers ---
+
+    // Write `len` raw bytes from `buf` (does not stop on NUL); returns bytes written.
+    noinline fun writeBytes(buf: ubyte[], len: uword): uword {
+        var count: uword = 0
+        while (count < len) {
+            if (!this.writeByte(buf[count])) {
+                break
+            }
+            count++
+        }
+        return count
+    }
+
+    // Write NUL-terminated `text` (a `string` or `ubyte[]` view) up to `maxLen` bytes;
+    // returns bytes written.
+    noinline fun writeString(text: ubyte[], maxLen: uword = 0xffff): uword {
+        var count: uword = 0
+        while (count < maxLen && text[count] != 0) {
+            if (!this.writeByte(text[count])) {
+                break
+            }
+            count++
+        }
+        return count
+    }
+
+    // Write NUL-terminated `text` followed by CR (`0x0D`), or CRLF (`0x0D`, `0x0A`) when
+    // `crLf = true`; returns total bytes written.
+    fun writeLine(text: ubyte[], maxLen: uword = 0xffff, crLf: bool = false): uword {
+        val count: uword = this.writeString(text, maxLen)
+        if ((count < maxLen && text[count] != 0) || !this.writeByte(0x0d)) {
+            return count
+        }
+        var total: uword = count + 1
+        if (crLf && this.writeByte(0x0a)) {
+            total++
+        }
+        return total
+    }
 }
 
 // --- MemStream: RAM-backed Stream ---
@@ -361,7 +357,7 @@ impl MemStream : Stream {
         this.eofReached = this.readPos >= this.writePos
     }
 
-    fun readByte(): word {
+    noinline fun readByte(): word {
         if (!this.opened) {
             this.lastErr = IoError.NOT_OPEN
             return -1
@@ -382,7 +378,7 @@ impl MemStream : Stream {
         return b.toUword().toWord()
     }
 
-    fun writeByte(b: ubyte): bool {
+    noinline fun writeByte(b: ubyte): bool {
         if (!this.opened) {
             this.lastErr = IoError.NOT_OPEN
             return false
@@ -416,16 +412,16 @@ fun copyStream(src: Stream, dst: Stream, var buf: ubyte[], bufSize: uword): uwor
     }
     var total: uword = 0
     while (true) {
-        val n: uword = readBytes(src, buf, bufSize)
+        val n: uword = src.readBytes(buf, bufSize)
         if (n == 0) {
             break
         }
-        val w: uword = writeBytes(dst, buf, n)
+        val w: uword = dst.writeBytes(buf, n)
         total += w
         if (w < n) {
             break
         }
-        if (src.isEof() || hasError(src)) {
+        if (src.isEof() || src.hasError()) {
             break
         }
     }

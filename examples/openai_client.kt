@@ -122,14 +122,14 @@ fun setAuthKey(var key: ubyte[], maxLen: uword) {
 // in `txBuf` using `txStream` and `jsonWriteEscaped`.
 fun buildRequestJson(): bool {
     txStream.attach(addrOf(txBuf), TX_CAP)
-    writeString(txStream, "{\"model\":\"")
+    txStream.writeString("{\"model\":\"")
     jsonWriteEscaped(txStream, modelBuf, MODEL_CAP)
-    writeString(txStream, "\",\"messages\":[{\"role\":\"system\",\"content\":\"")
+    txStream.writeString("\",\"messages\":[{\"role\":\"system\",\"content\":\"")
     jsonWriteEscaped(txStream, SYSTEM_PROMPT)
-    writeString(txStream, "\"},{\"role\":\"user\",\"content\":\"")
+    txStream.writeString("\"},{\"role\":\"user\",\"content\":\"")
     jsonWriteEscaped(txStream, promptBuf, PROMPT_CAP)
-    writeString(txStream, "\"}]}")
-    return !hasError(txStream)
+    txStream.writeString("\"}]}")
+    return !txStream.hasError()
 }
 
 fun streamBodyText() {

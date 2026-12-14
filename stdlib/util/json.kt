@@ -1,7 +1,6 @@
 package wolin
 
 import c64.io.Stream
-import c64.io.hasError
 
 // JSON string-escaping helpers for Meatloaf request bodies, built on the
 // `Stream` trait (`stdlib/c64/io/stream.kt`).
@@ -44,7 +43,7 @@ fun jsonWriteEscaped(dst: Stream, text: ubyte[], maxLen: uword = 0xffff): uword 
     var i: uword = 0
     while (i < maxLen && text[i] != 0) {
         written += jsonWriteEscapedByte(dst, text[i])
-        if (hasError(dst)) {
+        if (dst.hasError()) {
             break
         }
         i++

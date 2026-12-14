@@ -268,6 +268,8 @@ class StmtEmitter(
                 vars.declare(param.name, VarStorage.Dynamic(value))
             } else if (param.isVolatile) {
                 vars.declare(param.name, VarStorage.Param(value, isVolatile = true))
+            } else {
+                vars.declare(param.name, VarStorage.Param(value))
             }
         }
     }
@@ -328,6 +330,7 @@ class StmtEmitter(
         isInlineEnv: Boolean = false,
         isHeapEnv: Boolean = false,
         activePrefixOverride: String? = null,
+        sharedSelfPair: Pair<IrValue, IrValue>? = null,
     ) {
         this.thisValue = thisValue
         this.irqDispatch = irqDispatch
@@ -374,9 +377,25 @@ class StmtEmitter(
         // Keep level 0 strictly for globals so inline higher-order frames
         // can isolate parameters without picking up caller parameters.
         vars.push()
-        declareFunctionParams(params, fn, thisValue)
+        val sharedSelfCell = if (sharedSelfPair != null) {
+            b.alloca(IrType.Array(IrType.I8, 4))
+        } else {
+            null
+        }
+        val boundParams = if (sharedSelfCell != null) {
+            listOf(sharedSelfCell) + params.subList(1, params.size - 1)
+        } else {
+            params
+        }
+        declareFunctionParams(boundParams, fn, thisValue)
 
         allocateFrameSlots(fn.body, activeSlotFrame)
+        if (sharedSelfCell != null && sharedSelfPair != null) {
+            val (dataParam, vtParam) = sharedSelfPair
+            b.instr(IrType.Void, "store ptr ${dataParam.name}, ptr ${sharedSelfCell.name}")
+            val vtSlot = b.instr(IrType.Ptr, "getelementptr i8, ptr ${sharedSelfCell.name}, i16 2")
+            b.instr(IrType.Void, "store ptr ${vtParam.name}, ptr ${vtSlot.name}")
+        }
 
         // One block per label, in source order, reserved before the body
         // emits so a forward jump can name its target.
@@ -435,11 +454,11 @@ class StmtEmitter(
                 }
             }
             // Lambda parameters shadow outer captures of the same name.
-            declareFunctionParams(params, fn, thisValue)
+            declareFunctionParams(boundParams, fn, thisValue)
         }
 
         withDeferBlock {
-            spillOwnParameters(fn, params)
+            spillOwnParameters(fn, boundParams)
             if (returnsLastExpression) {
                 // A function literal's value is its last expression: the
                 // expression is emitted once, and its value is returned.

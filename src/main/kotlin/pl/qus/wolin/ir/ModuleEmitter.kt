@@ -107,9 +107,7 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
 
         for (fn in (program.functions + program.monomorphizedFunctions)) {
             if (fn.typeParams.isNotEmpty()) continue
-            val params = fn.params.map {
-                IrValue("%${it.name}", TypeMapper.irParam(it.type, it.isOut, it.isView))
-            }
+            val params = functionIrParams(fn)
             if (fn.isExternal) {
                 // An external function's body lives outside the program, so
                 // the module declares the symbol instead of defining it.
@@ -149,7 +147,15 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
                 params,
                 attributes = attributes,
             )
-            stmt.startFunction(mangledPrefix, params, program.globals, fn, program.visibleGlobals)
+            val sharedSelfPair = if (fn.isSharedTraitDefault) {
+                params.first() to params.last()
+            } else {
+                null
+            }
+            stmt.startFunction(
+                mangledPrefix, params, program.globals, fn, program.visibleGlobals,
+                sharedSelfPair = sharedSelfPair,
+            )
             b.endFunction()
         }
         // A method is an ordinary function with a hidden receiver pointer.
@@ -161,9 +167,30 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
                 val params = listOf(self) + fn.params.map {
                     IrValue("%${it.name}", TypeMapper.irParam(it.type, it.isOut, it.isView))
                 }
+                val retTy = TypeMapper.irReturn(fn.retType ?: Types.unit)
+                val shared = fn.sharedDefaultTarget
+                if (shared != null) {
+                    b.startFunction(
+                        Mangler.methodSymbol(mangledPrefix, fn),
+                        retTy,
+                        params,
+                    )
+                    val vtSym = vtableSymbol(mangledPrefix, fn.owner!!, shared.traitName)
+                    val targetSym = Mangler.functionSymbol(shared.ownerPrefix, shared.sharedFn)
+                    val forwardArgs = params + IrValue("@\"$vtSym\"", IrType.Ptr)
+                    if (retTy == IrType.Void) {
+                        b.tailCall(IrType.Void, targetSym, forwardArgs)
+                        b.ret(null)
+                    } else {
+                        val res = b.tailCall(retTy, targetSym, forwardArgs)
+                        b.ret(res)
+                    }
+                    b.endFunction()
+                    continue
+                }
                 b.startFunction(
                     Mangler.methodSymbol(mangledPrefix, fn),
-                    TypeMapper.irReturn(fn.retType ?: Types.unit),
+                    retTy,
                     params,
                     attributes = functionAttributes(fn),
                 )
@@ -222,11 +249,21 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
         for (vt in program.vtables) {
             val symbol = vtableSymbol(vt.prefix, vt.structName, vt.traitName)
             if (vt.prefix == prefix) {
-                val methodEntries = vt.slots.map {
-                    "ptr @\"${Mangler.methodSymbol(prefix, it)}\""
+                val methodEntries = vt.slots.mapIndexed { idx, method ->
+                    val live = vt.liveMethodSlots
+                    if (live == null || idx in live) {
+                        "ptr @\"${Mangler.methodSymbol(prefix, method)}\""
+                    } else {
+                        "ptr null"
+                    }
                 }
                 val superEntries = vt.superTraitNames.map { sup ->
-                    "ptr @\"${vtableSymbol(prefix, vt.structName, sup)}\""
+                    val liveSupers = vt.liveSuperTraits
+                    if (liveSupers == null || sup in liveSupers) {
+                        "ptr @\"${vtableSymbol(prefix, vt.structName, sup)}\""
+                    } else {
+                        "ptr null"
+                    }
                 }
                 val entries = (methodEntries + superEntries).joinToString(", ")
                 constants += "@\"$symbol\" = constant [${vt.arity} x ptr] [$entries]"
@@ -422,11 +459,18 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
                 }
             }
         }
+        for (impl in program.impls) {
+            for (fn in impl.methods) {
+                val shared = fn.sharedDefaultTarget ?: continue
+                if (shared.ownerPrefix != prefix && shared.ownerPrefix.isNotEmpty()) {
+                    foreign[Mangler.functionSymbol(shared.ownerPrefix, shared.sharedFn)] = shared.sharedFn
+                }
+            }
+        }
         for ((name, fn) in foreign) {
             val ret = TypeMapper.irReturn(fn.retType ?: Types.unit).llvmName()
-            val params = fn.params.joinToString(", ") { p ->
-                val paramType = TypeMapper.irParam(p.type, p.isOut, p.isView)
-                "${paramType.llvmName()} %${p.name}"
+            val params = functionIrParams(fn).joinToString(", ") { p ->
+                "${p.type.llvmName()} ${p.name}"
             }
             constants += "declare $ret @\"$name\"($params)"
         }
@@ -452,7 +496,10 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
             if (fn.typeParams.isNotEmpty()) continue
             for (stmt in fn.body) collectStmtVarRefs(stmt, refs, visitedInlines, visitedDefaults, "")
         }
-        for (impl in program.impls) for (fn in impl.methods) for (stmt in fn.body) collectStmtVarRefs(stmt, refs, visitedInlines, visitedDefaults, "")
+        for (impl in program.impls) for (fn in impl.methods) {
+            if (fn.sharedDefaultTarget != null) continue
+            for (stmt in fn.body) collectStmtVarRefs(stmt, refs, visitedInlines, visitedDefaults, "")
+        }
         return refs
     }
 
@@ -1039,6 +1086,23 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
             throw error("Global array index must be an integer type")
         }
         return arrayLength(t)
+    }
+
+    /**
+     * IR parameter list for [fn]. Shared trait defaults split their leading `__self: Trait`
+     * parameter into `(ptr %__self_data, <userParams...>, ptr %__self_vt)` so per-implementor
+     * thunks can forward all incoming arguments in place and sibling tail-call (`jmp`).
+     */
+    private fun functionIrParams(fn: FunDecl): List<IrValue> {
+        if (fn.isSharedTraitDefault) {
+            val userParams = fn.params.drop(1).map {
+                IrValue("%${it.name}", TypeMapper.irParam(it.type, it.isOut, it.isView))
+            }
+            return listOf(IrValue("%__self_data", IrType.Ptr)) + userParams + listOf(IrValue("%__self_vt", IrType.Ptr))
+        }
+        return fn.params.map {
+            IrValue("%${it.name}", TypeMapper.irParam(it.type, it.isOut, it.isView))
+        }
     }
 
     /** The zero value of a type, for an uninitialised global. */

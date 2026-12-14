@@ -63,9 +63,20 @@ fun main() {
   values (without referencing `this`); overriding methods in `impl Struct : Trait`
   must not re-declare defaults and inherit the trait's defaults for both static
   and dynamic calls.
-- A default body is copied into each implementor and checked there, so it
-  may use that struct's fields (`this.w`) and its other methods. A method
-  name may not collide with a field. Inherent and trait methods may be
+- A trait default body may call other trait methods (or, for mixin-style
+  defaults, fields/methods of the implementing struct). In whole-program builds
+  (programs with `main()`), RTA selects the best lowering per default method:
+  - **0 live implementors:** dead-stripped (0 B via vtable slot nulling + LTO).
+  - **1 live implementor** (or `inline`, trivial/small, or concrete-field mixin
+    defaults): compiled directly into the implementor with zero thunk or vtable
+    overhead.
+  - **Multiple live implementors** inheriting a trait-polymorphic default body
+    (≥2 for heavy bodies or `noinline` defaults; ≥3 for medium loops already
+    using dynamic dispatch; ≥5 for medium static-only loops): compiled **once**
+    as a shared `noinline` function taking `(ptr %__self_data, <args...>, ptr %__self_vt)`,
+    with 11-byte sibling tail-call (`jmp`) thunks on each implementor so the
+    `(ptr %this, ...)` vtable ABI stays unchanged.
+  A method name may not collide with a field. Inherent and trait methods may be
   overloaded by parameter count and parameter types (across one or more
   `impl` blocks on the same struct, and inside a `trait`). Two inherent `impl`
   blocks may not duplicate the same `(name, paramTypes)` signature; two
@@ -73,8 +84,6 @@ fun main() {
   signature (each gets a trait-qualified LLVM symbol and populates its own
   vtable; concrete `s.m(...)` calls are rejected as ambiguous unless an
   inherent method resolves the collision).
-  The copy trades code size for a shared runtime body; every `(struct, trait)`
-  vtable points at its implementor's copy.
 - `this` names the receiver storage. Inside an impl method, fields are
   reached through it: `this.w`, `this.w = 1`, `this.bump()`. `this` is not
   available in a free function or a function literal.
@@ -183,7 +192,12 @@ fun pick(which: ubyte): Shape {   // a trait return
   cannot return a trait: no CPU register holds a cell.
 - A vtable is one 2-byte pointer per trait method, one table per
   `(struct, trait)`, in trait declaration order. There is no drop, size or
-  alignment header.
+  alignment header. For whole-program builds (programs with `main()`), the
+  compiler runs Rapid Type Analysis (RTA) from `main()`, `interrupt fun`
+  handlers, and global/field initialisers, emitting `ptr null` for vtable
+  method slots and supertrait pointers that are never dynamically dispatched
+  or upcast to — allowing LLVM-MOS LTO to dead-strip unused trait methods
+  from the linked `.prg`.
 - Fixed-address structs work: the data pointer is the hardware address, and
   field access through `this` stays volatile.
 - Trait values do not own their storage: a trait value is a non-owning

@@ -12,8 +12,8 @@ import wolin.strLen
 //   var f: File
 //   if (f.open(IoDevice.DISK, SecondaryAddr.DATA, "data.txt,s,r")) {
 //       var line: ubyte[300]
-//       while (!f.isEof() && !hasError(f)) {
-//           val n: uword = readLine(f, line, 300)
+//       while (!f.isEof() && !f.hasError()) {
+//           val n: uword = f.readLine(line, 300)
 //           ...
 //       }
 //       f.close()
@@ -293,7 +293,7 @@ impl File {
         return 0
     }
 
-    private fun readFileDelimited(
+    private noinline fun readFileDelimited(
         var buf: ubyte[],
         maxLen: uword,
         stopCrLf: bool = false,
@@ -352,6 +352,92 @@ impl File {
         clrchn()
         return count
     }
+}
+
+impl File : Stream {
+    fun close(): bool {
+        if (!this.opened) {
+            return true
+        }
+        clrchn()
+        val cErr: bool = close(this.lfn)
+        this.opened = false
+        this.lfn = 0
+        if (cErr) {
+            this.lastStatus = readst()
+            this.lastErr = IoError.CLOSE
+            return false
+        }
+        return true
+    }
+
+    fun isOpen(): bool {
+        return this.opened
+    }
+
+    fun isEof(): bool {
+        return this.eofReached
+    }
+
+    fun status(): IoStatus {
+        return this.lastStatus
+    }
+
+    fun error(): IoError {
+        return this.lastErr
+    }
+
+    fun clearError() {
+        this.lastErr = IoError.OK
+        this.lastStatus = IoStatus.OK
+    }
+
+    fun resetEof() {
+        this.eofReached = false
+    }
+
+    fun readByte(): word {
+        if (!this.opened) {
+            this.lastErr = IoError.NOT_OPEN
+            return -1
+        }
+        if (this.streamMode == StreamMode.WRITE) {
+            this.lastErr = IoError.NOT_INPUT
+            return -1
+        }
+        if (!this.beginInput()) {
+            return -1
+        }
+        val ch: word = this.readKernalByte()
+        clrchn()
+        return ch
+    }
+
+    fun writeByte(b: ubyte): bool {
+        if (!this.opened) {
+            this.lastErr = IoError.NOT_OPEN
+            return false
+        }
+        if (this.streamMode == StreamMode.READ) {
+            this.lastErr = IoError.NOT_OUTPUT
+            return false
+        }
+        if (!this.beginOutput()) {
+            return false
+        }
+        val ok: bool = this.writeKernalByte(b)
+        clrchn()
+        if (!ok) {
+            return false
+        }
+        // Writing on a bidirectional channel starts a new response phase.
+        this.eofReached = false
+        return true
+    }
+
+    fun mode(): StreamMode {
+        return this.streamMode
+    }
 
     fun readBytes(var buf: ubyte[], maxLen: uword): uword {
         if (maxLen == 0 || !this.checkReadable()) {
@@ -374,6 +460,16 @@ impl File {
         }
         clrchn()
         return count
+    }
+
+    fun readDelimited(
+        var buf: ubyte[],
+        maxLen: uword,
+        stopCrLf: bool,
+        hasDelim: bool,
+        delim: ubyte
+    ): uword {
+        return this.readFileDelimited(buf, maxLen, stopCrLf, hasDelim, delim)
     }
 
     fun readString(var buf: ubyte[], maxLen: uword): uword {
@@ -463,7 +559,7 @@ impl File {
         return count
     }
 
-    fun writeString(text: ubyte[], maxLen: uword = 0xffff): uword {
+    fun writeString(text: ubyte[], maxLen: uword): uword {
         if (!this.checkWritable()) {
             return 0
         }
@@ -487,7 +583,7 @@ impl File {
         return count
     }
 
-    fun writeLine(text: ubyte[], maxLen: uword = 0xffff, crLf: bool = false): uword {
+    fun writeLine(text: ubyte[], maxLen: uword, crLf: bool): uword {
         if (!this.checkWritable()) {
             return 0
         }
@@ -504,92 +600,6 @@ impl File {
             count++
         }
         return this.finishKernalLine(count, ok, crLf)
-    }
-}
-
-impl File : Stream {
-    fun close(): bool {
-        if (!this.opened) {
-            return true
-        }
-        clrchn()
-        val cErr: bool = close(this.lfn)
-        this.opened = false
-        this.lfn = 0
-        if (cErr) {
-            this.lastStatus = readst()
-            this.lastErr = IoError.CLOSE
-            return false
-        }
-        return true
-    }
-
-    fun isOpen(): bool {
-        return this.opened
-    }
-
-    fun isEof(): bool {
-        return this.eofReached
-    }
-
-    fun status(): IoStatus {
-        return this.lastStatus
-    }
-
-    fun error(): IoError {
-        return this.lastErr
-    }
-
-    fun clearError() {
-        this.lastErr = IoError.OK
-        this.lastStatus = IoStatus.OK
-    }
-
-    fun resetEof() {
-        this.eofReached = false
-    }
-
-    fun readByte(): word {
-        if (!this.opened) {
-            this.lastErr = IoError.NOT_OPEN
-            return -1
-        }
-        if (this.streamMode == StreamMode.WRITE) {
-            this.lastErr = IoError.NOT_INPUT
-            return -1
-        }
-        if (!this.beginInput()) {
-            return -1
-        }
-        val ch: word = this.readKernalByte()
-        clrchn()
-        return ch
-    }
-
-    fun writeByte(b: ubyte): bool {
-        if (!this.opened) {
-            this.lastErr = IoError.NOT_OPEN
-            return false
-        }
-        if (this.streamMode == StreamMode.READ) {
-            this.lastErr = IoError.NOT_OUTPUT
-            return false
-        }
-        if (!this.beginOutput()) {
-            return false
-        }
-        val ok: bool = this.writeKernalByte(b)
-        clrchn()
-        if (!ok) {
-            return false
-        }
-        // Writing on a bidirectional channel starts a new response phase.
-        this.eofReached = false
-        return true
-    }
-
-    fun mode(): StreamMode {
-        return this.streamMode
     }
 }
 

@@ -19,6 +19,10 @@ import pl.qus.wolin.sema.WolinType
  */
 internal fun copyBody(stmts: List<Stmt>): List<Stmt> = stmts.map { copyStmt(it, emptyMap()) }
 
+/** Deep copy of [stmts] replacing every `this` expression with a reference to [selfName]. */
+internal fun copyBodyReplacingThis(stmts: List<Stmt>, selfName: String): List<Stmt> =
+    stmts.map { copyStmt(it, emptyMap(), selfName) }
+
 internal fun substituteFunDecl(
     decl: FunDecl,
     typeMap: Map<String, WolinType>,
@@ -85,22 +89,22 @@ private fun copyType(t: WolinType, typeMap: Map<String, WolinType> = emptyMap())
     paramModes = t.paramModes.toList(),
 )
 
-private fun copyEntry(e: WhenEntry, typeMap: Map<String, WolinType>): WhenEntry = WhenEntry(
-    conditions = e.conditions.map { copyExpr(it, typeMap) },
-    body = e.body.map { copyStmt(it, typeMap) },
+private fun copyEntry(e: WhenEntry, typeMap: Map<String, WolinType>, replaceThis: String? = null): WhenEntry = WhenEntry(
+    conditions = e.conditions.map { copyExpr(it, typeMap, replaceThis) },
+    body = e.body.map { copyStmt(it, typeMap, replaceThis) },
     isElse = e.isElse,
 )
 
-private fun copyStmt(s: Stmt, typeMap: Map<String, WolinType>): Stmt = when (s) {
+private fun copyStmt(s: Stmt, typeMap: Map<String, WolinType>, replaceThis: String? = null): Stmt = when (s) {
     is LocalDecl -> {
         val subType = substituteType(s.type, typeMap)
         LocalDecl(
             name = s.name,
             type = subType,
-            init = s.init?.let { copyExpr(it, typeMap) },
+            init = s.init?.let { copyExpr(it, typeMap, replaceThis) },
             isVal = s.isVal,
             location = (s.location as? DynamicAddress)?.let {
-                DynamicAddress(copyExpr(it.expr, typeMap), subType.kind == TypeKind.ARRAY)
+                DynamicAddress(copyExpr(it.expr, typeMap, replaceThis), subType.kind == TypeKind.ARRAY)
             } ?: s.location,
             declaredType = s.declaredType?.let { substituteType(it, typeMap) },
             line = s.line,
@@ -108,32 +112,32 @@ private fun copyStmt(s: Stmt, typeMap: Map<String, WolinType>): Stmt = when (s) 
             isVolatile = s.isVolatile,
         )
     }
-    is ExprStmt -> ExprStmt(copyExpr(s.expr, typeMap))
-    is IfStmt -> IfStmt(copyExpr(s.cond, typeMap), s.then.map { copyStmt(it, typeMap) }, s.otherwise.map { copyStmt(it, typeMap) })
-    is WhileStmt -> WhileStmt(copyExpr(s.cond, typeMap), s.body.map { copyStmt(it, typeMap) }, s.isDoWhile)
+    is ExprStmt -> ExprStmt(copyExpr(s.expr, typeMap, replaceThis))
+    is IfStmt -> IfStmt(copyExpr(s.cond, typeMap, replaceThis), s.then.map { copyStmt(it, typeMap, replaceThis) }, s.otherwise.map { copyStmt(it, typeMap, replaceThis) })
+    is WhileStmt -> WhileStmt(copyExpr(s.cond, typeMap, replaceThis), s.body.map { copyStmt(it, typeMap, replaceThis) }, s.isDoWhile)
     is ForStmt -> ForStmt(
         varName = s.varName,
         declaredType = s.declaredType?.let { substituteType(it, typeMap) },
-        start = copyExpr(s.start, typeMap),
-        end = copyExpr(s.end, typeMap),
-        step = s.step?.let { copyExpr(it, typeMap) },
+        start = copyExpr(s.start, typeMap, replaceThis),
+        end = copyExpr(s.end, typeMap, replaceThis),
+        step = s.step?.let { copyExpr(it, typeMap, replaceThis) },
         kind = s.kind,
-        body = s.body.map { copyStmt(it, typeMap) },
+        body = s.body.map { copyStmt(it, typeMap, replaceThis) },
         line = s.line,
         varLocation = s.varLocation,
     )
     is BreakStmt -> s
     is ContinueStmt -> s
-    is ReturnStmt -> ReturnStmt(s.value?.let { copyExpr(it, typeMap) })
+    is ReturnStmt -> ReturnStmt(s.value?.let { copyExpr(it, typeMap, replaceThis) })
     is ReturnAtStmt -> s
     is LabelStmt -> s
-    is DeferStmt -> DeferStmt(s.body.map { copyStmt(it, typeMap) }, s.line)
-    is BlockStmt -> BlockStmt(s.body.map { copyStmt(it, typeMap) })
-    is WhenStmt -> WhenStmt(s.subject?.let { copyExpr(it, typeMap) }, s.entries.map { copyEntry(it, typeMap) })
-    is WhenEntry -> copyEntry(s, typeMap)
+    is DeferStmt -> DeferStmt(s.body.map { copyStmt(it, typeMap, replaceThis) }, s.line)
+    is BlockStmt -> BlockStmt(s.body.map { copyStmt(it, typeMap, replaceThis) })
+    is WhenStmt -> WhenStmt(s.subject?.let { copyExpr(it, typeMap, replaceThis) }, s.entries.map { copyEntry(it, typeMap, replaceThis) })
+    is WhenEntry -> copyEntry(s, typeMap, replaceThis)
 }
 
-private fun copyExpr(e: Expr, typeMap: Map<String, WolinType>): Expr = when (e) {
+private fun copyExpr(e: Expr, typeMap: Map<String, WolinType>, replaceThis: String? = null): Expr = when (e) {
     is IntLit -> IntLit(e.value, substituteType(e.type, typeMap))
     is RealLit -> RealLit(e.value, substituteType(e.type, typeMap))
     is BoolLit -> BoolLit(e.value, substituteType(e.type, typeMap))
@@ -143,48 +147,48 @@ private fun copyExpr(e: Expr, typeMap: Map<String, WolinType>): Expr = when (e) 
         parts = e.parts.map { part ->
             when (part) {
                 is Ast.StringTemplate.Literal -> Ast.StringTemplate.Literal(part.bytes)
-                is Ast.StringTemplate.Value -> Ast.StringTemplate.Value(copyExpr(part.expr, typeMap))
+                is Ast.StringTemplate.Value -> Ast.StringTemplate.Value(copyExpr(part.expr, typeMap, replaceThis))
             }
         },
         type = substituteType(e.type, typeMap),
     )
     is VarRef -> VarRef(e.name, substituteType(e.type, typeMap))
-    is UnaryOp -> UnaryOp(e.op, copyExpr(e.operand, typeMap), substituteType(e.type, typeMap), e.prefix)
-    is BinaryOp -> BinaryOp(e.op, copyExpr(e.left, typeMap), copyExpr(e.right, typeMap), substituteType(e.type, typeMap))
+    is UnaryOp -> UnaryOp(e.op, copyExpr(e.operand, typeMap, replaceThis), substituteType(e.type, typeMap), e.prefix)
+    is BinaryOp -> BinaryOp(e.op, copyExpr(e.left, typeMap, replaceThis), copyExpr(e.right, typeMap, replaceThis), substituteType(e.type, typeMap))
     is Call -> Call(
-        copyExpr(e.callee, typeMap),
-        e.args.map { copyExpr(it, typeMap) },
+        copyExpr(e.callee, typeMap, replaceThis),
+        e.args.map { copyExpr(it, typeMap, replaceThis) },
         substituteType(e.type, typeMap),
         e.line,
         e.typeArgs.map { substituteType(it, typeMap) },
         e.argNames.toList(),
         e.trailingLambdaCount,
     )
-    is ThisRef -> ThisRef(substituteType(e.type, typeMap))
-    is MemberAccess -> MemberAccess(copyExpr(e.receiver, typeMap), e.name, substituteType(e.type, typeMap))
-    is Assign -> Assign(copyExpr(e.target, typeMap), copyExpr(e.value, typeMap), substituteType(e.type, typeMap), e.op)
-    is FunctionLit -> FunctionLit(e.params, e.body.map { copyStmt(it, typeMap) }, substituteType(e.type, typeMap))
+    is ThisRef -> if (replaceThis != null) VarRef(replaceThis, substituteType(e.type, typeMap)) else ThisRef(substituteType(e.type, typeMap))
+    is MemberAccess -> MemberAccess(copyExpr(e.receiver, typeMap, replaceThis), e.name, substituteType(e.type, typeMap))
+    is Assign -> Assign(copyExpr(e.target, typeMap, replaceThis), copyExpr(e.value, typeMap, replaceThis), substituteType(e.type, typeMap), e.op)
+    is FunctionLit -> FunctionLit(e.params, e.body.map { copyStmt(it, typeMap, replaceThis) }, substituteType(e.type, typeMap))
     is IfExpr -> IfExpr(
-        copyExpr(e.cond, typeMap),
-        e.then.map { copyStmt(it, typeMap) },
-        e.otherwise.map { copyStmt(it, typeMap) },
+        copyExpr(e.cond, typeMap, replaceThis),
+        e.then.map { copyStmt(it, typeMap, replaceThis) },
+        e.otherwise.map { copyStmt(it, typeMap, replaceThis) },
         substituteType(e.type, typeMap),
     )
     is WhenExpr -> WhenExpr(
-        e.subject?.let { copyExpr(it, typeMap) },
-        e.entries.map { copyEntry(it, typeMap) },
+        e.subject?.let { copyExpr(it, typeMap, replaceThis) },
+        e.entries.map { copyEntry(it, typeMap, replaceThis) },
         substituteType(e.type, typeMap),
     )
-    is ArrayAccess -> ArrayAccess(copyExpr(e.array, typeMap), copyExpr(e.index, typeMap), substituteType(e.type, typeMap))
-    is ArrayLiteral -> ArrayLiteral(e.elements.map { copyExpr(it, typeMap) }, substituteType(e.type, typeMap), e.isIncbin)
-    is Convert -> Convert(copyExpr(e.value, typeMap), substituteType(e.to, typeMap), substituteType(e.type, typeMap))
+    is ArrayAccess -> ArrayAccess(copyExpr(e.array, typeMap, replaceThis), copyExpr(e.index, typeMap, replaceThis), substituteType(e.type, typeMap))
+    is ArrayLiteral -> ArrayLiteral(e.elements.map { copyExpr(it, typeMap, replaceThis) }, substituteType(e.type, typeMap), e.isIncbin)
+    is Convert -> Convert(copyExpr(e.value, typeMap, replaceThis), substituteType(e.to, typeMap), substituteType(e.type, typeMap))
     is NullLit -> NullLit(substituteType(e.type, typeMap))
-    is AsmExpr -> AsmExpr(e.template, e.constraints, e.args.map { copyExpr(it, typeMap) }, substituteType(e.type, typeMap))
-    is AddrOf -> AddrOf(copyExpr(e.target, typeMap), substituteType(e.type, typeMap))
-    is SliceExpr -> SliceExpr(copyExpr(e.array, typeMap), copyExpr(e.offset, typeMap), substituteType(e.type, typeMap))
-    is StrBytesExpr -> StrBytesExpr(copyExpr(e.value, typeMap), substituteType(e.type, typeMap))
-    is RotateExpr -> RotateExpr(e.left, copyExpr(e.value, typeMap), e.count?.let { copyExpr(it, typeMap) }, substituteType(e.type, typeMap))
-    is JoinWordsExpr -> JoinWordsExpr(copyExpr(e.hi, typeMap), copyExpr(e.lo, typeMap), substituteType(e.targetType, typeMap), substituteType(e.type, typeMap))
-    is SizeOfExpr -> SizeOfExpr(e.targetType?.let { substituteType(it, typeMap) }, e.targetExpr?.let { copyExpr(it, typeMap) }, substituteType(e.type, typeMap), e.line)
-    is FreeClosureExpr -> FreeClosureExpr(copyExpr(e.target, typeMap), substituteType(e.type, typeMap), e.line)
+    is AsmExpr -> AsmExpr(e.template, e.constraints, e.args.map { copyExpr(it, typeMap, replaceThis) }, substituteType(e.type, typeMap))
+    is AddrOf -> AddrOf(copyExpr(e.target, typeMap, replaceThis), substituteType(e.type, typeMap))
+    is SliceExpr -> SliceExpr(copyExpr(e.array, typeMap, replaceThis), copyExpr(e.offset, typeMap, replaceThis), substituteType(e.type, typeMap))
+    is StrBytesExpr -> StrBytesExpr(copyExpr(e.value, typeMap, replaceThis), substituteType(e.type, typeMap))
+    is RotateExpr -> RotateExpr(e.left, copyExpr(e.value, typeMap, replaceThis), e.count?.let { copyExpr(it, typeMap, replaceThis) }, substituteType(e.type, typeMap))
+    is JoinWordsExpr -> JoinWordsExpr(copyExpr(e.hi, typeMap, replaceThis), copyExpr(e.lo, typeMap, replaceThis), substituteType(e.targetType, typeMap), substituteType(e.type, typeMap))
+    is SizeOfExpr -> SizeOfExpr(e.targetType?.let { substituteType(it, typeMap) }, e.targetExpr?.let { copyExpr(it, typeMap, replaceThis) }, substituteType(e.type, typeMap), e.line)
+    is FreeClosureExpr -> FreeClosureExpr(copyExpr(e.target, typeMap, replaceThis), substituteType(e.type, typeMap), e.line)
 }

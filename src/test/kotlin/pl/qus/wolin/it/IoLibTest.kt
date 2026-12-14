@@ -85,11 +85,11 @@ class IoLibTest {
                 }
 
                 fun writeViaTrait(w: Stream): uword {
-                    return writeString(w, "$longChunk")
+                    return w.writeString("$longChunk")
                 }
 
                 fun readViaTrait(r: Stream, var buf: ubyte[], maxLen: uword): uword {
-                    return readString(r, buf, maxLen)
+                    return r.readString(buf, maxLen)
                 }
             """.trimIndent(),
             mainBody = """
@@ -103,7 +103,7 @@ class IoLibTest {
                 val io: Stream = dst
                 out[0] = if (io.isOpen()) 1 else 0
                 out[1] = if (io.isEof()) 1 else 0
-                out[2] = if (hasError(io)) 1 else 0
+                out[2] = if (io.hasError()) 1 else 0
                 out[3] = readScratch[0]
                 out[4] = readScratch[309]
                 out[5] = readScratch[310]
@@ -142,22 +142,22 @@ class IoLibTest {
             """.trimIndent(),
             mainBody = """
                 ms.attach(addrOf(raw), 16)
-                val w1: uword = writeLine(ms, "k:val")
-                val w2: uword = writeLine(ms, "xy", crLf = true)
+                val w1: uword = ms.writeLine("k:val")
+                val w2: uword = ms.writeLine("xy", crLf = true)
                 val okZero: bool = ms.writeByte(0)
                 val okEnd: bool = ms.writeByte(42)
                 ms.rewind()
 
                 var r: Stream = ms
-                val nKey: uword = readUntil(r, lineBuf, 16, ':')
+                val nKey: uword = r.readUntil(lineBuf, 16, ':')
                 out[0] = lineBuf[0]
                 out[1] = lineBuf[1]
-                val nVal: uword = readLine(r, lineBuf, 16)
+                val nVal: uword = r.readLine(lineBuf, 16)
                 out[2] = lineBuf[0]
                 out[3] = lineBuf[2]
                 out[4] = lineBuf[3]
-                val nCrLf: uword = readLine(r, lineBuf, 16)
-                val skippedLf: uword = skip(r, 1)
+                val nCrLf: uword = r.readLine(lineBuf, 16)
+                val skippedLf: uword = r.skip(1)
                 val bZero: word = r.readByte()
                 val bEnd: word = r.readByte()
                 val bEof: word = r.readByte()
@@ -176,11 +176,11 @@ class IoLibTest {
 
                 // Capacity overflow sets IoError.FULL and clearError clears it
                 ms.reset()
-                var fullCount: uword = writeString(ms, "0123456789abcdefX")
+                var fullCount: uword = ms.writeString("0123456789abcdefX")
                 putWord(23, fullCount)
                 out[25] = ms.error()
                 ms.clearError()
-                out[26] = if (hasError(ms)) 1 else 0
+                out[26] = if (ms.hasError()) 1 else 0
             """.trimIndent(),
         )
         assertEquals(0x4B, byteAt(mem, 0)) // 'k'
@@ -239,7 +239,7 @@ class IoLibTest {
                 var io: Stream = f
                 buf[0] = 99
                 val b: word = io.readByte()
-                val n: uword = readLine(io, buf, 16)
+                val n: uword = io.readLine(buf, 16)
                 out[7] = if (b < 0 && n == 0 && buf[0] == 0) 1 else 0
                 out[8] = io.error()
                 out[9] = if (io.writeByte(65)) 1 else 0

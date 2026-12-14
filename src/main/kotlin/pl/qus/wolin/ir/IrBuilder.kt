@@ -229,7 +229,11 @@ class IrBuilder {
 
     /** Emits a call and returns the SSA name of its result. */
     fun call(retType: IrType, target: String, args: List<IrValue>): IrValue =
-        emitCall(retType, target, args)
+        emitCall(retType, target, args, tail = false)
+
+    /** Emits a `tail call` (eligible for sibling-call / `jmp` lowering) and returns its result. */
+    fun tailCall(retType: IrType, target: String, args: List<IrValue>): IrValue =
+        emitCall(retType, target, args, tail = true)
 
     /** The whole module text: every function, in the order they were opened. */
     fun render(): String {
@@ -287,8 +291,9 @@ class IrBuilder {
 
     private fun requireFunction(): Function = open ?: throw IllegalStateException("no function is open")
 
-    private fun emitCall(type: IrType, target: String, args: List<IrValue>): IrValue {
-        val text = "call ${type.llvmName()} ${renderTarget(target)}(${renderArgs(args)})"
+    private fun emitCall(type: IrType, target: String, args: List<IrValue>, tail: Boolean = false): IrValue {
+        val prefix = if (tail) "tail call" else "call"
+        val text = "$prefix ${type.llvmName()} ${renderTarget(target)}(${renderArgs(args)})"
         return if (type == IrType.Void) instr(IrType.Void, text) else instr(type, text)
     }
 
