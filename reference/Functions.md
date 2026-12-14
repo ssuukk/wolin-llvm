@@ -35,14 +35,21 @@ noinline fun heavy(x: ubyte): ubyte { return x * 3 }
   `inline fun` parameter type, and `fun peek(e: T^)` /
   `fun damage(var e: T^)` on ordinary functions and methods. `T^` is not a
   first-class type: no local, field, global, or return value may have it.
-  A call passes an lvalue (local, field, array element, `^expr` view, or
-  `own T`), which the body sees as storage of the instantiated type — no copy
-  is made. Elements seen through `val T^` are read-only; `var T^` requires
-  writable storage, so a `val` struct root, a `val` field, or a read-only view
-  is rejected (`Cannot pass val ... to mutable var view parameter`). A `val`
-  binding of an `own T` is accepted: the handle is immutable, the object is
-  not. See *Owning pointers (`own T`), borrows (`T^`), and `Drop`* for
-  auto-borrow rules.
+  A call passes an lvalue (local, field, array element, `^expr` view, `own T`,
+  or an owner field/element lvalue such as `holder.child` or `kids[i]`),
+  which the body sees as storage of the instantiated type — no copy is made.
+  Elements seen through `val T^` are read-only; `var T^` requires writable
+  storage, so a `val` struct root, a `val` field, or a read-only view is
+  rejected (`Cannot pass val ... to mutable var view parameter`). A `val`
+  binding of an `own T` or owner field/element is accepted: the handle is
+  immutable, the object is not. Owning arrays are not valid parameter or
+  return types (only local variables and struct fields). See *Owning pointers
+  (`own T`), borrows (`T^`), and `Drop`* for auto-borrow rules.
+- A struct parameter containing owner fields is its caller's storage passed by
+  reference, not a copy or a move: the caller keeps ownership and drops the
+  contained owners at its scope exit. A `var` struct parameter may assign or
+  replace owner fields (dropping the old handle); moving out of an owner field
+  through a read-only struct parameter is rejected.
 - A capturing closure that captures a `T^` view cannot escape its borrow
   scope, and `this` cannot be captured by a non-inlined escaping closure.
 - `sizeOf<T>()` and `sizeOf(expr)` yield a compile-time `uword` byte size

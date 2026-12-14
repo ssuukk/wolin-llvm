@@ -119,16 +119,21 @@ Errors are `SemaException`s with a message that names the problem:
 | `For loop variable must have an integer type, not X` / `For loop variable cannot have a fixed address` | non-integer, nullable, or `^addr` type on a `for` loop variable |
 | `For loop step must be positive` | constant `step <= 0` in a `for` loop |
 | `An own local declaration requires an initializer` | an `own` local declaration without `= ...` |
-| `own T must be bound to a local variable` | an owner used as a temporary: member access on a call, statement position, an `if`/loop body tail, or a `when` subject |
+| `own T must be bound to a local variable` | an owner used as a temporary: member access/method call on a call, statement position, an `if`/loop body tail, or a `when` subject |
 | `own T must come from a call or a variable move` | a composed `if`/`when` owner value, a block tail, or another non-call, non-variable move source |
-| `own T has no Drop impl` | `own T` where `T` has no visible `impl T : Drop` |
+| `own T has no Drop impl` | an `own T`, owner field, or owner-array element where `T` has no visible `impl T : Drop` |
 | `use of moved value X` / `X may have been moved` | an owner used after a move, or after a branch join or loop back edge that may have moved it |
 | `cannot move X while it is borrowed` | moving an owner through a later argument or an inlined lambda body while a call borrows it |
 | `Operator == is not defined for own values` / `Operator != is not defined for own values` | comparing two owners, directly or as temporaries |
-| `own T is not allowed in struct fields` / `own T is not allowed in arrays` / `own T is not allowed in globals` / `own T is not allowed in non-inlined closures` / `own T is not allowed in non-inlined function types` / `own T is not allowed in an interrupt handler` | an `own` in a v1-unsupported position |
-| `Nested own type is not allowed` / `own T cannot be nullable` / `own T cannot have an explicit address` | invalid owner type form |
+| `own T is not allowed in globals` / `own T is not allowed in non-inlined closures` / `own T is not allowed in non-inlined function types` / `own T is not allowed in an interrupt handler` / `own T is not allowed in volatile storage` / `own T is not allowed in array views` | an `own` (or owning struct/array) in an unsupported position |
+| `own T arrays are only allowed as local variables or struct fields` | an owning array used as a parameter, return, trait method, or slice view |
+| `own T field X must be var` / `Struct field X of own type cannot have an initialiser` | invalid owner field declaration |
+| `Struct X contains itself through own` | a direct or mutual ownership cycle (no finite inline cleanup) |
+| `Cannot assign an owning array; assign elements instead` | whole-array assignment of an array containing owners |
+| `Cannot move from val X` / `Cannot move from val field X` | moving an owner out of a `val` struct root or `val` field |
+| `Nested own type is not allowed` / `own T cannot be nullable` / `own T cannot have an explicit address` | invalid owner type form (fixed/CPU addresses reject; `T^expr` borrow views are allowed) |
 | `own T requires wolin.heapFree` | an `own T` program whose scope does not see the heap module's `heapFree` |
 | `ownFromUword is only available in package wolin` | user code calling the owner bridge |
 | `heap allocation is not allowed in an interrupt handler` | direct or transitive call to a non-external function that reaches heap allocation, heap free, owner drop, or closure-environment allocation from an `interrupt fun`; indirect calls through function values or `uword` addresses are not analysed |
-| `Borrow argument must be an owned variable, not a temporary owner` / `Borrow argument must be a variable, field, or array element` | a temporary owner or non-lvalue passed to a `T^` parameter |
-| `Cannot pass val ... to mutable var view parameter` | a `val` struct root, `val` field, or read-only view passed to `var T^`; a `val` owner binding is accepted |
+| `Borrow argument must be an owned variable, not a temporary owner` / `Borrow argument must be a variable, field, or array element` | a temporary owner or non-lvalue passed to a `T^` parameter; owner field/element lvalues are accepted |
+| `Cannot pass val ... to mutable var view parameter` | a `val` struct root, `val` field, or read-only view passed to `var T^` for non-owner storage; a `val` owner binding or owner field/element is accepted |

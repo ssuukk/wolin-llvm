@@ -12,9 +12,10 @@ catalogue in `UnsupportedTest`, and a code audit of 2026-11-15.
 - [ ] **Reference counting (`Rc<T>`)** — shared ownership as a separate
       library/type for the cases a single owner cannot express. Cycles and
       the refcount header cost are out of scope for `own T`.
-- [ ] **`own T` in struct fields and arrays** — move-only outer structs,
-      including drop recursion for nested owners. `own` is local/parameter/
-      return-only in v1.
+- [x] **`own T` in struct fields and arrays** — move-only outer structs,
+      including drop recursion for nested owners. `own` now also lives in
+      `var` struct fields and local arrays; globals and recursive ownership
+      are rejected.
 - [ ] **REU-backed owners (`reuOwn T`)** — ownership for `stdlib/wolin/reu_heap.kt`
       objects, with pin/unpin on borrow. `reuAlloc` still returns `udword`.
 - [ ] **Nullable owners (`own T?`)** — recoverable OOM. v1 treats a zero

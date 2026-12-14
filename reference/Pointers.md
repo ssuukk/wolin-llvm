@@ -2,6 +2,8 @@
 
 `own T` is a 2-byte owning pointer to a heap-allocated struct. It has a single
 owner, moves instead of copying, and is released automatically at scope exit.
+Owners can also live in struct fields and local arrays, where the compiler
+recursively drops them.
 
 ```kotlin
 package app
@@ -10,6 +12,11 @@ import wolin.*
 struct Entity {
     var id: ubyte
     var hp: ubyte
+}
+
+struct Squad {
+    var leader: own Entity          // owning struct field
+    var members: own Entity[ubyte, 4] // array of owner handles
 }
 
 impl Entity : Drop {
@@ -35,58 +42,106 @@ fun main() {
 **Declaration and use:**
 
 - `own T` is a scalar type stored in a 2-byte slot. `T` must be a struct with
-  a visible `impl T : Drop`; scalars, arrays, traits, slices, type parameters,
-  nested `own own T`, `own T?`, and an explicit `^addr` are rejected.
+  a visible `impl T : Drop`; scalars, traits, slices, type parameters, nested
+  `own own T`, `own T?`, and an explicit fixed/CPU address are rejected.
+- `own` binds to the element type: `own T[N]` is an array of `N` owner
+  handles, and `own T[ubyte, 4]` is the same with an explicit index type and
+  length. Owning an array (`own` of an array) cannot be spelled.
 - An `own` local requires an initializer; there is no uninitialized form.
-  `own` is allowed on local declarations, parameters, and return types only.
+  Owner fields have no initializer either — they start as a null handle.
 - `val e: own T` makes the handle binding immutable, not the object:
   `e.field = ...` is allowed. `var e: own T` may be reassigned: the
   right-hand side is evaluated first, then the old object is dropped, then
   the new handle is stored.
-- `e.field`, nested field access, and `e.method()` load the owned pointer as
-  the receiver address. The handle itself is not a value: it cannot be
-  printed, compared, stored, or passed to a `uword` parameter, and there is
-  no implicit conversion between `own T` and `uword`.
-- `heapNew<T> { v -> ... }` returns `own T`. `__ownFromUword<T>(addr)` is the
-  package-private bridge from a raw address to an owner; it is callable only
-  from package `wolin`.
+- `e.field`, nested field access, `e.method()`, and access through an owner
+  field (`s.leader.hp`, `s.members[i].hp`) load the handle as the receiver
+  address. The handle itself is not a value: it cannot be printed, compared,
+  stored, or passed to a `uword` parameter, and there is no implicit
+  conversion between `own T` and `uword`.
+- `heapNew<T> { v -> ... }` returns `own T` from a zeroed block.
+  `heapAllocFor<T>()` also returns a zeroed block; plain `heapAlloc` is
+  unzeroed. `__ownFromUword<T>(addr)` is the package-private bridge from a raw
+  address to an owner; it is callable only from package `wolin`.
+
+**Owning struct fields and arrays:**
+
+- Struct fields may be `own T` or `own T[N]` (and nested structs/arrays that
+  contain owners). They must be `var` and cannot have an initializer.
+  `struct Node { var next: own Node }` is rejected (`Struct Node contains
+  itself through own`); self/mutual ownership cycles have no finite inline
+  drop.
+- A local struct contains owners when it directly owns, nests, or holds an
+  array of owning structs. At declaration every owner handle slot is zeroed
+  (null) before field defaults and initializers run. Arrays of owners and
+  struct arrays with owner fields are stack storage.
+- Array list initialisers for `own T[N]` move each listed expression in and
+  leave the rest null:
+  `var kids: own Entity[ubyte, 3] = [make(), make()]`. Local struct-array
+  positional lists may move `own` field values in the same way:
+  `var squads: Squad[ubyte, 2] = [[make(), []]]`.
+- Assigning an owner field or element (`s.leader = make()`,
+  `kids[0] = make()`) evaluates the target and then the right-hand side,
+  drops the old handle, and stores the new one. Returning or binding an owner
+  field/element out (`val c: own Entity = s.leader`, `kids[1]`, passing to an
+  `own T` parameter) moves it and zeroes the source slot.
+- Moving or assigning out of a `val` struct root or `val` field is rejected.
+  Borrowing the pointee through a `val` binding is allowed (`hpOf(s.leader)`),
+  because the handle is immutable but the object is not.
+- An owning struct cannot be copied or assigned as a whole (structs are not
+  first-class); passing it to a struct parameter or borrow remains a pointer
+  borrow. Owning arrays are storage-only: whole-array assignment, parameters,
+  returns, trait methods, and slices are rejected.
+- `own` fields/arrays are not allowed in globals, fixed/dynamic-address or
+  volatile storage, `const`, interrupt handlers, trait values, non-inlined
+  closures, or non-inlined function types. A `T^expr` dynamic view of an
+  owning struct (as used inside `heapNew`/`heapRead`/`heapWrite`) is a borrow
+  view and registers no automatic cleanup.
 
 **Moves:**
 
 - Moving copies the 2-byte handle and writes `0` into the source. Moves happen
-  on initialization from an `own` expression, assignment, `return`, and
-  passing to an `own T` parameter.
+  on initialization from an `own` expression, assignment, `return`, passing
+  to an `own T` parameter, and moving out of an owner field/element.
 - Passing to a `T^` or `var T^` parameter borrows instead of moving.
 - An owner must be bound to a local declaration or consumed by one of those
   moves. A temporary (`make().hp`), a statement-position call, a branch or
   loop tail, and a composed `if`/`when` owner selection are rejected
   (`own T must be bound to a local variable`, `own T must come from a call or
   a variable move`).
-- The checker tracks each owner's state: `OWNED`, `MOVED`, `MAYBE_MOVED`.
-  Using an owner after a move (`use of moved value e`) or after a branch join
-  or loop back edge (`e may have been moved`) is a compile error. The check is
-  best-effort; runtime correctness never depends on it, because every drop
-  tests the null handle. Dereferencing a zeroed handle is a fault, as with any
-  unsafe pointer. A move after a `defer` body captured a borrow can leave the
-  defer dereferencing a zero or moved handle, because the body runs later than
-  the borrow check.
+- The checker tracks each named owner's state: `OWNED`, `MOVED`,
+  `MAYBE_MOVED`. Using an owner after a move (`use of moved value e`) or
+  after a branch join or loop back edge (`e may have been moved`) is a
+  compile error. The check is best-effort; moving out of a field or array
+  element relies on runtime nulling (a second move/drop sees null;
+  dereferencing a zeroed handle faults, as with any unsafe pointer). A move
+  after a `defer` body captured a borrow can leave the defer dereferencing a
+  zero or moved handle, because the body runs later than the borrow check.
 
 **`Drop` and exit order:**
 
-- `impl T : Drop { fun drop() { ... } }` is required. `Drop` is declared in
-  `../stdlib/wolin/heap.kt`. The compiler resolves the concrete impl statically
-  and emits a direct call to `T.drop`, never a vtable call.
-- At every scope exit the compiler emits a null test, then `drop()`, then
-  `heapFree(handle)`. Exits include fallthrough, `return`, `break`,
-  `continue`, labelled jumps, and a non-local `return` through an inlined
-  lambda or higher-order `inline fun`.
+- `impl T : Drop { fun drop() { ... } }` is required for every owned struct
+  type, including owner field and array element types. `Drop` is declared in
+  `../stdlib/wolin/heap.kt`. The compiler resolves the concrete impl
+  statically and emits a direct call to `T.drop`, never a vtable call.
+- Releasing one `own T` handle emits: a null test, `T.drop()`, recursive drop
+  of `T`'s own fields/array elements in reverse declaration/element order,
+  then `heapFree(handle)`. The user `drop` body runs while fields are still
+  live and must not free the block or nested owners itself.
+- A local struct or array containing owners registers one aggregate cleanup
+  at declaration. On scope exit it walks fields in reverse declaration order
+  (and array elements last-to-first through a counted loop), null-testing each
+  handle, calling `Drop.drop()`, recursing into nested owners, and freeing.
+  Stack structs do not call their own user `Drop`; only contained owner
+  handles do.
 - Drop uses the same LIFO stack as `defer`, interleaved by declaration order.
   The return expression is evaluated before any cleanup runs. In the sequence
   `own a`, `defer { d1 }`, `own b`, exit runs `drop(b)`, `d1`, `drop(a)`.
+- Exits include fallthrough, `return`, `break`, `continue`, labelled jumps,
+  and a non-local `return` through an inlined lambda or higher-order
+  `inline fun`.
 - A moved-from handle is zeroed, so its drop is a no-op and a block cannot be
-  freed twice. The `drop` body runs while the fields are still live, must not
-  free the block itself, and must not allocate; the compiler frees the block
-  after `drop` returns.
+  freed twice. Local declarations zero owner slots before defaults and
+  initializers, and `heapNew`/`heapAllocFor` zero their block before the body.
 
 **Borrows (`T^`, `var T^`):**
 
@@ -104,12 +159,14 @@ fun main() {
 }
 ```
 
-- Auto-borrow works from an `own T`, a struct lvalue, a field, an array
-  element, and a dynamic view. `var T^` requires writable storage: a `val`
-  struct root, a `val` field, or a read-only view is rejected
-  (`Cannot pass val ... to mutable var view parameter`), while a `val`
-  binding of an `own T` is accepted because the handle is immutable but the
-  object is not. Non-lvalues and temporary owners are rejected.
+- Auto-borrow works from an `own T`, a struct lvalue, an owner field or array
+  element (`hpOf(s.leader)`, `damage(kids[0], 1)`), a field, an array element,
+  and a dynamic view. `var T^` requires writable storage: a `val` struct
+  root, a `val` field, or a read-only view is rejected for non-owner storage
+  (`Cannot pass val ... to mutable var view parameter`), while `val` bindings
+  of an `own T` or owner field/element are accepted because the handle is
+  immutable but the object is not. Non-lvalues and temporary owners are
+  rejected.
 - A borrow cannot escape the call. `T^` cannot be a local, field, global, or
   return type, and a closure capturing a borrow cannot escape its borrow
   scope. Inlined lambdas may use a borrow parameter.
@@ -118,17 +175,21 @@ fun main() {
 
 **Restrictions:**
 
-- `own` is not allowed in struct fields, arrays, globals, trait values,
-  `const`, non-inlined closures, non-inlined function types, or interrupt
-  handlers. Locals and moves inside an inlined lambda are allowed; the body is
-  spliced into the caller and shares its ownership state and drop stack.
-- An `interrupt fun` cannot declare, receive, or return `own`, and any direct
-  call to a non-external function that reaches heap allocation, heap free, an
-  owner drop, or a closure-environment allocation is rejected with
-  `heap allocation is not allowed in an interrupt handler`. External
-  functions are assumed safe because their bodies are not visible. Indirect
-  calls through function values or `uword` addresses are not analysed, so the
-  ban does not cover a heap operation reached that way.
+- `own` in globals, fixed/CPU/volatile storage, slices, `const`,
+  non-inlined closures, non-inlined function types, trait values, or
+  interrupt handlers is rejected. A `T^expr` dynamic view of an owning struct
+  is a borrow view (used by `heapNew`/`heapRead`/`heapWrite`) and registers no
+  automatic cleanup. Locals and moves inside an inlined lambda are allowed;
+  the body is spliced into the caller and shares its ownership state and drop
+  stack.
+- An `interrupt fun` cannot declare, receive, or return `own` (including a
+  struct or array containing owners), and any direct call to a non-external
+  function that reaches heap allocation, heap free, an owner drop, or a
+  closure-environment allocation is rejected with `heap allocation is not
+  allowed in an interrupt handler`. External functions are assumed safe
+  because their bodies are not visible. Indirect calls through function
+  values or `uword` addresses are not analysed, so the ban does not cover a
+  heap operation reached that way.
 
 **Allocation failure:**
 
@@ -139,4 +200,5 @@ fun main() {
   would require a future `own T?`.
 
 See `../examples/own.kt` for early-return and loop-break cleanup, a mutable
-borrow, moves, reassignment, and the final `heapBytesUsed() == 0` check.
+borrow, moves, reassignment, owner fields and arrays, and the final
+`heapBytesUsed() == 0` check.

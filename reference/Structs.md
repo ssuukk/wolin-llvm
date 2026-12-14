@@ -54,12 +54,24 @@ fun main() {
   `ubyte` elements. A runtime variable, call or other non-constant
   expression is rejected; a struct-typed or trait-typed field has no
   initialiser, and a struct-typed field's own field initialisers apply instead.
+- **Owner fields.** A field may be `own T` or `own T[N]` (arrays of owner
+  handles), and a field type may be another struct or struct array containing
+  owners. Owner fields must be `var` and cannot have an initialiser; their
+  element type must have a visible `impl T : Drop` and `heapFree`. A struct
+  containing owners is move-only: it is never copied, and whole-struct
+  assignment stays rejected. Passing it to a struct parameter or borrow is a
+  pointer borrow. A self/mutual ownership cycle is rejected (`Struct X
+  contains itself through own`). Owner fields are zeroed to null at local
+  declaration and dropped in reverse field order at scope exit. Owning structs
+  are not allowed in globals, fixed/CPU-address or volatile storage (a
+  `T^expr` borrow view registers no cleanup), or interrupt handlers.
 - Field types are a scalar (`ubyte`, `byte`, `uword`, `word`, `udword`,
   `dword`, `bool`, `float`, `string`, or a named enum alias), a trait,
-  another struct, or a one-dimensional array of a scalar or a struct. Arrays of
-  arrays are not types the grammar can spell.
-- A struct cannot contain itself, directly or through another struct: the
-  layout would have no fixed size.
+  another struct, `own T`, an array of a scalar, struct, or owner handles, or
+  `own T[N]`. Arrays of arrays are not types the grammar can spell.
+- A struct cannot contain itself by value, directly or through another
+  struct, and cannot own itself through `own` directly or mutually: both have
+  no finite layout/drop.
 - A struct is stored as a byte blob. An array of structs is a contiguous
   `N × sizeof(struct)` blob; element *i* starts at `i × sizeof(struct)`.
 - A global struct/array is zero-initialised; its field initialisers are
@@ -69,7 +81,10 @@ fun main() {
   every default store volatile.
 - Local arrays are stack storage, with or without an explicit count. A
   struct array is a stack blob, like a global one; a local array of structs
-  does not need a fixed address.
+  does not need a fixed address. For a local owning struct, every owner
+  handle slot is zeroed before field initialisers, and scope exit recursively
+  drops the owners in reverse field/array order (stack structs do not call a
+  user `Drop` themselves).
 - A struct can be bound to a trait it implements: `var s: Shape = p` stores
   `p`'s address and the vtable for `(Point, Shape)` in a 4-byte trait cell.
   This is a non-owning reference, not a copy; see *Trait values* below.
@@ -97,11 +112,12 @@ fun main() {
   Each inner list maps values to fields in declaration order; a nested struct
   field takes another inner list. Fewer values than fields is allowed, and
   omitted fields keep their declared initialiser; a local field without one
-  stays uninitialised, while a module-storage global field without one is
-  zero. Array, trait, and function fields cannot be named. Global initialisers
-  must be compile-time constants; local initialisers, including local
-  fixed-address ones, may use runtime expressions. Defaults run before the
-  explicit values.
+  stays uninitialised (except `own` fields, which stay null), while a
+  module-storage global field without one is zero. Array, trait, and function
+  fields cannot be named. Local list initialisers may initialise `own` fields
+  with move expressions. Global initialisers must be compile-time constants;
+  local initialisers, including local fixed-address ones, may use runtime
+  expressions. Defaults run before the explicit values.
 - Not supported: constructors, struct literals, copying, assignment of one
   struct to another, struct return values, and per-field `^0x...` fixed
   addresses (use `@offset(N)` and `pad(N)` with a fixed-address struct

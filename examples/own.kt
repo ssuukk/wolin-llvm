@@ -17,6 +17,10 @@ struct Entity {
     var hp: ubyte
 }
 
+struct Holder {
+    var child: own Entity
+}
+
 var drops: ubyte = 0
 
 impl Entity : Drop {
@@ -81,6 +85,23 @@ fun replaced(): ubyte {
     return e.hp
 }
 
+// Owning struct field: replacement drops the old child, move-out clears the field.
+fun fieldLifecycle(): ubyte {
+    var h: Holder
+    h.child = makeEntity(7, 80)
+    h.child = makeEntity(8, 70)
+    val c: own Entity = h.child
+    return c.hp
+}
+
+// Local owner array: replace one element, move one out, leave the rest owned.
+fun arrayLifecycle(): ubyte {
+    var kids: own Entity[ubyte, 2] = [makeEntity(9, 40), makeEntity(10, 50)]
+    kids[0] = makeEntity(11, 60)
+    val c: own Entity = kids[1]
+    return kids[0].hp + c.hp
+}
+
 fun main() {
     clearScreen()
     printAt(0, 0, "OWN POINTERS AND DROP", Color.WHITE)
@@ -94,16 +115,20 @@ fun main() {
     val loopTotal: ubyte = scan()
     val movedHp: ubyte = moved()
     val replacedHp: ubyte = replaced()
+    val fieldHp: ubyte = fieldLifecycle()
+    val arrayHp: ubyte = arrayLifecycle()
 
     printAt(2, 0, "EARLY RETURN HP: ${early}", Color.YELLOW)
     printAt(3, 0, "LOOP TOTAL: ${loopTotal}", Color.YELLOW)
     printAt(4, 0, "MOVED HP: ${movedHp}", Color.YELLOW)
     printAt(5, 0, "REASSIGNED HP: ${replacedHp}", Color.YELLOW)
+    printAt(11, 0, "FIELD HP: ${fieldHp}", Color.YELLOW)
+    printAt(12, 0, "ARRAY HP: ${arrayHp}", Color.YELLOW)
 
     val clean: ubyte = if (heapBytesUsed() == 0) 1 else 0
-    printAt(7, 0, "DROPS: ${drops}", Color.LIGHT_GREEN)
-    printAt(8, 0, "HEAP USED: ${heapBytesUsed()}", Color.LIGHT_GREEN)
-    printAt(9, 0, "CLEAN: ${clean}", Color.LIGHT_GREEN)
+    printAt(14, 0, "DROPS: ${drops}", Color.LIGHT_GREEN)
+    printAt(15, 0, "HEAP USED: ${heapBytesUsed()}", Color.LIGHT_GREEN)
+    printAt(16, 0, "CLEAN: ${clean}", Color.LIGHT_GREEN)
 
     while (true) {}
 }

@@ -121,7 +121,7 @@ Rejected storage for any owning aggregate:
 | Position | Diagnostic |
 |---|---|
 | globals (`var`/`val`, fixed address) | `own T is not allowed in globals` |
-| local with `^expr` / `^0xADDR` / `^CPU.*` | `own T cannot have an explicit address` |
+| local with `^0xADDR` / `^CPU.*` (`T^expr` views are borrows) | `own T cannot have an explicit address` |
 | `volatile` local, field, or `volatile struct` | `own T is not allowed in volatile storage` |
 | interrupt handler declaration/param/return/local | `own T is not allowed in an interrupt handler` |
 | slice element containing an owner | `own T is not allowed in array views` |

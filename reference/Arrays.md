@@ -46,6 +46,16 @@ fun main() {
   inner list is not an array value; it initialises fields in declaration
   order. Prefix fill, defaults, and the global constant rule are the same as
   for scalar arrays; a local field without an initialiser stays uninitialised.
+- **Owner elements (`own T[N]`).** A local array may have element type `own T`
+  (written `own T[ubyte, 4]` or `own T[4]`). All owner slots are zeroed at
+  declaration; a list initialiser moves each listed handle in and leaves the
+  rest null: `var kids: own E[ubyte, 3] = [make(), make()]`. Owner arrays are
+  storage-only: whole-array assignment, parameters, returns, trait methods,
+  slice views, globals, and fixed/volatile storage are rejected. Scope exit
+  drops each non-null handle last-to-first through a counted loop. A struct
+  array whose element struct contains owner fields is zeroed and dropped per
+  element the same way; its local list initialiser may move `own` field values
+  in, while omitted owner fields stay null.
 - **Computed generators (`{ i -> ... }`).** Accepted on global arrays
   (`const val`, `val`, and `var`) with scalar element types. The parameter
   takes the array's index type and runs from `0` to `length - 1` at compile
