@@ -19,6 +19,10 @@ import wolin.strLen
 //       f.close()
 //   }
 
+// Sentinel LFN value requesting automatic free-LFN allocation from KERNAL tables.
+// Valid explicit KERNAL logical file numbers are 1..127.
+const val LFN_AUTO: ubyte = 0xff
+
 // --- Internal KERNAL helpers ---
 
 // Clear the sticky KERNAL STATUS byte ($0090) before starting a channel call so
@@ -146,7 +150,16 @@ impl File {
             this.lastErr = IoError.ALREADY_OPEN
             return false
         }
-        if (lfn == 0) {
+        val actualLfn: ubyte = if (lfn == LFN_AUTO) {
+            val freeLfn: ubyte = this.allocLfnForOpen()
+            if (freeLfn == 0) {
+                return false
+            }
+            freeLfn
+        } else {
+            lfn
+        }
+        if (actualLfn == 0) {
             this.lastErr = IoError.BAD_ARG
             return false
         }
@@ -155,7 +168,7 @@ impl File {
             return false
         }
         ioClearKernalStatus()
-        setlfs(lfn, dev, sa)
+        setlfs(actualLfn, dev, sa)
         if (len == 0 || len > 255) {
             setnam(0, 0)
         } else {
@@ -185,12 +198,12 @@ impl File {
             }
             unlsn()
             if ((st & IoStatus.ERR_MASK) != 0) {
-                close(lfn)
+                close(actualLfn)
                 this.lastStatus = st
                 return this.failOpen(if ((st & IoStatus.DEV_NOT_PRESENT) != 0) IoError.DEV_NOT_PRESENT else IoError.WRITE)
             }
         }
-        this.lfn = lfn
+        this.lfn = actualLfn
         this.dev = dev
         this.sa = sa
         this.opened = true
@@ -201,34 +214,18 @@ impl File {
         return true
     }
 
-    // Open a file or URL with an explicit logical file number `lfn` (1..127).
-    fun open(lfn: ubyte, dev: IoDevice, sa: SecondaryAddr, name: string): bool {
-        val len: uword = strLen(name, 0xffff)
+    // Open a file or URL on `dev` with secondary address `sa`.
+    // By default (`lfn = LFN_AUTO`) chooses a free LFN from KERNAL tables;
+    // pass an explicit `lfn` (1..127) to pin a specific logical file number.
+    fun open(dev: IoDevice, sa: SecondaryAddr, name: string, lfn: ubyte = LFN_AUTO): bool {
+        val len: uword = strLen(name)
         return this.openAddr(lfn, dev, sa, addrOf(name), len)
     }
 
-    // Open a file or URL, automatically choosing a free LFN from KERNAL tables.
-    fun open(dev: IoDevice, sa: SecondaryAddr, name: string): bool {
-        val freeLfn: ubyte = this.allocLfnForOpen()
-        if (freeLfn == 0) {
-            return false
-        }
-        return this.open(freeLfn, dev, sa, name)
-    }
-
-    // Open using a mutable `ubyte[]` filename/URL buffer (explicit `lfn`).
-    fun open(lfn: ubyte, dev: IoDevice, sa: SecondaryAddr, name: ubyte[], maxLen: uword): bool {
+    // Open using a mutable `ubyte[]` filename/URL buffer (auto-allocated or explicit `lfn`).
+    fun open(dev: IoDevice, sa: SecondaryAddr, name: ubyte[], maxLen: uword, lfn: ubyte = LFN_AUTO): bool {
         val len: uword = strLen(name, maxLen)
         return this.openAddr(lfn, dev, sa, addrOf(name), len)
-    }
-
-    // Open using a mutable `ubyte[]` filename/URL buffer (auto-allocated LFN).
-    fun open(dev: IoDevice, sa: SecondaryAddr, name: ubyte[], maxLen: uword): bool {
-        val freeLfn: ubyte = this.allocLfnForOpen()
-        if (freeLfn == 0) {
-            return false
-        }
-        return this.open(freeLfn, dev, sa, name, maxLen)
     }
 
     // Prepare this file as the active KERNAL input channel; caller must call `clrchn()`.
@@ -301,7 +298,13 @@ impl File {
         return 0
     }
 
-    private fun readFileDelimited(buf: ubyte[], maxLen: uword, stopCrLf: bool, hasDelim: bool, delim: ubyte): uword {
+    private fun readFileDelimited(
+        buf: ubyte[],
+        maxLen: uword,
+        stopCrLf: bool = false,
+        hasDelim: bool = false,
+        delim: ubyte = 0
+    ): uword {
         if (maxLen == 0) {
             return 0
         }
@@ -338,7 +341,7 @@ impl File {
         return count
     }
 
-    private fun finishKernalLine(startCount: uword, ok: bool, appendLf: bool): uword {
+    private fun finishKernalLine(startCount: uword, ok: bool, appendLf: bool = false): uword {
         var count: uword = startCount
         if (ok && this.writeKernalByte(0x0d)) {
             count++
@@ -408,11 +411,11 @@ impl File {
     }
 
     fun readLine(buf: ubyte[], maxLen: uword): uword {
-        return this.readFileDelimited(buf, maxLen, true, false, 0)
+        return this.readFileDelimited(buf, maxLen, stopCrLf = true)
     }
 
     fun readUntil(buf: ubyte[], maxLen: uword, delim: ubyte): uword {
-        return this.readFileDelimited(buf, maxLen, false, true, delim)
+        return this.readFileDelimited(buf, maxLen, hasDelim = true, delim = delim)
     }
 
     fun skip(count: uword): uword {
@@ -529,14 +532,14 @@ impl File {
         return count
     }
 
-    fun writeLine(text: string): uword {
+    fun writeLine(text: string, crLf: bool = false): uword {
         if (!this.checkWritable()) {
             return 0
         }
-        return this.writeKernalLineStr(text, false)
+        return this.writeKernalLineStr(text, crLf)
     }
 
-    fun writeLine(buf: ubyte[], maxLen: uword): uword {
+    fun writeLine(buf: ubyte[], maxLen: uword, crLf: bool = false): uword {
         if (!this.checkWritable()) {
             return 0
         }
@@ -552,14 +555,7 @@ impl File {
             }
             count++
         }
-        return this.finishKernalLine(count, ok, false)
-    }
-
-    fun writeCrLf(text: string): uword {
-        if (!this.checkWritable()) {
-            return 0
-        }
-        return this.writeKernalLineStr(text, true)
+        return this.finishKernalLine(count, ok, crLf)
     }
 }
 

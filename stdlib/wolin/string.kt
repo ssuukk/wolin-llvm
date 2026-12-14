@@ -62,7 +62,7 @@ fun toLowerChar(ch: ubyte): ubyte {
 // --- Length and emptiness ---
 
 // Return the number of bytes before the first NUL, scanning at most [maxLen] bytes.
-fun strLen(s: string, maxLen: uword): uword {
+fun strLen(s: string, maxLen: uword = 0xffff): uword {
     var i: uword = 0
     while (i < maxLen && s[i] != 0) {
         i++
@@ -253,7 +253,7 @@ fun strSub(dst: ubyte[], src: ubyte[], start: uword, count: uword, dstSize: uwor
 // --- Comparison and equality ---
 
 // Compare up to [maxLen] bytes of [a] and [b]. Returns -1, 0, or 1.
-fun strCmp(a: string, b: string, maxLen: uword): byte {
+fun strCmp(a: string, b: string, maxLen: uword = 0xffff): byte {
     var i: uword = 0
     while (i < maxLen) {
         val ca: ubyte = a[i]
@@ -317,7 +317,7 @@ fun strCmp(a: ubyte[], b: ubyte[], maxLen: uword): byte {
     return 0
 }
 
-fun strEq(a: string, b: string, maxLen: uword): bool {
+fun strEq(a: string, b: string, maxLen: uword = 0xffff): bool {
     return strCmp(a, b, maxLen) == 0
 }
 
@@ -334,7 +334,7 @@ fun strEq(a: ubyte[], b: ubyte[], maxLen: uword): bool {
 }
 
 // Case-insensitive PETSCII comparison up to [maxLen] bytes. Returns -1, 0, or 1.
-fun strCaseCmp(a: string, b: string, maxLen: uword): byte {
+fun strCaseCmp(a: string, b: string, maxLen: uword = 0xffff): byte {
     var i: uword = 0
     while (i < maxLen) {
         val ca: ubyte = toLowerChar(a[i])
@@ -398,7 +398,7 @@ fun strCaseCmp(a: ubyte[], b: ubyte[], maxLen: uword): byte {
     return 0
 }
 
-fun strCaseEq(a: string, b: string, maxLen: uword): bool {
+fun strCaseEq(a: string, b: string, maxLen: uword = 0xffff): bool {
     return strCaseCmp(a, b, maxLen) == 0
 }
 
@@ -418,7 +418,7 @@ fun strCaseEq(a: ubyte[], b: ubyte[], maxLen: uword): bool {
 
 // Return the index of the first [ch] within [maxLen] bytes (stopping after
 // NUL), or STR_NOT_FOUND if absent.
-fun strChr(s: string, ch: ubyte, maxLen: uword): uword {
+fun strChr(s: string, ch: ubyte, maxLen: uword = 0xffff): uword {
     var i: uword = 0
     while (i < maxLen) {
         val c: ubyte = s[i]
@@ -450,7 +450,7 @@ fun strChr(s: ubyte[], ch: ubyte, maxLen: uword): uword {
 
 // Return the index of the last [ch] within [maxLen] bytes (stopping after
 // NUL), or STR_NOT_FOUND if absent.
-fun strRChr(s: string, ch: ubyte, maxLen: uword): uword {
+fun strRChr(s: string, ch: ubyte, maxLen: uword = 0xffff): uword {
     var found: uword = STR_NOT_FOUND
     var i: uword = 0
     while (i < maxLen) {
@@ -484,7 +484,7 @@ fun strRChr(s: ubyte[], ch: ubyte, maxLen: uword): uword {
 
 // Return the index of the first occurrence of [needle] in [haystack] within
 // [maxLen] bytes, or STR_NOT_FOUND if absent. An empty [needle] returns 0.
-fun strStr(haystack: string, needle: string, maxLen: uword): uword {
+fun strStr(haystack: string, needle: string, maxLen: uword = 0xffff): uword {
     if (needle[0] == 0) {
         return 0
     }
@@ -588,7 +588,7 @@ fun strStr(haystack: ubyte[], needle: ubyte[], maxLen: uword): uword {
     return STR_NOT_FOUND
 }
 
-fun strContains(haystack: string, needle: string, maxLen: uword): bool {
+fun strContains(haystack: string, needle: string, maxLen: uword = 0xffff): bool {
     return strStr(haystack, needle, maxLen) != STR_NOT_FOUND
 }
 
@@ -604,7 +604,7 @@ fun strContains(haystack: ubyte[], needle: ubyte[], maxLen: uword): bool {
     return strStr(haystack, needle, maxLen) != STR_NOT_FOUND
 }
 
-fun strStartsWith(s: string, prefix: string, maxLen: uword): bool {
+fun strStartsWith(s: string, prefix: string, maxLen: uword = 0xffff): bool {
     var i: uword = 0
     while (true) {
         val pc: ubyte = prefix[i]
@@ -680,7 +680,7 @@ fun strStartsWith(s: ubyte[], prefix: ubyte[], maxLen: uword): bool {
     return false
 }
 
-fun strEndsWith(s: string, suffix: string, maxLen: uword): bool {
+fun strEndsWith(s: string, suffix: string, maxLen: uword = 0xffff): bool {
     val sLen: uword = strLen(s, maxLen)
     val sufLen: uword = strLen(suffix, maxLen)
     if (sufLen > sLen) {
@@ -947,7 +947,7 @@ fun uwordToHex(dst: ubyte[], value: uword, dstSize: uword): uword {
 
 // Parse an unsigned decimal integer from [s] (scanning at most [maxLen] bytes),
 // skipping leading whitespace and stopping at the first non-digit or NUL.
-fun strToUword(s: string, maxLen: uword): uword {
+fun strToUword(s: string, maxLen: uword = 0xffff): uword {
     var i: uword = 0
     while (i < maxLen && isSpace(s[i])) {
         i++
@@ -976,7 +976,7 @@ fun strToUword(s: ubyte[], maxLen: uword): uword {
 // Parse a signed decimal integer from [s] (scanning at most [maxLen] bytes),
 // skipping leading whitespace, handling optional '+'/'-', and stopping at the
 // first non-digit or NUL.
-fun strToWord(s: string, maxLen: uword): word {
+fun strToWord(s: string, maxLen: uword = 0xffff): word {
     var i: uword = 0
     while (i < maxLen && isSpace(s[i])) {
         i++

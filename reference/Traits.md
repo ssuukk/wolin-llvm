@@ -59,7 +59,10 @@ fun main() {
   (except the trait itself); returning a struct by value is not supported.
 - Every trait method overload must be present exactly once in the impl, unless
   the trait supplies an unambiguous default body. An impl may not add methods
-  none of its traits declare.
+  none of its traits declare. Trait methods may specify default parameter
+  values (without referencing `this`); overriding methods in `impl Struct : Trait`
+  must not re-declare defaults and inherit the trait's defaults for both static
+  and dynamic calls.
 - A default body is copied into each implementor and checked there, so it
   may use that struct's fields (`this.w`) and its other methods. A method
   name may not collide with a field. Inherent and trait methods may be

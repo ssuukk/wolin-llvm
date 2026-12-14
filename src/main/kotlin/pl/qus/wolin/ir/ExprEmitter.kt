@@ -26,6 +26,7 @@ import pl.qus.wolin.ast.IntLit
 import pl.qus.wolin.ast.JoinWordsExpr
 import pl.qus.wolin.ast.MemberAccess
 import pl.qus.wolin.ast.NullLit
+import pl.qus.wolin.ast.Param
 import pl.qus.wolin.ast.RealLit
 import pl.qus.wolin.ast.RotateExpr
 import pl.qus.wolin.ast.SizeOfExpr
@@ -1914,30 +1915,111 @@ class ExprEmitter(
         }
     }
 
+    private fun paramStorageForDefault(param: Param, value: IrValue): VarStorage = when {
+        param.isView -> VarStorage.Dynamic(value)
+        param.isOut -> VarStorage.Local(value, isVolatile = false)
+        else -> VarStorage.Param(value)
+    }
+
+    /**
+     * Emits all arguments for [call] against [params]: explicit arguments first
+     * in call-site left-to-right order, then omitted defaults in parameter
+     * declaration order inside the declaring file's scope with earlier
+     * parameters (and [receiver] for inherent methods) bound.
+     */
+    private fun emitCallArgsInParamOrder(
+        call: Call,
+        params: List<Param>?,
+        receiver: IrValue? = null,
+    ): List<IrValue> {
+        if (call.argMapping == null && call.defaultArgs.isEmpty()) {
+            return call.args.mapIndexed { index, arg ->
+                val param = params?.getOrNull(index)
+                emitCallArg(call, index, arg, isOut = param?.isOut == true, isBorrow = param?.isView == true)
+            }
+        }
+        val paramCount = params?.size ?: call.args.size
+        val slotValues = arrayOfNulls<IrValue>(paramCount)
+        val mapping = call.argMapping
+        call.args.forEachIndexed { index, arg ->
+            val paramIdx = mapping?.get(index) ?: index
+            val param = params?.getOrNull(paramIdx)
+            slotValues[paramIdx] = emitCallArg(
+                call,
+                paramIdx,
+                arg,
+                isOut = param?.isOut == true,
+                isBorrow = param?.isView == true,
+            )
+        }
+        if (call.defaultArgs.isNotEmpty() && params != null) {
+            val initialBindings = LinkedHashMap<String, VarStorage>()
+            for (k in 0 until paramCount) {
+                val v = slotValues[k] ?: continue
+                val name = call.defaultParamNames.getOrElse(k) { params[k].name }
+                initialBindings[name] = paramStorageForDefault(params[k], v)
+            }
+            stmt.withDefaultEvalScope(call, receiver, initialBindings) {
+                for ((paramIdx, defExpr) in call.defaultArgs) {
+                    val param = params[paramIdx]
+                    val value = emitCallArg(call, paramIdx, defExpr, isOut = false, isBorrow = false)
+                    slotValues[paramIdx] = value
+                    val name = call.defaultParamNames.getOrElse(paramIdx) { param.name }
+                    stmt.vars.declare(name, paramStorageForDefault(param, value))
+                }
+            }
+        }
+        return List(paramCount) { idx ->
+            slotValues[idx] ?: error("Missing argument value for parameter $idx in call")
+        }
+    }
+
     private fun emitInlinedHigherOrderCall(call: Call, fn: FunDecl): IrValue {
         val valueArgs = mutableMapOf<Int, IrValue>()
         val lambdaArgs = mutableMapOf<Int, FunctionLit>()
         val forwardedLambdas = mutableMapOf<Int, StmtEmitter.BoundInlinedLambda>()
+        val mapping = call.argMapping
         call.args.forEachIndexed { index, arg ->
-            val param = fn.params.getOrNull(index)
+            val paramIdx = mapping?.get(index) ?: index
+            val param = fn.params.getOrNull(paramIdx)
             val fwd = if (arg is VarRef && param?.type?.kind == TypeKind.FUNCTION) {
                 stmt.lookupInlinedLambda(arg.name)
             } else {
                 null
             }
             if (arg is FunctionLit && arg.isInlined) {
-                lambdaArgs[index] = arg
+                lambdaArgs[paramIdx] = arg
             } else if (fwd != null) {
-                forwardedLambdas[index] = fwd
+                forwardedLambdas[paramIdx] = fwd
             } else {
                 val isOut = param?.isOut == true
-                valueArgs[index] = emitCallArg(
+                valueArgs[paramIdx] = emitCallArg(
                     call,
-                    index,
+                    paramIdx,
                     arg,
                     isOut = isOut,
                     isBorrow = param?.isView == true,
                 )
+            }
+        }
+        if (call.defaultArgs.isNotEmpty()) {
+            val initialBindings = LinkedHashMap<String, VarStorage>()
+            for ((k, v) in valueArgs) {
+                val name = call.defaultParamNames.getOrElse(k) { fn.params[k].name }
+                initialBindings[name] = paramStorageForDefault(fn.params[k], v)
+            }
+            stmt.withDefaultEvalScope(call, null, initialBindings) {
+                for ((paramIdx, defExpr) in call.defaultArgs) {
+                    val param = fn.params[paramIdx]
+                    if (defExpr is FunctionLit && defExpr.isInlined) {
+                        forwardedLambdas[paramIdx] = stmt.bindDefaultInlinedLambda(defExpr, param.type.paramModes)
+                    } else {
+                        val value = emitCallArg(call, paramIdx, defExpr, isOut = false, isBorrow = false)
+                        valueArgs[paramIdx] = value
+                        val name = call.defaultParamNames.getOrElse(paramIdx) { param.name }
+                        stmt.vars.declare(name, paramStorageForDefault(param, value))
+                    }
+                }
             }
         }
         return stmt.emitInlinedCall(call, fn, valueArgs, lambdaArgs, forwardedLambdas)
@@ -1962,11 +2044,7 @@ class ExprEmitter(
                 "getelementptr i8, ptr ${vtable.name}, i16 ${e.traitSlot * 2}",
             )
             val fn = b.instr(IrType.Ptr, "load ptr, ptr ${entry.name}")
-            val traitParams = e.resolvedMethod?.params
-            val args = listOf(data) + e.args.mapIndexed { index, arg ->
-                val param = traitParams?.getOrNull(index)
-                emitCallArg(e, index, arg, isOut = param?.isOut == true, isBorrow = param?.isView == true)
-            }
+            val args = listOf(data) + emitCallArgsInParamOrder(e, e.resolvedMethod?.params, receiver = null)
             // A trait-returning method hands back a packed cell, like any
             // other trait-returning call.
             if (e.type.kind == TypeKind.TRAIT || e.type.kind == TypeKind.FUNCTION) {
@@ -1982,10 +2060,8 @@ class ExprEmitter(
         if (method != null) {
             val member = e.callee as? MemberAccess ?: throw error("Method call without a receiver")
             val self = structBase(member.receiver)
-            val args = listOf(self) + e.args.mapIndexed { index, arg ->
-                val param = method.params.getOrNull(index)
-                emitCallArg(e, index, arg, isOut = param?.isOut == true, isBorrow = param?.isView == true)
-            }
+            val receiverForDefault = if (method.traitName == null) self else null
+            val args = listOf(self) + emitCallArgsInParamOrder(e, method.params, receiver = receiverForDefault)
             return callWithResult(e, Mangler.methodSymbol(e.methodPrefix, method), args)
         }
         val callee = e.callee as? VarRef ?: throw error("Unsupported call target")
@@ -2009,10 +2085,7 @@ class ExprEmitter(
             return b.instr(IrType.Ptr, "inttoptr i16 ${addr.name} to ptr")
         }
         val funParams = (symbol as? Symbol.FunSymbol)?.decl?.params
-        val args = e.args.mapIndexed { index, arg ->
-            val param = funParams?.getOrNull(index)
-            emitCallArg(e, index, arg, isOut = param?.isOut == true, isBorrow = param?.isView == true)
-        }
+        val args = emitCallArgsInParamOrder(e, funParams, receiver = null)
         return when (symbol) {
             is Symbol.FunSymbol -> callWithResult(
                 e,

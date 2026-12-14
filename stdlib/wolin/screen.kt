@@ -29,7 +29,7 @@ fun print(buf: ubyte[], maxLen: uword) {
     }
 }
 
-fun println(x: string) {
+fun println(x: string = "") {
     print(x)
     chrout(13)
 }
@@ -58,18 +58,24 @@ private fun colorCode(color: ubyte): ubyte {
 }
 
 // Write [s] to the screen at row [row], column [col], in colour [color].
+// When [color] is omitted (default `0xff`), keeps the current cursor colour.
 //
 // Uses the KERNAL PLOT call to position the cursor, then CHROUT via `print`,
-// which also converts PETSCII to screen codes. The previous text colour is
-// restored so this does not leak into later output.
-fun printAt(row: ubyte, col: ubyte, s: string, color: ubyte) {
+// which also converts PETSCII to screen codes. When an explicit colour is
+// given, the previous text colour is restored so it does not leak into later
+// output.
+fun printAt(row: ubyte, col: ubyte, s: string, color: ubyte = 0xff) {
     if (s[0] == 0) {
+        return
+    }
+    plot(false, row, col)
+    if (color == 0xff) {
+        print(s)
         return
     }
     val code: ubyte = colorCode(color)
     var charColor: ubyte^0x0286
     val saved: ubyte = charColor
-    plot(false, row, col)
     chrout(code)
     print(s)
     if (saved != color) {

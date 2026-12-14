@@ -92,15 +92,13 @@ fun save^0xffd8(start: ubyte^CPU.A, endLo: ubyte^CPU.X, endHi: ubyte^CPU.Y): boo
 
 // --- Memory ---
 
-// MEMBOT ($FF9C): read (`read = true`, Carry set) or set (`read = false`,
-// Carry clear) the bottom of memory, X low / Y high.
-fun membot^0xff9c(): uword^CPU.XY
-fun membot^0xff9c(read: bool^CPU.C, addr: uword^CPU.XY): uword^CPU.XY
+// MEMBOT ($FF9C): read (`read = true`, Carry set — the default) or set
+// (`read = false`, Carry clear) the bottom of memory, X low / Y high.
+fun membot^0xff9c(read: bool^CPU.C = true, addr: uword^CPU.XY = 0): uword^CPU.XY
 
-// MEMTOP ($FF99): read (`read = true`, Carry set) or set (`read = false`,
-// Carry clear) the top of memory, X low / Y high.
-fun memtop^0xff99(): uword^CPU.XY
-fun memtop^0xff99(read: bool^CPU.C, addr: uword^CPU.XY): uword^CPU.XY
+// MEMTOP ($FF99): read (`read = true`, Carry set — the default) or set
+// (`read = false`, Carry clear) the top of memory, X low / Y high.
+fun memtop^0xff99(read: bool^CPU.C = true, addr: uword^CPU.XY = 0): uword^CPU.XY
 
 // RAMTAS ($FF87): set the top of RAM / start of the tape area. No value.
 fun ramtas^0xff87()
@@ -122,10 +120,9 @@ fun clall^0xffe7()
 // SCREEN ($FFED): the screen size, X = columns / Y = rows (40 x 25).
 fun screen^0xffed(): uword^CPU.XY
 
-// PLOT ($FFF0): read (`get = true`, Carry set) or set (`get = false`,
-// Carry clear) the cursor position, X = row / Y = column.
-fun plot^0xfff0(): uword^CPU.XY
-fun plot^0xfff0(get: bool^CPU.C, row: ubyte^CPU.X, col: ubyte^CPU.Y): uword^CPU.XY
+// PLOT ($FFF0): read (`get = true`, Carry set — the default) or set
+// (`get = false`, Carry clear) the cursor position, X = row / Y = column.
+fun plot^0xfff0(get: bool^CPU.C = true, row: ubyte^CPU.X = 0, col: ubyte^CPU.Y = 0): uword^CPU.XY
 
 // GETIN ($FFE4): a character from the keyboard queue in A, or 0 if empty.
 // The input channel must be set with CHKIN.

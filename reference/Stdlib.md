@@ -39,7 +39,10 @@ and `util/screen_code.kt`.
   takes a `maxLen`/`dstSize` bound. Read-only inputs accept either `string`
   or `ubyte[]` (overloaded):
   - `STR_NOT_FOUND` (`0xffff`) — sentinel returned by the search functions.
-  - Length and emptiness: `strLen(s, maxLen)`, `strIsEmpty(s)`.
+  - All `string`-only overloads default `maxLen` to `0xffff` (so `strLen(s)`,
+    `strEq(a, b)`, `strStartsWith(s, prefix)`, etc. omit `maxLen` unless
+    explicitly bounded); `ubyte[]` overloads keep an explicit bound.
+  - Length and emptiness: `strLen(s[, maxLen])`, `strIsEmpty(s)`.
   - Copy, slice, concatenation (always NUL-terminated when `dstSize > 0`):
     `strCopy(dst, src, dstSize)`, `strCopyN(dst, src, count, dstSize)`,
     `strCat(dst, src, dstSize)`, `strSub(dst, src, start, count, dstSize)`.
@@ -72,9 +75,10 @@ and `util/screen_code.kt`.
     `resetEof`, `readByte(): word`, `writeByte(b)`, `mode(): StreamMode`.
     Wrong-direction calls return `-1`/`false` and set `IoError.NOT_INPUT` or
     `IoError.NOT_OUTPUT`.
-  - Free helpers: `hasError(s)`, `readBytes`, `readString`, `readLine`,
-    `readUntil`, `skip`, `drain`, `writeBytes`, `writeString`, `writeLine`,
-    `writeCrLf`.
+  - Free helpers: `hasError(s)`, `readBytes`, `readDelimited` (with defaults
+    for `stopCrLf`, `hasDelim`, `delim`), `readString`, `readLine`,
+    `readUntil`, `skip`, `drain`, `writeBytes`, `writeString`,
+    `writeLine(s, text[, crLf = false])` (replaces `writeCrLf`).
   - `MemStream` (`impl MemStream : Stream`) over a caller-supplied RAM
     buffer: `attach` (UPDATE), `attachRead` (READ), `reset()`, `rewind()`,
     `length()`, `remaining()`.
@@ -82,20 +86,23 @@ and `util/screen_code.kt`.
 
 - `c64/io/file.kt` (`package c64.io`; requires `stream.kt`, `kernal.kt`, `mem.kt`, `string.kt`) —
   C64 KERNAL logical file stream.
-  - `File` (`impl File : Stream`) with inherent `open` overloads (auto-LFN
-    or explicit LFN; `string` or `ubyte[]` name; `SETNAM` up to 255 bytes,
-    direct IEC `LISTEN`/`SECOND`/`CIOUT` for longer names/URLs on `dev >= 4`),
-    per-operation `chkin`/`chkout` plus `clrchn`, `$0090` status clearing,
-    and EOI-on-last-byte tracking. One open channel per `File`; `open` returns
+  - `File` (`impl File : Stream`) with `open(dev, sa, name[, lfn = LFN_AUTO])`
+    (and `ubyte[]` overload: auto-allocates a free LFN by default via
+    `LFN_AUTO = 0xff`, or accepts an explicit `lfn` in `1..127`; `SETNAM` up to
+    255 bytes, direct IEC `LISTEN`/`SECOND`/`CIOUT` for longer names/URLs on
+    `dev >= 4`), `writeLine(text[, crLf = false])`, per-operation
+    `chkin`/`chkout` plus `clrchn`, `$0090` status clearing, and
+    EOI-on-last-byte tracking. One open channel per `File`; `open` returns
     `bool`. `mode()` derives from SA: `0` = READ, `1` = WRITE, `2`/`15` =
     UPDATE. The logical file number assigned by `open()` is readable as `lfn`.
 
 - `c64/io/meatloaf.kt` (`package c64.io`; requires `stream.kt`, `file.kt` and `string.kt`) — Meatloaf ESP32 IEC
   `HttpClient` (secondary address `2`, full-mode HTTP/HTTPS plus RFC 6901
   JSON Pointer): `open`, `close`, `isOpen`, `isEof`, `error`,
-  `hasError`, `httpStatus`, `clear`, `method`, `header` (`string`
-  and `ubyte[]` overloads), `addHeader`, `body`/`bodyString`,
-  `appendBody`/`appendBodyString`, `send`, `readStatus`, `readByte`,
+  `hasError`, `httpStatus`, `clear`, `method`,
+  `header(..., append = false)` (`string` and `ubyte[]` overloads; `append = true`
+  emits `h+`), `body(..., append = false)` / `bodyString(..., append = false)`
+  (`append = true` emits `b+`), `send`, `readStatus`, `readByte`,
   `beginHeaders`/`readHeaderLine`, `beginBody`/`readBody`/`readBodyString`,
   `beginJson`/`readJsonString`/`json`.
   Error constants: `ML_HTTP_IO_ERR` (`-100`), `ML_JSON_ERR` (`-99`).
@@ -113,12 +120,12 @@ and `util/screen_code.kt`.
   - Fixed-address windows `screen` (`$0400`) and `colorRam` (`$d800`).
   - `print(x: string)` writes every byte up to the NUL terminator through
     `chrout`; `print(buf: ubyte[], maxLen)` prints a NUL-terminated buffer;
-    `println(x: string)` appends `\r` (`0x0D`). The index is a
-    `ubyte`, so strings longer than 255 bytes wrap and print forever (the v1
-    string-indexing limit).
-  - `printAt(row, col, s, color)` positions the cursor with KERNAL `plot`,
-    sets the colour through CHROUT, prints the string, and restores the
-    previous text colour.
+    `println(x: string = "")` appends `\r` (`0x0D`) (call `println()` for a
+    blank line). The index is a `ubyte`, so strings longer than 255 bytes wrap
+    and print forever (the v1 string-indexing limit).
+  - `printAt(row, col, s[, color = 0xff])` positions the cursor with KERNAL
+    `plot`, prints the string, and when an explicit colour is given sets and
+    restores the text colour.
   - `clearScreen^0xe544()` clears the screen through the KERNAL.
 
 - `input.kt` (requires `kernal.kt` and `screen.kt`) — keyboard input:

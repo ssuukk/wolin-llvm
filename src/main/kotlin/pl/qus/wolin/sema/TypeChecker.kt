@@ -155,6 +155,20 @@ class TypeChecker {
     /** Best-effort ownership state of the `own T` values in the current body. */
     private val ownership = Ownership()
 
+    /** Functions/methods whose parameter default expressions have been type-checked. */
+    private val checkedDefaults = java.util.Collections.newSetFromMap(IdentityHashMap<FunDecl, Boolean>())
+    private val checkingDefaults = java.util.Collections.newSetFromMap(IdentityHashMap<FunDecl, Boolean>())
+
+    /** True while checking a parameter default expression (forbids return/return@ outside lambdas). */
+    private var inDefaultExpr: Boolean = false
+
+    /** Currently checked default expression, for recording interrupt-hazard edges on omitted defaults. */
+    private var currentCheckingDefaultExpr: Expr? = null
+    private val defaultExprCallEdges = IdentityHashMap<Expr, MutableSet<FunDecl>>()
+    private val defaultExprClosureHeap = java.util.Collections.newSetFromMap(IdentityHashMap<Expr, Boolean>())
+    private val defaultExprFreeClosure = java.util.Collections.newSetFromMap(IdentityHashMap<Expr, Boolean>())
+    private val defaultExprOwnUsers = java.util.Collections.newSetFromMap(IdentityHashMap<Expr, Boolean>())
+
     fun check(file: Ast.Program): Ast.Program {
         resolved = IdentityHashMap()
         program = file
@@ -203,6 +217,14 @@ class TypeChecker {
         closureHeapUsers.clear()
         dropMethods.clear()
         ownership.reset()
+        checkedDefaults.clear()
+        checkingDefaults.clear()
+        inDefaultExpr = false
+        currentCheckingDefaultExpr = null
+        defaultExprCallEdges.clear()
+        defaultExprClosureHeap.clear()
+        defaultExprFreeClosure.clear()
+        defaultExprOwnUsers.clear()
         // The whole-program view: each file is checked in its own scope, so
         // a name from another package is visible only through an import.
         val scopes = file.files.ifEmpty { listOf(singleFileScope(file)) }
@@ -214,6 +236,8 @@ class TypeChecker {
             scope.enums.forEach { enumOwners[it] = scope }
             scope.globals.forEach { globalOwners[it] = scope }
             scope.functions.forEach { funOwners[it] = scope }
+            scope.traits.forEach { trait -> trait.methods.forEach { funOwners[it] = scope } }
+            scope.impls.forEach { impl -> impl.methods.forEach { funOwners[it] = scope } }
         }
         validateTypeNames(scopes)
         // A field may name another struct, so the layout of the named struct
@@ -263,6 +287,12 @@ class TypeChecker {
         }
         scopes.forEach { fileScope ->
             checkFile(fileScope, file)
+        }
+        // Ensure even uncalled trait method defaults are type-checked.
+        scopes.forEach { fileScope ->
+            fileScope.traits.forEach { trait ->
+                trait.methods.forEach { method -> ensureParamDefaultsChecked(method) }
+            }
         }
         checkInlineHigherOrderCycles()
         checkInterruptHeapSafety(scopes)
@@ -795,42 +825,64 @@ class TypeChecker {
                     throw SemaException("Conflicting signatures for method ${m.name} in $contextLabel", line)
                 }
                 if (ownerTrait != null && t === ownerTrait) {
+                    if (m.params.any { it.defaultValue != null }) {
+                        throw SemaException("An overriding trait method cannot specify default parameter values", line)
+                    }
+                    m.defaultSourceDecl = existing.decl.defaultSourceDecl ?: existing.decl
                     existing.decl = m
                     existing.originTrait = t
                     existing.defaultOrigin = if (!m.isAbstract) t else null
                     existing.hasConflict = false
-                } else if (m.isAbstract) {
-                    val defOrigin = existing.defaultOrigin
-                    if (defOrigin != null) {
-                        if (defOrigin in t.ancestorTraits) {
-                            existing.decl = m
-                            existing.originTrait = t
-                            existing.defaultOrigin = null
-                            existing.hasConflict = false
-                        } else if (defOrigin !== t) {
-                            existing.hasConflict = true
-                        }
-                    } else if (existing.originTrait in t.ancestorTraits) {
-                        existing.originTrait = t
-                    }
                 } else {
-                    val defOrigin = existing.defaultOrigin
-                    if (defOrigin == null && !existing.hasConflict) {
-                        if (existing.originTrait in t.ancestorTraits) {
-                            existing.decl = m
-                            existing.originTrait = t
-                            existing.defaultOrigin = t
-                        } else {
-                            existing.hasConflict = true
+                    val isDescendant = existing.originTrait in t.ancestorTraits
+                    val isAncestor = t in existing.originTrait.ancestorTraits
+                    if (isDescendant) {
+                        if (m.params.any { it.defaultValue != null }) {
+                            throw SemaException("An overriding trait method cannot specify default parameter values", line)
                         }
-                    } else if (defOrigin != null && defOrigin !== t) {
-                        if (defOrigin in t.ancestorTraits) {
-                            existing.decl = m
+                        m.defaultSourceDecl = existing.decl.defaultSourceDecl ?: existing.decl
+                    } else if (!isAncestor) {
+                        val existingSrc = existing.decl.defaultSourceDecl ?: existing.decl
+                        val newSrc = m.defaultSourceDecl ?: m
+                        val existingHasDefaults = existingSrc.params.any { it.defaultValue != null }
+                        val newHasDefaults = newSrc.params.any { it.defaultValue != null }
+                        if ((existingHasDefaults || newHasDefaults) && existingSrc !== newSrc) {
+                            throw SemaException("Conflicting default parameter values for method ${m.name} in $contextLabel", line)
+                        }
+                    }
+                    if (m.isAbstract) {
+                        val defOrigin = existing.defaultOrigin
+                        if (defOrigin != null) {
+                            if (defOrigin in t.ancestorTraits) {
+                                existing.decl = m
+                                existing.originTrait = t
+                                existing.defaultOrigin = null
+                                existing.hasConflict = false
+                            } else if (defOrigin !== t) {
+                                existing.hasConflict = true
+                            }
+                        } else if (existing.originTrait in t.ancestorTraits) {
                             existing.originTrait = t
-                            existing.defaultOrigin = t
-                            existing.hasConflict = false
-                        } else {
-                            existing.hasConflict = true
+                        }
+                    } else {
+                        val defOrigin = existing.defaultOrigin
+                        if (defOrigin == null && !existing.hasConflict) {
+                            if (existing.originTrait in t.ancestorTraits) {
+                                existing.decl = m
+                                existing.originTrait = t
+                                existing.defaultOrigin = t
+                            } else {
+                                existing.hasConflict = true
+                            }
+                        } else if (defOrigin != null && defOrigin !== t) {
+                            if (defOrigin in t.ancestorTraits) {
+                                existing.decl = m
+                                existing.originTrait = t
+                                existing.defaultOrigin = t
+                                existing.hasConflict = false
+                            } else {
+                                existing.hasConflict = true
+                            }
                         }
                     }
                 }
@@ -954,6 +1006,7 @@ class TypeChecker {
                 }
             }
             impl.methods = effectiveMethods(impl, struct, directTraits, allTraits)
+            impl.methods.forEach { method -> funOwners[method] = fileScope }
             if (directTraits.isNotEmpty()) {
                 impl.methods.forEach { method ->
                     if (method.visibility != Visibility.PUBLIC) {
@@ -1185,14 +1238,24 @@ class TypeChecker {
                         impl.line,
                     )
                 }
-                effective += tm.copy(
+                val copied = tm.copy(
                     body = copyBody(tm.body),
                     isAbstract = false,
                     owner = struct.name,
                     traitName = qualifierTrait,
                 )
+                copied.defaultSourceDecl = tm.defaultSourceDecl ?: tm
+                effective += copied
             } else {
-                effective += own.copy(owner = struct.name, traitName = qualifierTrait)
+                if (own.params.any { it.defaultValue != null }) {
+                    throw SemaException(
+                        "An overriding trait impl method cannot specify default parameter values",
+                        impl.line,
+                    )
+                }
+                val copied = own.copy(owner = struct.name, traitName = qualifierTrait)
+                copied.defaultSourceDecl = tm.defaultSourceDecl ?: tm
+                effective += copied
             }
         }
         return effective
@@ -1209,6 +1272,9 @@ class TypeChecker {
             if (param.isOut) {
                 throw SemaException("A borrowed view parameter cannot be out")
             }
+            if (param.defaultValue != null) {
+                throw SemaException("Borrowed view parameter ${param.name} cannot have a default value")
+            }
             when (param.type.kind) {
                 TypeKind.UNIT, TypeKind.STRING, TypeKind.TRAIT, TypeKind.FUNCTION, TypeKind.OWN ->
                     throw SemaException("A borrowed view parameter cannot have type ${param.type}")
@@ -1221,6 +1287,14 @@ class TypeChecker {
         }
         if (param.isOut && !allowOutNonStruct && param.type.kind != TypeKind.STRUCT) {
             throw SemaException("out parameters are only supported on fixed-address functions")
+        }
+        if (param.defaultValue != null) {
+            if (param.isOut) {
+                throw SemaException("out parameter ${param.name} cannot have a default value")
+            }
+            if (param.isVar) {
+                throw SemaException("var parameter ${param.name} cannot have a default value")
+            }
         }
     }
 
@@ -2232,6 +2306,7 @@ class TypeChecker {
         val typeMap = template.typeParams.zip(resolvedArgs).toMap()
         val mono = substituteFunDecl(template, typeMap, resolvedArgs)
         monomorphizedCache[key] = mono
+        if (ownerScope != null) funOwners[mono] = ownerScope
         funPackages[mono] = funPackages[template] ?: ownerScope?.packageName ?: currentPackage
         val savedScope = scope
         val savedImports = fileImports
@@ -2386,6 +2461,7 @@ class TypeChecker {
             }
         }
         if (fn.fixedAddress != null) checkFixedAddressFunction(fn)
+        ensureParamDefaultsChecked(fn)
         val outer = scope
         val functionScope = globals.child()
         scope = functionScope
@@ -2452,7 +2528,8 @@ class TypeChecker {
                 e.entries.any { entry -> entry.conditions.any(::containsLocalDeclInExpr) || containsLocalDecl(entry.body) }
         is UnaryOp -> containsLocalDeclInExpr(e.operand)
         is BinaryOp -> containsLocalDeclInExpr(e.left) || containsLocalDeclInExpr(e.right)
-        is Call -> containsLocalDeclInExpr(e.callee) || e.args.any(::containsLocalDeclInExpr)
+        is Call -> containsLocalDeclInExpr(e.callee) || e.args.any(::containsLocalDeclInExpr) ||
+            e.defaultArgs.any { containsLocalDeclInExpr(it.second) }
         is Assign -> containsLocalDeclInExpr(e.target) || containsLocalDeclInExpr(e.value)
         is ArrayAccess -> containsLocalDeclInExpr(e.array) || containsLocalDeclInExpr(e.index)
         is MemberAccess -> containsLocalDeclInExpr(e.receiver)
@@ -2495,6 +2572,7 @@ class TypeChecker {
                 throw SemaException("A struct value is not first class: return type")
             }
         }
+        ensureParamDefaultsChecked(fn)
         val outer = scope
         val methodScope = globals.child()
         scope = methodScope
@@ -2841,7 +2919,7 @@ class TypeChecker {
                         throw SemaException("own T cannot have an explicit address", stmt.line)
                     }
                     stmt.ownCleanup = ownCleanupFor(type, stmt.line)
-                    currentCheckingFun?.let { ownUsingFuns.add(it) }
+                    recordOwnUse()
                 }
                 if (stmt.location is DynamicAddress || stmt.location is FixedAddress || stmt.location is FixedArray) {
                     when (type.kind) {
@@ -2961,6 +3039,9 @@ class TypeChecker {
             is ForStmt -> checkFor(stmt)
 
             is ReturnStmt -> {
+                if (inDefaultExpr) {
+                    throw SemaException("Control-flow jump is not allowed in a default parameter value")
+                }
                 if (inDeferDepth > 0) {
                     throw SemaException("return is not allowed inside defer")
                 }
@@ -2998,14 +3079,17 @@ class TypeChecker {
             is WhenEntry -> throw SemaException("A when entry cannot appear outside a when")
 
             is ReturnAtStmt -> {
+                if (inDefaultExpr) throw SemaException("Control-flow jump is not allowed in a default parameter value")
                 if (inDeferDepth > 0) throw SemaException("return@ is not allowed inside defer")
                 (stmt.target as? ReturnAtLabel)?.let { requireLabel(it.name) }
             }
             is BreakStmt -> {
+                if (inDefaultExpr) throw SemaException("Control-flow jump is not allowed in a default parameter value")
                 if (inDeferDepth > 0) throw SemaException("break is not allowed inside defer")
                 stmt.label?.let { requireLabel(it) }
             }
             is ContinueStmt -> {
+                if (inDefaultExpr) throw SemaException("Control-flow jump is not allowed in a default parameter value")
                 if (inDeferDepth > 0) throw SemaException("continue is not allowed inside defer")
                 stmt.label?.let { requireLabel(it) }
             }
@@ -4338,6 +4422,9 @@ class TypeChecker {
         val symbol = lookup(callee.name)
         if (symbol == null) {
             if (callee.name == "nop" || callee.name == "brk") {
+                if (expr.argNames.any { it != null }) {
+                    throw SemaException("Named arguments are not allowed on ${callee.name}", expr.line)
+                }
                 if (expr.args.isNotEmpty()) {
                     throw SemaException("Function ${callee.name} expects 0 arguments but got ${expr.args.size}")
                 }
@@ -4377,7 +4464,7 @@ class TypeChecker {
                     expr.inlinedCallee = targetSym.decl
                     expr.inlinedCalleePrefix = targetSym.prefix
                 }
-                checkCallArgs(expr, callee.name, targetSym.decl.params, inlineLambdas = inlineHigherOrder)
+                checkCallArgs(expr, callee.name, targetSym.decl, inlineLambdas = inlineHigherOrder)
                 expr.type = targetSym.decl.retType ?: Types.unit
                 return expr.type
             }
@@ -4431,6 +4518,9 @@ class TypeChecker {
             // type is inferred from the expected type, and the arguments are
             // checked only for well-formedness.
             is Symbol.DataSymbol -> {
+                if (expr.argNames.any { it != null }) {
+                    throw SemaException("Named arguments are not allowed on indirect or function-value calls", expr.line)
+                }
                 // A function-pointer-typed variable is called through the
                 // pointer: its signature is known, so the arguments are
                 // checked against it.
@@ -4645,23 +4735,353 @@ class TypeChecker {
         else -> throw IllegalArgumentException("Not a contextual int literal: $expr")
     }
 
+    private fun defaultSource(fn: FunDecl): FunDecl = fn.defaultSourceDecl ?: fn
+
+    /**
+     * Type-checks [fn]'s parameter default expressions once, in [fn]'s declaring
+     * file scope with earlier parameters (and `this` for inherent methods) visible.
+     */
+    private fun ensureParamDefaultsChecked(fn: FunDecl) {
+        val src = defaultSource(fn)
+        if (src.typeParams.isNotEmpty()) return
+        if (src.params.none { it.defaultValue != null }) {
+            checkedDefaults.add(src)
+            return
+        }
+        if (!checkedDefaults.add(src)) return
+        if (!checkingDefaults.add(src)) return
+
+        val ownerScope = funOwners[src]
+        val savedScope = scope
+        val savedPackage = currentPackage
+        val savedFile = currentFile
+        val savedImports = fileImports
+        val savedStructs = structTypes
+        val savedTraits = traitTypes
+        val savedEnums = enumTypes
+        val savedThis = currentThis
+        val savedReturnType = currentReturnType
+        val savedFunctionName = currentFunctionName
+        val savedLabels = currentLabels
+        val savedLambdaDepth = currentLambdaDepth
+        val savedBorrowDepth = currentBorrowDepth
+        val savedInDeferDepth = inDeferDepth
+        val savedInDefaultExpr = inDefaultExpr
+        val savedCheckingFun = currentCheckingFun
+        val savedCheckingDefault = currentCheckingDefaultExpr
+        val savedLambdas = activeLambdas.toList()
+        val canHaveViewParam = src.isInline && src.fixedAddress == null && !src.isExternal && !src.isInterrupt
+        val inlineHigherOrder = isHigherOrderInlineFun(src)
+
+        ownership.enterFunction()
+        try {
+            if (ownerScope != null) {
+                currentFile = ownerScope
+                currentPackage = ownerScope.packageName
+                fileImports = ownerScope.imports
+                structTypes = LinkedHashMap(structsByScope.getValue(ownerScope)).apply {
+                    savedStructs.forEach { (k, v) -> putIfAbsent(k, v) }
+                }
+                traitTypes = LinkedHashMap(traitsByScope.getValue(ownerScope)).apply {
+                    savedTraits.forEach { (k, v) -> putIfAbsent(k, v) }
+                }
+                enumTypes = LinkedHashMap(enumsByScope.getValue(ownerScope)).apply {
+                    savedEnums.forEach { (k, v) -> putIfAbsent(k, v) }
+                }
+            }
+            val ownerGlobals = ownerScope?.let { sc ->
+                fileGlobalsScopes[sc] ?: declarationScope(sc, requireNotNull(program))
+            } ?: savedScope
+            val paramScope = ownerGlobals.child()
+            scope = paramScope
+            // Only inherent impl methods have a concrete struct `this` in default expressions.
+            currentThis = if (src.owner != null && src.traitName == null) structTypes[src.owner] else null
+            currentReturnType = null
+            currentFunctionName = src.name
+            currentLabels = emptySet()
+            currentLambdaDepth = 1
+            currentBorrowDepth = 0
+            inDeferDepth = 0
+            inDefaultExpr = true
+            currentCheckingFun = null
+            activeLambdas.clear()
+
+            src.params.forEach { param ->
+                resolveType(param.type, allowViewParams = canHaveViewParam)
+                validateOwnFunctionType(param.type, allow = src.isInline)
+                validateParamModifiers(param, allowOutNonStruct = src.fixedAddress != null)
+                if (param.type.kind == TypeKind.OWN && param.ownCleanup == null) {
+                    param.ownCleanup = ownCleanupFor(param.type, null)
+                }
+                val defExpr = param.defaultValue
+                if (defExpr != null) {
+                    currentCheckingDefaultExpr = defExpr
+                    when {
+                        param.type.kind == TypeKind.STRUCT -> {
+                            val defType = checkExpr(defExpr, param.type, allowStruct = true)
+                            if (!isAssignable(defType, param.type)) {
+                                throw SemaException("Attempt reassign ${param.type} $defType")
+                            }
+                            param.defaultTraitTarget = null
+                        }
+                        param.type.kind == TypeKind.TRAIT -> {
+                            val defType = checkExpr(defExpr, param.type, allowStruct = true)
+                            checkTraitAssignable(defType, param.type)
+                            param.defaultTraitTarget = coercedTraitTarget(defType, param.type)
+                        }
+                        defExpr is FunctionLit && inlineHigherOrder && param.type.kind == TypeKind.FUNCTION -> {
+                            val defType = checkFunctionLiteral(defExpr, param.type, isInlined = true)
+                            if (!isAssignable(defType, param.type)) {
+                                throw SemaException("Attempt reassign ${param.type} $defType")
+                            }
+                            param.defaultTraitTarget = null
+                        }
+                        else -> {
+                            val defType = checkExpr(defExpr, param.type)
+                            if (!isAssignable(defType, param.type)) {
+                                throw SemaException("Attempt reassign ${param.type} $defType")
+                            }
+                            param.defaultTraitTarget = null
+                        }
+                    }
+                    if (param.type.kind == TypeKind.OWN) {
+                        validateOwnMoveSource(defExpr)
+                        moveOwnValue(defExpr)
+                    }
+                    currentCheckingDefaultExpr = null
+                }
+                // Declare this parameter so subsequent parameters' defaults can reference it.
+                val isView = param.isView
+                val isReadOnly = !param.isVar
+                val sym = Symbol.DataSymbol(
+                    param.type,
+                    location = if (isView) {
+                        DynamicAddress(IntLit(0, Types.uword), param.type.kind == TypeKind.ARRAY)
+                    } else param.location,
+                    init = null,
+                    isVal = if (isView) {
+                        isReadOnly
+                    } else {
+                        !(param.type.kind == TypeKind.STRUCT && (param.isVar || param.isOut))
+                    },
+                    isParam = !isView,
+                    isVolatile = isView,
+                    isReadOnlyElements = isView && isReadOnly,
+                    lambdaDepth = 1,
+                    borrowDepth = 0,
+                )
+                sym.ownCleanup = param.ownCleanup
+                paramScope.declare(param.name, sym)
+                if (param.type.kind == TypeKind.OWN) {
+                    ownership.declare(sym)
+                }
+            }
+        } finally {
+            ownership.leaveFunction()
+            checkingDefaults.remove(src)
+            activeLambdas.clear()
+            activeLambdas.addAll(savedLambdas)
+            scope = savedScope
+            currentPackage = savedPackage
+            currentFile = savedFile
+            fileImports = savedImports
+            structTypes = savedStructs
+            traitTypes = savedTraits
+            enumTypes = savedEnums
+            currentThis = savedThis
+            currentReturnType = savedReturnType
+            currentFunctionName = savedFunctionName
+            currentLabels = savedLabels
+            currentLambdaDepth = savedLambdaDepth
+            currentBorrowDepth = savedBorrowDepth
+            inDeferDepth = savedInDeferDepth
+            inDefaultExpr = savedInDefaultExpr
+            currentCheckingFun = savedCheckingFun
+            currentCheckingDefaultExpr = savedCheckingDefault
+        }
+    }
+
+    private sealed class ArgBindResult {
+        data class Ok(
+            val argToParam: List<Int>,
+            val missingDefaults: List<Int>,
+        ) : ArgBindResult()
+        data class Err(val message: String, val isArityOnly: Boolean = false) : ArgBindResult()
+    }
+
+    /** Validates call-site argument naming syntax (no positional arg after a named arg inside parens). */
+    private fun validateCallArgOrder(expr: Call) {
+        if (expr.argNames.isEmpty()) return
+        val inParenCount = expr.args.size - expr.trailingLambdaCount
+        var sawNamed = false
+        for (i in 0 until inParenCount) {
+            if (expr.argNames.getOrNull(i) != null) {
+                sawNamed = true
+            } else if (sawNamed) {
+                throw SemaException("Positional argument is not allowed after a named argument", expr.line)
+            }
+        }
+    }
+
+    /** Binds [expr]'s positional, named, and trailing-lambda arguments to [fn]'s parameters. */
+    private fun bindCallArguments(name: String, fn: FunDecl, expr: Call): ArgBindResult {
+        val params = fn.params
+        val defSrc = defaultSource(fn)
+        val args = expr.args
+        val argNames = expr.argNames
+        val trailing = expr.trailingLambdaCount
+        val inParenCount = args.size - trailing
+        val hasAnyDefaults = defSrc.params.any { it.defaultValue != null }
+
+        if (argNames.isEmpty() && !hasAnyDefaults && trailing == 0) {
+            return if (args.size == params.size) {
+                ArgBindResult.Ok((0 until args.size).toList(), emptyList())
+            } else {
+                ArgBindResult.Err("Function $name expects ${params.size} arguments but got ${args.size}", isArityOnly = true)
+            }
+        }
+
+        val bound = BooleanArray(params.size)
+        val mapping = IntArray(args.size) { -1 }
+
+        for (i in 0 until inParenCount) {
+            val argName = argNames.getOrNull(i)
+            if (argName == null) {
+                if (i >= params.size) {
+                    val msg = if (!hasAnyDefaults && argNames.isEmpty()) {
+                        "Function $name expects ${params.size} arguments but got ${args.size}"
+                    } else {
+                        "Function $name expects at most ${params.size} arguments but got ${args.size}"
+                    }
+                    return ArgBindResult.Err(msg, isArityOnly = true)
+                }
+                mapping[i] = i
+                bound[i] = true
+            } else {
+                val p = params.indexOfFirst { it.name == argName }
+                if (p < 0) {
+                    return ArgBindResult.Err("No parameter named '$argName' in function $name")
+                }
+                if (bound[p]) {
+                    return ArgBindResult.Err("Argument for parameter '$argName' is already passed")
+                }
+                mapping[i] = p
+                bound[p] = true
+            }
+        }
+
+        for (t in 0 until trailing) {
+            val argIdx = inParenCount + t
+            val targetParam = params.size - trailing + t
+            if (targetParam < 0 || targetParam >= params.size) {
+                val msg = if (!hasAnyDefaults && argNames.isEmpty()) {
+                    "Function $name expects ${params.size} arguments but got ${args.size}"
+                } else {
+                    "Function $name expects at most ${params.size} arguments but got ${args.size}"
+                }
+                return ArgBindResult.Err(msg, isArityOnly = true)
+            }
+            if (bound[targetParam]) {
+                return ArgBindResult.Err("Argument for parameter '${params[targetParam].name}' is already passed")
+            }
+            mapping[argIdx] = targetParam
+            bound[targetParam] = true
+        }
+
+        val missingDefaults = mutableListOf<Int>()
+        for (p in params.indices) {
+            if (!bound[p]) {
+                if (defSrc.params[p].defaultValue != null) {
+                    missingDefaults += p
+                } else if (!hasAnyDefaults && argNames.isEmpty()) {
+                    return ArgBindResult.Err(
+                        "Function $name expects ${params.size} arguments but got ${args.size}",
+                        isArityOnly = true,
+                    )
+                } else {
+                    return ArgBindResult.Err("No value passed for parameter '${params[p].name}'")
+                }
+            }
+        }
+        return ArgBindResult.Ok(mapping.toList(), missingDefaults)
+    }
+
+    /** Records resolved argument mapping, default expressions, trait targets, and interrupt edges on [expr]. */
+    private fun applyCallBinding(
+        expr: Call,
+        chosenFn: FunDecl,
+        binding: ArgBindResult.Ok,
+        explicitTraitTargets: List<WolinType?>,
+    ) {
+        val defSrc = defaultSource(chosenFn)
+        ensureParamDefaultsChecked(defSrc)
+        val isIdentity = binding.argToParam.size == chosenFn.params.size &&
+            binding.argToParam.withIndex().all { (i, p) -> i == p }
+        expr.argMapping = if (isIdentity) null else binding.argToParam
+
+        val targets = MutableList<WolinType?>(chosenFn.params.size) { null }
+        for (i in expr.args.indices) {
+            targets[binding.argToParam[i]] = explicitTraitTargets[i]
+        }
+        for (p in binding.missingDefaults) {
+            targets[p] = defSrc.params[p].defaultTraitTarget
+        }
+        expr.argTraitTargets = targets
+
+        if (binding.missingDefaults.isNotEmpty()) {
+            expr.defaultArgs = binding.missingDefaults.map { p -> p to defSrc.params[p].defaultValue!! }
+            expr.defaultOwnerPrefix = funOwners[defSrc]?.mangledPrefix ?: ""
+            expr.defaultParamNames = defSrc.params.map { it.name }
+            for ((_, defExpr) in expr.defaultArgs) {
+                defaultExprCallEdges[defExpr]?.forEach { recordCallEdge(it) }
+                if (defExpr in defaultExprClosureHeap) recordClosureHeapUse()
+                if (defExpr in defaultExprFreeClosure) recordFreeClosureUse()
+                if (defExpr in defaultExprOwnUsers) recordOwnUse()
+            }
+        } else {
+            expr.defaultArgs = emptyList()
+            expr.defaultOwnerPrefix = ""
+            expr.defaultParamNames = emptyList()
+        }
+    }
+
+    private fun recordOwnUse() {
+        currentCheckingFun?.let { ownUsingFuns.add(it) }
+        currentCheckingDefaultExpr?.let { defaultExprOwnUsers.add(it) }
+    }
+
+    private fun recordFreeClosureUse() {
+        currentCheckingFun?.let { freeClosureUsers.add(it) }
+        currentCheckingDefaultExpr?.let { defaultExprFreeClosure.add(it) }
+    }
+
+    private fun recordClosureHeapUse() {
+        currentCheckingFun?.let { closureHeapUsers.add(it) }
+        currentCheckingDefaultExpr?.let { defaultExprClosureHeap.add(it) }
+    }
+
     /**
      * Resolves a call to [name] among [candidates], returning the index of the
      * winning declaration in [candidates] after type-checking [expr.args].
      */
     private fun resolveOverload(name: String, candidates: List<FunDecl>, expr: Call): Int {
-        val arityIndices = candidates.indices.filter { candidates[it].params.size == expr.args.size }
-        if (arityIndices.isEmpty()) {
+        validateCallArgOrder(expr)
+        val bindings = candidates.map { bindCallArguments(name, it, expr) }
+        val viable = candidates.indices.filter { bindings[it] is ArgBindResult.Ok }
+        if (viable.isEmpty()) {
             if (candidates.size == 1) {
-                throw SemaException(
-                    "Function $name expects ${candidates[0].params.size} arguments but got ${expr.args.size}",
-                )
+                val err = bindings[0] as ArgBindResult.Err
+                throw SemaException(err.message, expr.line)
             }
-            throw SemaException("No overload of $name takes ${expr.args.size} arguments")
+            if (expr.argNames.isEmpty()) {
+                throw SemaException("No overload of $name takes ${expr.args.size} arguments", expr.line)
+            }
+            throw SemaException("No matching overload for call to $name", expr.line)
         }
-        if (arityIndices.size == 1) {
-            val idx = arityIndices.single()
-            checkCallArgs(expr, name, candidates[idx].params)
+        if (viable.size == 1) {
+            val idx = viable.single()
+            val chosenFn = candidates[idx]
+            checkCallArgs(expr, name, chosenFn, inlineLambdas = isHigherOrderInlineFun(chosenFn))
             return idx
         }
 
@@ -4669,8 +5089,9 @@ class TypeChecker {
         // receive smallestType and AST nodes are not mutated across probes.
         val argTypes = expr.args.mapIndexed { i, arg ->
             if (arg is FunctionLit) null else {
-                val allowStruct = arityIndices.any {
-                    val k = candidates[it].params[i].type.kind
+                val allowStruct = viable.any { idx ->
+                    val paramIdx = (bindings[idx] as ArgBindResult.Ok).argToParam[i]
+                    val k = candidates[idx].params[paramIdx].type.kind
                     k == TypeKind.STRUCT || k == TypeKind.TRAIT
                 }
                 checkExpr(arg, null, allowStruct = allowStruct)
@@ -4680,67 +5101,87 @@ class TypeChecker {
         fun matchesLambda(arg: FunctionLit, paramType: WolinType): Boolean =
             paramType.kind == TypeKind.FUNCTION && paramType.params.size == arg.params.size
 
-        fun matchesExact(fn: FunDecl): Boolean = expr.args.indices.all { i ->
-            val arg = expr.args[i]
-            val param = fn.params[i]
-            if (arg is FunctionLit) {
-                matchesLambda(arg, param.type)
-            } else {
-                exactParamMatch(argTypes[i]!!, param)
+        fun matchesExact(idx: Int): Boolean {
+            val fn = candidates[idx]
+            val bind = bindings[idx] as ArgBindResult.Ok
+            return expr.args.indices.all { i ->
+                val arg = expr.args[i]
+                val param = fn.params[bind.argToParam[i]]
+                if (arg is FunctionLit) {
+                    matchesLambda(arg, param.type)
+                } else {
+                    exactParamMatch(argTypes[i]!!, param)
+                }
             }
         }
 
-        val exact = arityIndices.filter { matchesExact(candidates[it]) }
+        fun narrowNoDefaults(indices: List<Int>): List<Int> {
+            if (indices.size <= 1) return indices
+            val noDefaults = indices.filter { (bindings[it] as ArgBindResult.Ok).missingDefaults.isEmpty() }
+            return if (noDefaults.size == 1) noDefaults else indices
+        }
+
+        val exact = narrowNoDefaults(viable.filter { matchesExact(it) })
         if (exact.size == 1) {
             val chosen = exact.single()
             val chosenFn = candidates[chosen]
+            val bind = bindings[chosen] as ArgBindResult.Ok
             val params = chosenFn.params
             val inlineLambdas = isHigherOrderInlineFun(chosenFn)
             expr.args.forEachIndexed { i, arg ->
+                val param = params[bind.argToParam[i]]
                 if (arg is FunctionLit) {
-                    checkFunctionLiteral(arg, params[i].type, isInlined = inlineLambdas)
+                    checkFunctionLiteral(arg, param.type, isInlined = inlineLambdas)
                 }
-                checkChosenParamArg(arg, params[i])
+                checkChosenParamArg(arg, param)
             }
-            expr.argTraitTargets = List(params.size) { null }
+            applyCallBinding(expr, chosenFn, bind, List(expr.args.size) { null })
             return chosen
         }
         if (exact.size > 1) {
-            throw SemaException("Ambiguous overload for call to $name")
+            throw SemaException("Ambiguous overload for call to $name", expr.line)
         }
 
-        fun matchesContextual(fn: FunDecl): Boolean = expr.args.indices.all { i ->
-            val arg = expr.args[i]
-            val param = fn.params[i]
-            when {
-                isContextualIntLiteral(arg) -> param.type.isInteger && fits(literalValue(arg), param.type)
-                arg is FunctionLit -> matchesLambda(arg, param.type)
-                else -> contextualParamMatch(argTypes[i]!!, param)
+        fun matchesContextual(idx: Int): Boolean {
+            val fn = candidates[idx]
+            val bind = bindings[idx] as ArgBindResult.Ok
+            return expr.args.indices.all { i ->
+                val arg = expr.args[i]
+                val param = fn.params[bind.argToParam[i]]
+                when {
+                    isContextualIntLiteral(arg) -> param.type.isInteger && fits(literalValue(arg), param.type)
+                    arg is FunctionLit -> matchesLambda(arg, param.type)
+                    else -> contextualParamMatch(argTypes[i]!!, param)
+                }
             }
         }
 
-        val contextual = arityIndices.filter { matchesContextual(candidates[it]) }
+        val contextual = narrowNoDefaults(viable.filter { matchesContextual(it) })
         if (contextual.size == 1) {
             val chosen = contextual.single()
             val chosenFn = candidates[chosen]
+            val bind = bindings[chosen] as ArgBindResult.Ok
             val params = chosenFn.params
             val inlineLambdas = isHigherOrderInlineFun(chosenFn)
+            val explicitTargets = MutableList<WolinType?>(expr.args.size) { null }
             expr.args.forEachIndexed { i, arg ->
+                val param = params[bind.argToParam[i]]
                 if (arg is FunctionLit) {
-                    checkFunctionLiteral(arg, params[i].type, isInlined = inlineLambdas)
+                    checkFunctionLiteral(arg, param.type, isInlined = inlineLambdas)
                 } else if (isContextualIntLiteral(arg)) {
-                    checkExpr(arg, params[i].type)
+                    checkExpr(arg, param.type)
                 }
-                checkChosenParamArg(arg, params[i])
+                checkChosenParamArg(arg, param)
+                explicitTargets[i] = coercedTraitTarget(arg.type, param.type)
             }
-            expr.argTraitTargets = params.mapIndexed { i, p -> coercedTraitTarget(expr.args[i].type, p.type) }
+            applyCallBinding(expr, chosenFn, bind, explicitTargets)
             return chosen
         }
         if (contextual.size > 1) {
-            throw SemaException("Ambiguous overload for call to $name")
+            throw SemaException("Ambiguous overload for call to $name", expr.line)
         }
         val argDesc = expr.args.indices.joinToString(", ") { i -> argTypes[i]?.toString() ?: "lambda" }
-        throw SemaException("No matching overload for call to $name($argDesc)")
+        throw SemaException("No matching overload for call to $name($argDesc)", expr.line)
     }
 
     /** Returns [paramType] when [argType] needs a temporary trait cell for a struct/subtrait coercion. */
@@ -4782,10 +5223,16 @@ class TypeChecker {
 
     /** Records a direct call so interrupt handlers can be checked transitively. */
     private fun recordCallEdge(callee: FunDecl) {
-        val caller = currentCheckingFun ?: return
-        callEdges.getOrPut(caller) {
-            java.util.Collections.newSetFromMap(IdentityHashMap<FunDecl, Boolean>())
-        }.add(callee)
+        currentCheckingFun?.let { caller ->
+            callEdges.getOrPut(caller) {
+                java.util.Collections.newSetFromMap(IdentityHashMap<FunDecl, Boolean>())
+            }.add(callee)
+        }
+        currentCheckingDefaultExpr?.let { defExpr ->
+            defaultExprCallEdges.getOrPut(defExpr) {
+                java.util.Collections.newSetFromMap(IdentityHashMap<FunDecl, Boolean>())
+            }.add(callee)
+        }
     }
 
     private fun declaresOwn(fn: FunDecl): Boolean =
@@ -4843,15 +5290,16 @@ class TypeChecker {
         }
     }
 
-    private fun checkCallArgs(expr: Call, name: String, params: List<Param>, inlineLambdas: Boolean = false) {
-        if (params.size != expr.args.size) {
-            throw SemaException(
-                "Function $name expects ${params.size} arguments but got ${expr.args.size}"
-            )
+    private fun checkCallArgs(expr: Call, name: String, fn: FunDecl, inlineLambdas: Boolean = false) {
+        validateCallArgOrder(expr)
+        val bind = when (val res = bindCallArguments(name, fn, expr)) {
+            is ArgBindResult.Ok -> res
+            is ArgBindResult.Err -> throw SemaException(res.message, expr.line)
         }
-        val targets = MutableList<WolinType?>(params.size) { null }
+        val params = fn.params
+        val explicitTargets = MutableList<WolinType?>(expr.args.size) { null }
         expr.args.forEachIndexed { index, argument ->
-            val param = params[index]
+            val param = params[bind.argToParam[index]]
             when {
                 param.isView -> checkBorrowArg(argument, param)
                 param.type.kind == TypeKind.STRUCT -> {
@@ -4865,7 +5313,7 @@ class TypeChecker {
                 param.type.kind == TypeKind.TRAIT -> {
                     val argumentType = checkExpr(argument, param.type, allowStruct = true)
                     checkTraitAssignable(argumentType, param.type)
-                    targets[index] = coercedTraitTarget(argumentType, param.type)
+                    explicitTargets[index] = coercedTraitTarget(argumentType, param.type)
                 }
                 param.isOut -> checkOutArgument(argument, param.type)
                 argument is FunctionLit && inlineLambdas && param.type.kind == TypeKind.FUNCTION -> {
@@ -4886,7 +5334,7 @@ class TypeChecker {
                 moveOwnValue(argument)
             }
         }
-        expr.argTraitTargets = targets
+        applyCallBinding(expr, fn, bind, explicitTargets)
     }
 
     /**
@@ -5144,6 +5592,8 @@ class TypeChecker {
         }
         val outerBorrowDepth = currentBorrowDepth
         if (hasViewParams) currentBorrowDepth++
+        val outerInDefaultExpr = inDefaultExpr
+        if (!isInlined) inDefaultExpr = false
         val ctx = if (isInlined) null else LambdaContext(expr, newDepth, outerThis).also { activeLambdas.addLast(it) }
         if (!isInlined) ownership.enterFunction()
         try {
@@ -5182,6 +5632,7 @@ class TypeChecker {
             if (!isInlined) ownership.leaveFunction()
             if (ctx != null) activeLambdas.removeLast()
             currentBorrowDepth = outerBorrowDepth
+            inDefaultExpr = outerInDefaultExpr
             currentLambdaDepth = outerLambdaDepth
             scope = outer
             currentLabels = outerLabels
@@ -5283,7 +5734,7 @@ class TypeChecker {
             heapClosureRuntime = resolveHeapClosureRuntimeOrNull()
                 ?: throw SemaException("freeClosure requires stdlib/wolin/heap.kt (missing wolin.__closureFreeEnv)", expr.line)
         }
-        currentCheckingFun?.let { freeClosureUsers.add(it) }
+        recordFreeClosureUse()
         return Types.unit.also { expr.type = it }
     }
 
@@ -5520,7 +5971,7 @@ class TypeChecker {
         val rt = heapClosureRuntime ?: resolveHeapClosureRuntimeOrNull()
             ?: throw SemaException("Capturing lambda cannot $reason (requires stdlib/wolin/heap.kt)")
         heapClosureRuntime = rt
-        currentCheckingFun?.let { closureHeapUsers.add(it) }
+        recordClosureHeapUse()
 
         for (lit in candidates) {
             lit.isHeapEnv = true

@@ -48,6 +48,32 @@ noinline fun heavy(x: ubyte): ubyte { return x * 3 }
 - `sizeOf<T>()` and `sizeOf(expr)` yield a compile-time `uword` byte size
   (see Fixed addresses).
 
+**Default parameter values and named arguments:**
+
+- Parameters on free functions (including `inline`, `noinline`, generic `fun <T>`,
+  fixed-address ROM functions, and `external fun`), inherent `impl` methods,
+  and `trait` methods may specify default values (`param: Type = expr`).
+- Default expressions are checked once in the declaring file's scope and may
+  reference constants, enums, globals (including `private`/`internal`
+  declarations of the declaring file), function/method calls, and **earlier
+  parameters** (`fun f(a: ubyte, b: ubyte = a + 1)`), plus `this` in inherent
+  `impl` methods. Control-flow jumps (`return`, `return@`, `break`, `continue`)
+  are not allowed in default expressions.
+- `out`, `var` struct, and borrowed view (`T^`) parameters cannot have default
+  values. An overriding method in `impl Struct : Trait` cannot specify defaults;
+  it inherits the trait method's defaults for both static and dynamic calls.
+- Call sites may pass **named arguments** (`f(1, c = true, b = 2)`), skipping
+  middle or non-trailing defaulted parameters. Inside parentheses, positional
+  arguments cannot follow a named argument; a trailing lambda outside
+  parentheses binds to the last parameter even when earlier parameters use
+  defaults (`repeat { ... }`).
+- Evaluation order is Kotlin-style: receiver first, explicit arguments in
+  call-site left-to-right order (each evaluated once), then omitted defaults
+  in parameter declaration order. Defaults expand at the call site with zero
+  wrapper functions, mangling changes, or vtable overhead.
+- Named arguments are not allowed on compiler intrinsics (`addrOf`, `slice`,
+  `sizeOf`, `asm`, …) or indirect / function-value calls.
+
 **Overloading and mangling:**
 
 - Free functions, inherent struct methods, and trait methods may be overloaded

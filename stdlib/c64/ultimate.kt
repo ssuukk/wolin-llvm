@@ -122,6 +122,6 @@ enum TurboEnableRead {
 //
 // [speed] is a TurboSpeedU64 or TurboSpeedU64E2 value for the machine in
 // use; [badline] selects whether badline timing stays enabled.
-fun setTurbo(speed: ubyte, badline: TurboBadline) {
+fun setTurbo(speed: ubyte, badline: TurboBadline = TurboBadline.DISABLED) {
     turboControl = speed | badline
 }

@@ -489,6 +489,7 @@ class AstBuilder(private val baseDir: Path? = null) {
                 ctx.start.line,
             )
         }
+        val defaultExpr = ctx.expression()?.let { buildExpression(it) }
         return Param(
             param.simpleIdentifier().text,
             info.type,
@@ -496,6 +497,7 @@ class AstBuilder(private val baseDir: Path? = null) {
             isOut = isOut,
             isVar = isVar,
             isView = info.isView,
+            defaultValue = defaultExpr,
         )
     }
 
@@ -944,7 +946,7 @@ class AstBuilder(private val baseDir: Path? = null) {
             if (ctx.annotatedLambda().isNotEmpty() || ctx.typeArguments() != null) {
                 throw SemaException("addrOf does not accept lambdas or type arguments", ctx.start.line)
             }
-            val args = ctx.valueArguments()?.valueArgument().orEmpty().map { buildExpression(it.expression()) }
+            val args = buildPositionalIntrinsicArgs(ctx, "addrOf")
             if (args.size != 1) {
                 throw SemaException("addrOf expects 1 argument, got ${args.size}", ctx.start.line)
             }
@@ -954,7 +956,7 @@ class AstBuilder(private val baseDir: Path? = null) {
             if (ctx.annotatedLambda().isNotEmpty() || ctx.typeArguments() != null) {
                 throw SemaException("slice does not accept lambdas or type arguments", ctx.start.line)
             }
-            val args = ctx.valueArguments()?.valueArgument().orEmpty().map { buildExpression(it.expression()) }
+            val args = buildPositionalIntrinsicArgs(ctx, "slice")
             if (args.size != 2) {
                 throw SemaException("slice expects 2 arguments (array, offset), got ${args.size}", ctx.start.line)
             }
@@ -964,7 +966,7 @@ class AstBuilder(private val baseDir: Path? = null) {
             if (ctx.annotatedLambda().isNotEmpty() || ctx.typeArguments() != null) {
                 throw SemaException("strBytes does not accept lambdas or type arguments", ctx.start.line)
             }
-            val args = ctx.valueArguments()?.valueArgument().orEmpty().map { buildExpression(it.expression()) }
+            val args = buildPositionalIntrinsicArgs(ctx, "strBytes")
             if (args.size != 1) {
                 throw SemaException("strBytes expects 1 argument, got ${args.size}", ctx.start.line)
             }
@@ -977,7 +979,7 @@ class AstBuilder(private val baseDir: Path? = null) {
             if (ctx.annotatedLambda().isNotEmpty() || ctx.typeArguments() != null) {
                 throw SemaException("${callee.name} does not accept lambdas or type arguments", ctx.start.line)
             }
-            val args = ctx.valueArguments()?.valueArgument().orEmpty().map { buildExpression(it.expression()) }
+            val args = buildPositionalIntrinsicArgs(ctx, callee.name)
             if (args.size !in 1..2) {
                 throw SemaException("${callee.name} expects 1 or 2 arguments, got ${args.size}", ctx.start.line)
             }
@@ -987,7 +989,7 @@ class AstBuilder(private val baseDir: Path? = null) {
             if (ctx.annotatedLambda().isNotEmpty() || ctx.typeArguments() != null) {
                 throw SemaException("${callee.name} does not accept lambdas or type arguments", ctx.start.line)
             }
-            val args = ctx.valueArguments()?.valueArgument().orEmpty().map { buildExpression(it.expression()) }
+            val args = buildPositionalIntrinsicArgs(ctx, callee.name)
             if (args.size != 2) {
                 throw SemaException("${callee.name} expects 2 arguments (hi, lo), got ${args.size}", ctx.start.line)
             }
@@ -1025,11 +1027,11 @@ class AstBuilder(private val baseDir: Path? = null) {
             if (ctx.annotatedLambda().isNotEmpty()) {
                 throw SemaException("freeClosure does not take a lambda", line)
             }
-            val valArgs = ctx.valueArguments()?.valueArgument().orEmpty()
+            val valArgs = buildPositionalIntrinsicArgs(ctx, "freeClosure")
             if (valArgs.size != 1) {
                 throw SemaException("freeClosure expects 1 closure argument, got ${valArgs.size}", line)
             }
-            return FreeClosureExpr(buildExpression(valArgs.single().expression()), Types.unit, line)
+            return FreeClosureExpr(valArgs.single(), Types.unit, line)
         }
         if (callee is VarRef && callee.name == "sizeOf") {
             if (ctx.annotatedLambda().isNotEmpty()) {
@@ -1037,6 +1039,7 @@ class AstBuilder(private val baseDir: Path? = null) {
             }
             val typeArgs = ctx.typeArguments()?.typeProjection().orEmpty()
             val valArgs = ctx.valueArguments()?.valueArgument().orEmpty()
+            valArgs.forEach { rejectSpreadOrNamed(it, "sizeOf") }
             return when {
                 typeArgs.size == 1 && valArgs.isEmpty() -> {
                     val proj = typeArgs.single()
@@ -1069,21 +1072,55 @@ class AstBuilder(private val baseDir: Path? = null) {
             }
             info.type
         }
-        val valArgs = ctx.valueArguments()?.valueArgument().orEmpty().map { buildExpression(it.expression()) }
+        val rawValArgs = ctx.valueArguments()?.valueArgument().orEmpty()
+        val valArgs = mutableListOf<Expr>()
+        val valArgNames = mutableListOf<String?>()
+        for (va in rawValArgs) {
+            if (va.MULT() != null) unsupported("spread operator")
+            valArgNames += va.simpleIdentifier()?.text
+            valArgs += buildExpression(va.expression())
+        }
         val lambdaArgs = ctx.annotatedLambda().map { lambda ->
             if (lambda.unescapedAnnotation().isNotEmpty() || lambda.LabelDefinition() != null) {
                 unsupported("annotated lambda")
             }
             buildFunctionLiteral(lambda.functionLiteral())
         }
-        return Call(callee, valArgs + lambdaArgs, Types.unit, ctx.start.line, parsedTypeArgs)
+        val allNames = if (valArgNames.any { it != null }) {
+            valArgNames + List(lambdaArgs.size) { null }
+        } else {
+            emptyList()
+        }
+        return Call(
+            callee = callee,
+            args = valArgs + lambdaArgs,
+            type = Types.unit,
+            line = ctx.start.line,
+            typeArgs = parsedTypeArgs,
+            argNames = allNames,
+            trailingLambdaCount = lambdaArgs.size,
+        )
     }
+
+    private fun rejectSpreadOrNamed(va: KotlinParser.ValueArgumentContext, intrinsic: String) {
+        if (va.MULT() != null) unsupported("spread operator")
+        if (va.simpleIdentifier() != null) {
+            throw SemaException("Named arguments are not allowed on $intrinsic", va.start.line)
+        }
+    }
+
+    private fun buildPositionalIntrinsicArgs(ctx: KotlinParser.CallSuffixContext, intrinsic: String): List<Expr> =
+        ctx.valueArguments()?.valueArgument().orEmpty().map { va ->
+            rejectSpreadOrNamed(va, intrinsic)
+            buildExpression(va.expression())
+        }
 
     private fun buildAsmCall(ctx: KotlinParser.CallSuffixContext): AsmExpr {
         if (ctx.annotatedLambda().isNotEmpty() || ctx.typeArguments() != null) {
             throw SemaException("Inline asm does not accept lambdas or type arguments", ctx.start.line)
         }
         val valArgs = ctx.valueArguments()?.valueArgument().orEmpty()
+        valArgs.forEach { rejectSpreadOrNamed(it, "asm") }
         if (valArgs.isEmpty()) {
             throw SemaException("Inline asm must be a constant ASCII string literal", ctx.start.line)
         }
@@ -1104,6 +1141,7 @@ class AstBuilder(private val baseDir: Path? = null) {
             throw SemaException("incbin does not accept lambdas or type arguments", line)
         }
         val valArgs = ctx.valueArguments()?.valueArgument().orEmpty()
+        valArgs.forEach { rejectSpreadOrNamed(it, "incbin") }
         if (valArgs.size !in 1..3) {
             throw SemaException("incbin expects 1 to 3 arguments (path[, offset[, length]]), got ${valArgs.size}", line)
         }

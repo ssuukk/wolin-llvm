@@ -27,7 +27,7 @@ class LambdaEmitter(
     private val prefix: String,
 ) {
     private var counter = 0
-    private val collected = mutableListOf<Pair<String, FunctionLit>>()
+    private val collected = mutableListOf<Triple<String, FunctionLit, String>>()
 
     /**
      * Registers [lit] for emission and returns its `@name` function pointer.
@@ -35,7 +35,7 @@ class LambdaEmitter(
     fun emit(lit: FunctionLit, globals: List<GlobalDecl>): IrValue {
         val name = "${prefix}.lambda_function_$counter"
         counter++
-        collected += name to lit
+        collected += Triple(name, lit, stmt.activeModulePrefix())
         return IrValue("@\"$name\"", IrType.Ptr)
     }
 
@@ -46,8 +46,8 @@ class LambdaEmitter(
     ) {
         var idx = 0
         while (idx < collected.size) {
-            val (name, lit) = collected[idx]
-            emitFunction(name, lit, globals, foreignGlobals)
+            val (name, lit, ownerPrefix) = collected[idx]
+            emitFunction(name, lit, ownerPrefix, globals, foreignGlobals)
             idx++
         }
     }
@@ -56,6 +56,7 @@ class LambdaEmitter(
     private fun emitFunction(
         name: String,
         lit: FunctionLit,
+        ownerPrefix: String,
         globals: List<GlobalDecl>,
         foreignGlobals: List<ForeignGlobal>,
     ) {
@@ -89,6 +90,7 @@ class LambdaEmitter(
             envParam = envParam,
             isInlineEnv = lit.isInlineEnv,
             isHeapEnv = lit.isHeapEnv,
+            activePrefixOverride = ownerPrefix,
         )
         stmt.returnsLastExpression = false
         b.endFunction()

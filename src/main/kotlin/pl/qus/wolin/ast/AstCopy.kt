@@ -30,7 +30,15 @@ internal fun substituteFunDecl(
         val subLoc = (p.location as? DynamicAddress)?.let {
             DynamicAddress(copyExpr(it.expr, typeMap), subType.kind == TypeKind.ARRAY)
         } ?: p.location
-        Param(p.name, subType, subLoc, isOut = p.isOut, isVar = p.isVar, isView = p.isView)
+        Param(
+            p.name,
+            subType,
+            subLoc,
+            isOut = p.isOut,
+            isVar = p.isVar,
+            isView = p.isView,
+            defaultValue = p.defaultValue?.let { copyExpr(it, typeMap) },
+        )
     },
     retType = decl.retType?.let { substituteType(it, typeMap) },
     body = decl.body.map { copyStmt(it, typeMap) },
@@ -148,6 +156,8 @@ private fun copyExpr(e: Expr, typeMap: Map<String, WolinType>): Expr = when (e) 
         substituteType(e.type, typeMap),
         e.line,
         e.typeArgs.map { substituteType(it, typeMap) },
+        e.argNames.toList(),
+        e.trailingLambdaCount,
     )
     is ThisRef -> ThisRef(substituteType(e.type, typeMap))
     is MemberAccess -> MemberAccess(copyExpr(e.receiver, typeMap), e.name, substituteType(e.type, typeMap))

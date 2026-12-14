@@ -69,7 +69,7 @@ inline fun waitVblank() {
 // Set up VIC bank 3, the bitmap and the screen-matrix colours, then leave
 // the KERNAL mapped in. The caller must call this before setKernal, plot or
 // line.
-fun hiresInit(border: ubyte, background: ubyte, foreground: ubyte) {
+fun hiresInit(border: ubyte = 0, background: ubyte = 0, foreground: ubyte = 1) {
     interruptMask = true
 
     savedPort = cpuPort

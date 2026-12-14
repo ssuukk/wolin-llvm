@@ -117,7 +117,7 @@ class StmtEmitter(
     /** Whether the current block already has its terminator. */
     private var terminated = false
 
-    internal class SlotFrame {
+    internal class SlotFrame(val parent: SlotFrame? = null) {
         val localSlots = IdentityHashMap<LocalDecl, IrValue>()
         val heapBoxSlots = IdentityHashMap<LocalDecl, IrValue>()
         val forVarSlots = IdentityHashMap<ForStmt, IrValue>()
@@ -133,6 +133,7 @@ class StmtEmitter(
         /** Handle slots for `own` parameters of an inlined lambda literal, by name. */
         val inlineLambdaParamSlots = IdentityHashMap<FunctionLit, MutableMap<String, IrValue>>()
         val children = IdentityHashMap<Call, SlotFrame>()
+        val defaultChildren = IdentityHashMap<Call, SlotFrame>()
     }
 
     private var activeSlotFrame = SlotFrame()
@@ -274,6 +275,42 @@ class StmtEmitter(
      * `entry`, in source order), emits the body, and closes off the last
      * block.
      */
+    internal fun bindDefaultInlinedLambda(lit: FunctionLit, paramModes: List<FunctionParamSpec>): BoundInlinedLambda =
+        BoundInlinedLambda(
+            lit = lit,
+            lexicalVars = vars.snapshot(),
+            lexicalLambdas = HashMap(inlineLambdas),
+            outerThisValue = thisValue,
+            ownerPrefix = activeModulePrefix(),
+            lexicalSlotFrame = activeSlotFrame,
+            lexicalLoops = emptyList(),
+            paramModes = paramModes,
+        )
+
+    internal inline fun <R> withDefaultEvalScope(
+        call: Call,
+        receiver: IrValue?,
+        paramBindings: Map<String, VarStorage>,
+        block: () -> R,
+    ): R {
+        val savedVars = vars.snapshot()
+        val savedThis = thisValue
+        val savedPrefix = currentModulePrefix
+        val savedSlotFrame = activeSlotFrame
+        vars.resetToGlobalsAndPush(paramBindings)
+        thisValue = receiver
+        currentModulePrefix = call.defaultOwnerPrefix.ifEmpty { savedPrefix }
+        activeSlotFrame = savedSlotFrame.defaultChildren[call] ?: savedSlotFrame
+        return try {
+            block()
+        } finally {
+            vars.restore(savedVars)
+            thisValue = savedThis
+            currentModulePrefix = savedPrefix
+            activeSlotFrame = savedSlotFrame
+        }
+    }
+
     fun startFunction(
         prefix: String,
         params: List<IrValue>,
@@ -287,6 +324,7 @@ class StmtEmitter(
         envParam: IrValue? = null,
         isInlineEnv: Boolean = false,
         isHeapEnv: Boolean = false,
+        activePrefixOverride: String? = null,
     ) {
         this.thisValue = thisValue
         this.irqDispatch = irqDispatch
@@ -302,7 +340,7 @@ class StmtEmitter(
         inlineFrames.clear()
         inlineKinds.clear()
         inlineLambdas.clear()
-        currentModulePrefix = prefix
+        currentModulePrefix = activePrefixOverride?.ifEmpty { prefix } ?: prefix
         currentReturnTrait = fn.retType?.takeIf { it.kind == TypeKind.TRAIT }?.traitName
 
         // A global of another file lives under that file's prefix, so the
@@ -1274,6 +1312,7 @@ class StmtEmitter(
         stmts: List<Stmt>,
         frame: SlotFrame,
         activeInlines: MutableSet<FunDecl> = Collections.newSetFromMap(IdentityHashMap()),
+        activeDefaults: MutableSet<Expr> = Collections.newSetFromMap(IdentityHashMap()),
     ) {
         fun cell() = b.alloca(IrType.Array(IrType.I8, 4))
 
@@ -1347,6 +1386,18 @@ class StmtEmitter(
                         walkExpr(e.callee)
                     }
                     e.args.forEach(::walkExpr)
+                    if (e.defaultArgs.isNotEmpty()) {
+                        val defChild = frame.defaultChildren.getOrPut(e) { SlotFrame(parent = frame) }
+                        e.defaultArgs.forEach { (_, defExpr) ->
+                            if (activeDefaults.add(defExpr)) {
+                                try {
+                                    allocateFrameSlots(listOf(ExprStmt(defExpr)), defChild, activeInlines, activeDefaults)
+                                } finally {
+                                    activeDefaults.remove(defExpr)
+                                }
+                            }
+                        }
+                    }
                     e.inlinedCallee?.let { inlined ->
                         if (activeInlines.add(inlined)) {
                             try {
@@ -1356,7 +1407,7 @@ class StmtEmitter(
                                         child.inlineParamSlots[param] = b.alloca(IrType.Ptr)
                                     }
                                 }
-                                allocateFrameSlots(inlined.body, child, activeInlines)
+                                allocateFrameSlots(inlined.body, child, activeInlines, activeDefaults)
                             } finally {
                                 activeInlines.remove(inlined)
                             }
@@ -1476,7 +1527,8 @@ class StmtEmitter(
     fun traitBranchCellsFor(e: Expr): List<IrValue>? = traitBranchCells[e]
 
     /** The entry-block temporary trait cell for argument [index] of [call]. */
-    fun traitArgCellFor(call: Call, index: Int): IrValue? = traitArgCells[call]?.getOrNull(index)
+    fun traitArgCellFor(call: Call, index: Int): IrValue? =
+        traitArgCells[call]?.getOrNull(index) ?: activeSlotFrame.parent?.traitArgCells?.get(call)?.getOrNull(index)
 
     // ---- label pre-scan ------------------------------------------------------
 

@@ -227,74 +227,41 @@ impl HttpClient {
         return this.sendArgCmd("m ", m)
     }
 
-    // Set/replace a request header using a `"name: value"` line.
-    fun header(line: string): bool {
-        return this.sendArgCmd("h ", line)
+    // Set/replace (`append = false`) or append (`append = true`, allowing duplicate names)
+    // a request header using a `"name: value"` line.
+    fun header(line: string, append: bool = false): bool {
+        return this.sendArgCmd(if (append) "h+ " else "h ", line)
     }
 
-    // Set/replace a request header using a NUL-terminated `"name: value"` buffer.
-    fun header(line: ubyte[], maxLen: uword): bool {
-        return this.sendBufLineCmd("h ", line, maxLen)
+    // Set/replace or append a request header using a NUL-terminated `"name: value"` buffer.
+    fun header(line: ubyte[], maxLen: uword, append: bool = false): bool {
+        return this.sendBufLineCmd(if (append) "h+ " else "h ", line, maxLen)
     }
 
-    // Set/replace a request header from separate `name` and `value` strings.
-    fun header(name: string, value: string): bool {
-        return this.sendPairCmd("h ", name, value)
+    // Set/replace or append a request header from separate `name` and `value` strings.
+    fun header(name: string, value: string, append: bool = false): bool {
+        return this.sendPairCmd(if (append) "h+ " else "h ", name, value)
     }
 
-    // Set/replace a request header from `name` and a NUL-terminated `value` buffer.
-    fun header(name: string, value: ubyte[], maxLen: uword): bool {
-        return this.sendPairBufCmd("h ", name, value, maxLen)
+    // Set/replace or append a request header from `name` and a NUL-terminated `value` buffer.
+    fun header(name: string, value: ubyte[], maxLen: uword, append: bool = false): bool {
+        return this.sendPairBufCmd(if (append) "h+ " else "h ", name, value, maxLen)
     }
 
-    // Append a request header (`h+`), allowing duplicate header names.
-    fun addHeader(line: string): bool {
-        return this.sendArgCmd("h+ ", line)
+    // Set/replace (`append = false`) or append (`append = true`) the request body (`b` / `b+`),
+    // supporting strings longer than 255 bytes.
+    fun body(text: string, append: bool = false): bool {
+        return this.sendArgCmd(if (append) "b+ " else "b ", text)
     }
 
-    // Append a request header (`h+`) from a NUL-terminated buffer.
-    fun addHeader(line: ubyte[], maxLen: uword): bool {
-        return this.sendBufLineCmd("h+ ", line, maxLen)
+    // Set/replace or append `len` raw bytes from `buf` to the request body (`b` / `b+`).
+    fun body(buf: ubyte[], len: uword, append: bool = false): bool {
+        return this.sendBufCmd(if (append) "b+ " else "b ", buf, len)
     }
 
-    // Append a request header (`h+`) from separate `name` and `value` strings.
-    fun addHeader(name: string, value: string): bool {
-        return this.sendPairCmd("h+ ", name, value)
-    }
-
-    // Append a request header (`h+`) from `name` and a NUL-terminated `value` buffer.
-    fun addHeader(name: string, value: ubyte[], maxLen: uword): bool {
-        return this.sendPairBufCmd("h+ ", name, value, maxLen)
-    }
-
-    // Set/replace the request body (`b`), supporting strings longer than 255 bytes.
-    fun body(text: string): bool {
-        return this.sendArgCmd("b ", text)
-    }
-
-    // Set/replace the request body from `len` raw bytes in `buf`.
-    fun body(buf: ubyte[], len: uword): bool {
-        return this.sendBufCmd("b ", buf, len)
-    }
-
-    // Set/replace the request body from a NUL-terminated `buf` (up to `maxLen`).
-    fun bodyString(buf: ubyte[], maxLen: uword): bool {
-        return this.body(buf, strLen(buf, maxLen))
-    }
-
-    // Append text to the queued request body (`b+`) for chunked payload building.
-    fun appendBody(text: string): bool {
-        return this.sendArgCmd("b+ ", text)
-    }
-
-    // Append `len` raw bytes from `buf` to the queued request body (`b+`).
-    fun appendBody(buf: ubyte[], len: uword): bool {
-        return this.sendBufCmd("b+ ", buf, len)
-    }
-
-    // Append a NUL-terminated `buf` (up to `maxLen`) to the queued request body (`b+`).
-    fun appendBodyString(buf: ubyte[], maxLen: uword): bool {
-        return this.appendBody(buf, strLen(buf, maxLen))
+    // Set/replace or append a NUL-terminated `buf` (up to `maxLen`) to the request body.
+    fun bodyString(buf: ubyte[], maxLen: uword, append: bool = false): bool {
+        return this.body(buf, strLen(buf, maxLen), append)
     }
 
     // Query Meatloaf's `status` view, parse the signed integer code, store it in

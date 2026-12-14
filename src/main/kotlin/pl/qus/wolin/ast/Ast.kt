@@ -285,6 +285,8 @@ sealed interface Ast {
         var mangledTraitQualifier: String? = null
         /** Concrete type arguments on a monomorphised copy of a generic [FunDecl]. */
         var monomorphizedTypeArgs: List<WolinType> = emptyList()
+        /** For a trait impl method, the trait [FunDecl] whose default parameter values it inherits. */
+        var defaultSourceDecl: FunDecl? = null
     }
 
     data class Param(
@@ -295,9 +297,13 @@ sealed interface Ast {
         val isVar: Boolean = false,
         /** A borrowed view parameter `T^`; [isVar] selects `var T^` over read-only `T^`. */
         val isView: Boolean = false,
+        /** Default argument expression (`param: T = expr`), or null if required. */
+        val defaultValue: Expr? = null,
     ) : Ast {
         /** The cleanup of an `own T` parameter, resolved by the checker. */
         var ownCleanup: OwnCleanup? = null
+        /** Non-null when [defaultValue] must be packed/upcast into a temporary trait cell of this type. */
+        var defaultTraitTarget: WolinType? = null
     }
 
     /**
@@ -338,6 +344,10 @@ sealed interface Ast {
         override var type: WolinType,
         val line: Int? = null,
         val typeArgs: List<WolinType> = emptyList(),
+        /** Named-argument labels parallel to [args] (`null` for positional / trailing lambda). */
+        val argNames: List<String?> = emptyList(),
+        /** Number of trailing lambdas attached outside parentheses. */
+        val trailingLambdaCount: Int = 0,
     ) : Expr {
         /** The method this call resolves to, filled by the checker. */
         var resolvedMethod: FunDecl? = null
@@ -345,12 +355,20 @@ sealed interface Ast {
         var methodPrefix: String = ""
         /** The trait-method slot for a dynamic call, or -1 for a static call. */
         var traitSlot: Int = -1
-        /** Non-null entry `i` means argument `i` must be packed/upcast into a temporary trait cell of that type. */
+        /** Non-null entry `i` means argument `i` (in parameter order) must be packed/upcast into a temporary trait cell. */
         var argTraitTargets: List<WolinType?> = emptyList()
         /** Non-null when this call targets a higher-order `inline fun` to splice at IR time. */
         var inlinedCallee: FunDecl? = null
         /** Mangled prefix of the file defining [inlinedCallee]. */
         var inlinedCalleePrefix: String = ""
+        /** Maps syntactic argument index `i` in [args] to target parameter index, or null for identity `0..args.lastIndex`. */
+        var argMapping: List<Int>? = null
+        /** Omitted parameter indices paired with their checked default expressions, in ascending parameter order. */
+        var defaultArgs: List<Pair<Int, Expr>> = emptyList()
+        /** Mangled prefix of the file that owns [defaultArgs]. */
+        var defaultOwnerPrefix: String = ""
+        /** Parameter names of the declaration that owns [defaultArgs], for resolving earlier-parameter references. */
+        var defaultParamNames: List<String> = emptyList()
     }
     /** `this` inside an impl method: the receiver's storage. */
     data class ThisRef(override var type: WolinType) : Expr

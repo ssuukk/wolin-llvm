@@ -141,7 +141,14 @@ noinline fun readBytes(s: Stream, buf: ubyte[], maxLen: uword): uword {
 }
 
 // Shared bounded delimited read helper for `readString`, `readLine`, and `readUntil`.
-noinline fun readDelimited(s: Stream, buf: ubyte[], maxLen: uword, stopCrLf: bool, hasDelim: bool, delim: ubyte): uword {
+noinline fun readDelimited(
+    s: Stream,
+    buf: ubyte[],
+    maxLen: uword,
+    stopCrLf: bool = false,
+    hasDelim: bool = false,
+    delim: ubyte = 0
+): uword {
     if (maxLen == 0) {
         return 0
     }
@@ -169,18 +176,18 @@ noinline fun readDelimited(s: Stream, buf: ubyte[], maxLen: uword, stopCrLf: boo
 // Read up to `maxLen - 1` bytes until EOF/error, always NUL-terminating when `maxLen > 0`.
 // Returns bytes stored (excluding NUL). If `!isEof()`, call again for the next chunk.
 fun readString(s: Stream, buf: ubyte[], maxLen: uword): uword {
-    return readDelimited(s, buf, maxLen, false, false, 0)
+    return readDelimited(s, buf, maxLen)
 }
 
 // Read up to `maxLen - 1` bytes stopping at CR (`0x0D`), LF (`0x0A`), EOF, or error.
 // Consumes the CR/LF terminator without storing it and always NUL-terminates.
 fun readLine(s: Stream, buf: ubyte[], maxLen: uword): uword {
-    return readDelimited(s, buf, maxLen, true, false, 0)
+    return readDelimited(s, buf, maxLen, stopCrLf = true)
 }
 
 // Read up to `maxLen - 1` bytes stopping at `delim` (consuming `delim`), EOF, or error.
 fun readUntil(s: Stream, buf: ubyte[], maxLen: uword, delim: ubyte): uword {
-    return readDelimited(s, buf, maxLen, false, true, delim)
+    return readDelimited(s, buf, maxLen, hasDelim = true, delim = delim)
 }
 
 // Discard up to `count` bytes and return the actual number of bytes skipped.
@@ -243,7 +250,7 @@ noinline fun writeString(s: Stream, buf: ubyte[], maxLen: uword): uword {
 }
 
 // Append CR (and optional LF) when the preceding string write completed without error.
-noinline fun finishNewline(s: Stream, count: uword, complete: bool, sendLf: bool): uword {
+noinline fun finishNewline(s: Stream, count: uword, complete: bool, sendLf: bool = false): uword {
     if (!complete || !s.writeByte(0x0d)) {
         return count
     }
@@ -254,22 +261,17 @@ noinline fun finishNewline(s: Stream, count: uword, complete: bool, sendLf: bool
     return total
 }
 
-// Write `text` followed by a PETSCII/C64 newline (`0x0D`); returns total bytes written.
-fun writeLine(s: Stream, text: string): uword {
+// Write `text` followed by CR (`0x0D`), or CRLF (`0x0D`, `0x0A`) when `crLf = true`;
+// returns total bytes written.
+fun writeLine(s: Stream, text: string, crLf: bool = false): uword {
     val count: uword = writeString(s, text)
-    return finishNewline(s, count, text[count] == 0, false)
+    return finishNewline(s, count, text[count] == 0, crLf)
 }
 
-// Write NUL-terminated `buf` followed by `0x0D`; returns total bytes written.
-fun writeLine(s: Stream, buf: ubyte[], maxLen: uword): uword {
+// Write NUL-terminated `buf` followed by CR (or CRLF when `crLf = true`); returns total bytes written.
+fun writeLine(s: Stream, buf: ubyte[], maxLen: uword, crLf: bool = false): uword {
     val count: uword = writeString(s, buf, maxLen)
-    return finishNewline(s, count, count >= maxLen || buf[count] == 0, false)
-}
-
-// Write `text` followed by CRLF (`0x0D`, `0x0A`); returns total bytes written.
-fun writeCrLf(s: Stream, text: string): uword {
-    val count: uword = writeString(s, text)
-    return finishNewline(s, count, text[count] == 0, true)
+    return finishNewline(s, count, count >= maxLen || buf[count] == 0, crLf)
 }
 
 // --- MemStream: RAM-backed Stream ---

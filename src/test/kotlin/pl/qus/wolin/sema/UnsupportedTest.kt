@@ -204,4 +204,8 @@ class UnsupportedTest {
     @Test fun `volatile function modifier is rejected`() {
         assertRejected("volatile fun f() { }")
     }
+
+    @Test fun `spread operator is rejected`() {
+        assertRejected("fun g(a: ubyte) {}\nfun f() { var x: ubyte = 1; g(*x) }")
+    }
 }

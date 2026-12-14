@@ -143,7 +143,7 @@ class IoLibTest {
             mainBody = """
                 ms.attach(addrOf(raw), 16)
                 val w1: uword = writeLine(ms, "k:val")
-                val w2: uword = writeCrLf(ms, "xy")
+                val w2: uword = writeLine(ms, "xy", crLf = true)
                 val okZero: bool = ms.writeByte(0)
                 val okEnd: bool = ms.writeByte(42)
                 ms.rewind()
@@ -232,7 +232,7 @@ class IoLibTest {
 
                 // 3. Explicit LFN 0 rejected
                 f.clearError()
-                out[5] = if (f.open(0, 12, SecondaryAddr.DATA, "a")) 1 else 0
+                out[5] = if (f.open(12, SecondaryAddr.DATA, "a", lfn = 0)) 1 else 0
                 out[6] = f.error()
 
                 // 4. Trait ops on closed File fail cleanly
