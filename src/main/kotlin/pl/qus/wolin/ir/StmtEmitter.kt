@@ -861,8 +861,11 @@ class StmtEmitter(
                         return
                     }
                     vars.declare(d.name, localStorage)
+                    val owning = containsOwn(d.type)
+                    if (owning) zeroOwnSlots(ptr, d.type, d.isVolatile)
                     expr.emitArrayStructDefaults(ptr, d.type, volatile = d.isVolatile)
                     d.init?.let { init -> emitLocalArrayInit(init, ptr, d.type, d.isVolatile) }
+                    if (owning) pushAggregateCleanup(d, ptr, d.type, d.ownCleanup)
                     return
                 }
                 if (d.type.kind == TypeKind.STRUCT) {
@@ -911,6 +914,7 @@ class StmtEmitter(
         val elementType = when (element.kind) {
             TypeKind.STRUCT -> IrType.Array(IrType.I8, structOf(element).size)
             TypeKind.TRAIT, TypeKind.FUNCTION -> IrType.Array(IrType.I8, 4)
+            TypeKind.OWN -> TypeMapper.ir(element)
             else -> TypeMapper.ir(element)
         }
         return IrType.Array(elementType, arrayLength(type))
@@ -935,7 +939,7 @@ class StmtEmitter(
                 IrType.Ptr,
                 "getelementptr ${ty.llvmName()}, ptr ${base.name}, i16 $index",
             )
-            val value = expr.emit(expression)
+            val value = if (element.kind == TypeKind.OWN) expr.emitMove(expression) else expr.emit(expression)
             b.instr(IrType.Void, "store $vol${ty.llvmName()} ${value.name}, ptr ${p.name}")
         }
     }

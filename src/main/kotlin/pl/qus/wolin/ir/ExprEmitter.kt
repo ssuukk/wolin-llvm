@@ -1824,6 +1824,8 @@ class ExprEmitter(
             when (field.type.kind) {
                 TypeKind.STRUCT ->
                     emitStructFieldValues(value, fieldBase, structOf(field.type), fieldVolatile)
+                TypeKind.OWN ->
+                    storeField(fieldBase, field.type, emitMove(value), fieldVolatile)
                 else -> storeField(fieldBase, field.type, emit(value), fieldVolatile)
             }
         }

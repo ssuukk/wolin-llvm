@@ -251,6 +251,129 @@ class OwnIrTest {
         assertTrue(hpLoad > loadHandle, "field read must use the loaded handle:\n$read")
     }
 
+    @Test fun `owner array zeroes slots, moves listed elements, and drops in a loop`() {
+        val out = irForMain("""
+            package app
+            import wolin.*
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() {} }
+            fun make(): own E { return heapNew<E> { v -> v.hp = 1 } }
+
+            fun run() {
+                var kids: own E[ubyte, 3] = [make(), make()]
+            }
+        """.trimIndent())
+        val run = irFunction(out, "app.main.run\$")
+        val makeCount = Regex(Regex.escape("call ptr @\"app.main.make$\"")).findAll(run).count()
+        assertTrue(makeCount == 2, "both listed elements must be moved:\n$run")
+        assertTrue(run.contains("store ptr null"), "owner array slots must be zeroed:\n$run")
+        assertTrue(run.contains("own.loop"), "array cleanup must use a loop:\n$run")
+        assertTrue(run.contains("app.main.E.drop\$"), "owner array elements must drop:\n$run")
+        assertTrue(run.contains("heapFree"), "owner array elements must be freed:\n$run")
+    }
+
+    @Test fun `struct array with owner fields zeroes, initialises, and drops both elements`() {
+        val out = irForMain("""
+            package app
+            import wolin.*
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() {} }
+            struct Holder { var child: own E }
+            fun make(): own E { return heapNew<E> { v -> v.hp = 1 } }
+
+            fun run() {
+                var hs: Holder[ubyte, 2] = [[make()], []]
+            }
+        """.trimIndent())
+        val run = irFunction(out, "app.main.run\$")
+        assertTrue(run.contains("store ptr null"), "struct array owner fields must be zeroed:\n$run")
+        assertTrue(run.contains("call ptr @\"app.main.make\$\""), "listed owner field must move in:\n$run")
+        assertTrue(run.contains("own.loop"), "struct array cleanup must use a loop:\n$run")
+        assertTrue(run.contains("app.main.E.drop\$"), "struct array owner fields must drop:\n$run")
+        assertTrue(run.contains("heapFree"), "struct array owner fields must be freed:\n$run")
+    }
+
+    @Test fun `owner element replacement drops old before storing and move-out nulls slot`() {
+        val out = irForMain("""
+            package app
+            import wolin.*
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() {} }
+            fun make(): own E { return heapNew<E> { v -> v.hp = 1 } }
+
+            fun run(): ubyte {
+                var kids: own E[2]
+                kids[0] = make()
+                kids[0] = make()
+                val c: own E = kids[1]
+                return c.hp
+            }
+        """.trimIndent())
+        val run = irFunction(out, "app.main.run\$")
+        val makeCall = "call ptr @\"app.main.make\$\""
+        val firstMake = run.indexOf(makeCall)
+        val secondMake = run.indexOf(makeCall, firstMake + 1)
+        val dropAfterSecond = run.indexOf("call void @\"app.main.E.drop\$\"", secondMake)
+        val storeAfterDrop = run.indexOf("store ptr", dropAfterSecond)
+        assertTrue(secondMake > firstMake, "both replacements must call make:\n$run")
+        assertTrue(dropAfterSecond > secondMake, "old element drops after the second RHS:\n$run")
+        assertTrue(storeAfterDrop > dropAfterSecond, "new element stores after the old drop:\n$run")
+        val nullAfterLastMake = run.indexOf("store ptr null", secondMake)
+        assertTrue(nullAfterLastMake > secondMake, "moving out of kids[1] must null its slot:\n$run")
+    }
+
+    @Test fun `owner array element fields and borrows load the handle from the slot`() {
+        val out = irForMain("""
+            package app
+            import wolin.*
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() {} }
+            fun make(): own E { return heapNew<E> { v -> v.hp = 1 } }
+            fun hpOf(e: E^): ubyte { return e.hp }
+
+            fun run(): ubyte {
+                var kids: own E[2]
+                kids[0] = make()
+                val a: ubyte = kids[0].hp
+                val b: ubyte = hpOf(kids[0])
+                return a + b
+            }
+        """.trimIndent())
+        val run = irFunction(out, "app.main.run\$")
+        val makeCall = run.indexOf("call ptr @\"app.main.make\$\"")
+        val store = run.indexOf("store ptr", makeCall + 1)
+        val loadHandle = run.indexOf("load ptr, ptr", store + 1)
+        val hpLoad = run.indexOf("load i8", loadHandle + 1)
+        val borrowCall = run.indexOf("hpOf", loadHandle + 1)
+        assertTrue(store > makeCall, "element must be assigned:\n$run")
+        assertTrue(loadHandle > store, "element field read must load the handle:\n$run")
+        assertTrue(hpLoad > loadHandle, "field read must use the loaded handle:\n$run")
+        assertTrue(borrowCall > loadHandle, "borrow must pass the loaded handle:\n$run")
+    }
+
+    @Test fun `length-one owner array drops without a loop`() {
+        val out = irForMain("""
+            package app
+            import wolin.*
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() {} }
+            fun make(): own E { return heapNew<E> { v -> v.hp = 1 } }
+
+            fun run() {
+                var one: own E[1] = [make()]
+            }
+        """.trimIndent())
+        val run = irFunction(out, "app.main.run\$")
+        assertTrue(run.contains("app.main.E.drop\$"), "length-one owner array must drop:\n$run")
+        assertTrue(run.contains("heapFree"), "length-one owner array must free:\n$run")
+        assertTrue(!run.contains("own.loop"), "length-one cleanup should not open a loop:\n$run")
+    }
+
     @Test fun `owner local emits move store, drop call, null test, and heapFree`() {
         val out = irForMain("""
             package app
