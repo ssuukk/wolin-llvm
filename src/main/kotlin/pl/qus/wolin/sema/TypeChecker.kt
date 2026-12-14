@@ -4568,13 +4568,14 @@ class TypeChecker {
                         )
                     }
                 }
-                // A `val` struct is immutable; its fields are its storage.
+                val receiverType = checkExpr(target.receiver, null, allowStruct = true)
+                checkOwnReceiver(target.receiver, receiverType)
+                // A `val` struct is immutable; its fields are its storage. Writing a
+                // field of an owned pointee does not rewrite the handle and stays allowed.
                 val valRoot = valRootOf(target)
                 if (valRoot != null) {
                     throw SemaException("Cannot assign to val $valRoot")
                 }
-                val receiverType = checkExpr(target.receiver, null, allowStruct = true)
-                checkOwnReceiver(target.receiver, receiverType)
                 valFieldOf(target.receiver)?.let { roField ->
                     throw SemaException("Cannot assign to val field ${roField.name}")
                 }
@@ -4674,20 +4675,22 @@ class TypeChecker {
         return valRootOfReceiver(member.receiver)
     }
 
-    private fun valFieldOf(expr: Expr): GlobalDecl? = when (expr) {
-        is MemberAccess -> {
-            val field = expr.owner?.fields?.firstOrNull { it.name == expr.name }
-            if (field?.isVal == true) field else valFieldOf(expr.receiver)
+    private fun valFieldOf(expr: Expr): GlobalDecl? {
+        if (expr.type.kind == TypeKind.OWN) return null
+        return when (expr) {
+            is MemberAccess -> {
+                val field = expr.owner?.fields?.firstOrNull { it.name == expr.name }
+                if (field?.isVal == true) field else valFieldOf(expr.receiver)
+            }
+            is ArrayAccess -> valFieldOf(expr.array)
+            else -> null
         }
-        is ArrayAccess -> valFieldOf(expr.array)
-        else -> null
     }
 
     private fun valRootOfReceiver(receiver: Expr): String? = when (receiver) {
-        is MemberAccess -> valRootOfReceiver(receiver.receiver)
-        is ThisRef -> if (currentThisIsVal) "this" else null
-        is ArrayAccess -> when (val array = receiver.array) {
-            is MemberAccess -> valRootOfReceiver(array.receiver)
+        is MemberAccess -> if (receiver.type.kind == TypeKind.OWN) null else valRootOfReceiver(receiver.receiver)
+        is ArrayAccess -> if (receiver.type.kind == TypeKind.OWN) null else when (val array = receiver.array) {
+            is MemberAccess -> if (array.type.kind == TypeKind.OWN) null else valRootOfReceiver(array.receiver)
             is ThisRef -> if (currentThisIsVal && array.type.isSlice) "this" else null
             is VarRef -> {
                 val symbol = lookup(array.name) as? Symbol.DataSymbol
@@ -4696,6 +4699,7 @@ class TypeChecker {
             is SliceExpr -> valRootOfReceiver(array)
             else -> null
         }
+        is ThisRef -> if (currentThisIsVal) "this" else null
         is SliceExpr -> when (val arr = receiver.array) {
             is MemberAccess -> valRootOfReceiver(arr.receiver)
             is ThisRef -> if (currentThisIsVal && (arr.type.isSlice || arr.type.kind == TypeKind.STRING)) "this" else null
@@ -5403,6 +5407,9 @@ class TypeChecker {
             TypeKind.ARRAY -> arrayType.elementType ?: Types.unit
             TypeKind.STRING -> Types.ubyte
             else -> throw SemaException("slice target must be an array or string, not $arrayType")
+        }
+        if (typeHoldsOwn(elemType)) {
+            throw SemaException("own T is not allowed in array views")
         }
         val offsetType = checkExpr(expr.offset, null)
         if (!offsetType.isInteger) {
@@ -6537,7 +6544,7 @@ class TypeChecker {
         )
         for (ctx in activeLambdas) {
             if (ctx.depth > sym.lambdaDepth) {
-                if (sym.type.kind == TypeKind.OWN) {
+                if (typeHoldsOwn(sym.type)) {
                     throw SemaException("own T is not allowed in non-inlined closures")
                 }
                 if (ctx.seenSymbols.put(sym, true) == null) {
@@ -6701,10 +6708,10 @@ class TypeChecker {
         throw SemaException("own T arrays are only allowed as local variables or struct fields", line)
     }
 
-    /** Rejects `own` nested in a closure value that is never spliced. */
+    /** Rejects `own` (or owning aggregates) nested in a closure value that is never spliced. */
     private fun validateOwnFunctionType(type: WolinType, allow: Boolean, line: Int? = null) {
         if (allow || type.kind != TypeKind.FUNCTION) return
-        if (type.params.any { it.kind == TypeKind.OWN } || type.retType?.kind == TypeKind.OWN) {
+        if (type.params.any { typeHoldsOwn(it) } || (type.retType?.let { typeHoldsOwn(it) } == true)) {
             throw SemaException("own T is not allowed in non-inlined function types", line)
         }
     }

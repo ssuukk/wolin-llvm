@@ -558,6 +558,65 @@ class OwnTest {
         """), "Too many array elements")
     }
 
+    @Test fun `slices of owning arrays are rejected`() {
+        rejects(program("""
+            fun main() {
+                var kids: own E[2]
+                val x: ubyte = slice(kids, 0)[0].hp
+                while (true) {}
+            }
+        """), "own T is not allowed in array views")
+        rejects(program("""
+            struct Holder { var child: own E }
+            fun main() {
+                var hs: Holder[2]
+                val x: ubyte = slice(hs, 0)[0].child.hp
+                while (true) {}
+            }
+        """), "own T is not allowed in array views")
+    }
+
+    @Test fun `owning aggregates are rejected in non-inlined function types and closures`() {
+        rejects(program("""
+            struct Holder { var child: own E }
+            fun declare(f: (Holder) -> unit) {}
+            fun main() {}
+        """), "own T is not allowed in non-inlined function types")
+        rejects(program("""
+            fun declare(f: (own E[2]) -> unit) {}
+            fun main() {}
+        """), "own T is not allowed in non-inlined function types")
+        rejects(program("""
+            struct Holder { var child: own E }
+            fun callIt(body: () -> unit) { body() }
+            fun main() {
+                var h: Holder
+                callIt { h.child = mk() }
+                while (true) {}
+            }
+        """), "own T is not allowed in non-inlined closures")
+        rejects(program("""
+            fun callIt(body: () -> unit) { body() }
+            fun main() {
+                var kids: own E[2]
+                callIt { kids[0] = mk() }
+                while (true) {}
+            }
+        """), "own T is not allowed in non-inlined closures")
+    }
+
+    @Test fun `pointee field writes through a val struct root are allowed`() {
+        check(program("""
+            struct Holder { var child: own E; var kids: own E[ubyte, 2] }
+            fun main() {
+                val h: Holder
+                h.child.hp = 5
+                h.kids[0].hp = 5
+                while (true) {}
+            }
+        """))
+    }
+
     @Test fun `nested value-if branches merge ownership instead of checking sequentially`() {
         check(program("""
             fun main() {
