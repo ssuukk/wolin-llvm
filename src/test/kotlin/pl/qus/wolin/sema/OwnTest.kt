@@ -311,14 +311,80 @@ class OwnTest {
         )
     }
 
-    @Test fun `own in a struct field is rejected`() {
+    @Test fun `own fields and arrays are accepted with Drop and heapFree`() {
+        check(program("""
+            struct Holder { var child: own E; var kids: own E[ubyte, 4] }
+            struct Outer { var inner: Holder; var list: Holder[ubyte, 2] }
+            fun main() {
+                var localKids: own E[ubyte, 4] = []
+                while (true) {}
+            }
+        """))
+    }
+
+    @Test fun `an own field without a Drop impl is rejected`() {
+        rejects("""
+            trait Drop { fun drop() {} }
+            struct E { var hp: ubyte }
+            external fun heapFree(ptr: uword)
+            struct Holder { var child: own E }
+            fun main() {}
+        """.trimIndent(), "own E has no Drop impl")
+    }
+
+    @Test fun `an own field requires heapFree`() {
         rejects("""
             trait Drop { fun drop() {} }
             struct E { var hp: ubyte }
             impl E : Drop {}
-            struct Holder { var e: own E }
+            struct Holder { var child: own E }
             fun main() {}
-        """.trimIndent(), "own T is not allowed in struct fields")
+        """.trimIndent(), "own T requires wolin.heapFree")
+    }
+
+    @Test fun `own fields must be var and cannot have initializers`() {
+        rejects(program("""
+            struct Holder { val child: own E }
+            fun main() {}
+        """), "own T field child must be var")
+        rejects(program("""
+            struct Holder { var child: own E = mk() }
+            fun main() {}
+        """), "Struct field child of own type cannot have an initialiser")
+    }
+
+    @Test fun `recursive ownership is rejected`() {
+        rejects(program("""
+            struct Node { var next: own Node }
+            impl Node : Drop {}
+            fun main() {}
+        """), "Struct Node contains itself through own")
+        rejects(program("""
+            struct A { var b: own B }
+            struct B { var a: own A }
+            impl A : Drop {}
+            impl B : Drop {}
+            fun main() {}
+        """), "contains itself through own")
+    }
+
+    @Test fun `own slices are rejected`() {
+        rejects(program("""
+            fun main() { var xs: own E[]; while (true) {} }
+        """), "own T is not allowed in array views")
+        rejects(program("""
+            struct Holder { var child: own E }
+            fun main() { var xs: Holder[]; while (true) {} }
+        """), "own T is not allowed in array views")
+    }
+
+    @Test fun `own arrays are restricted to locals and fields`() {
+        rejects(program("""
+            fun f(xs: own E[2]) {}
+        """), "own T arrays are only allowed as local variables or struct fields")
+        rejects(program("""
+            fun g(): own E[2] { while (true) {} }
+        """), "own T arrays are only allowed as local variables or struct fields")
     }
 
     @Test fun `own in a global is rejected`() {
@@ -331,16 +397,44 @@ class OwnTest {
             var g: own E = mk()
             fun main() {}
         """.trimIndent(), "own T is not allowed in globals")
+        rejects(program("""
+            struct Holder { var child: own E }
+            var h: Holder
+            fun main() {}
+        """), "own T is not allowed in globals")
     }
 
-    @Test fun `own of an array is rejected`() {
-        rejects("""
-            trait Drop { fun drop() {} }
-            struct E { var hp: ubyte }
-            impl E : Drop {}
-            external fun heapFree(ptr: uword)
-            fun main() { var x: own E[2]; while (true) {} }
-        """.trimIndent(), "own T is not allowed in arrays")
+    @Test fun `own in fixed or volatile storage is rejected`() {
+        rejects(program("""
+            struct Holder { var child: own E }
+            fun main() { var h: Holder^0x2000; while (true) {} }
+        """), "own T cannot have an explicit address")
+        rejects(program("""
+            struct Holder { var child: own E }
+            fun main() { volatile var h: Holder; while (true) {} }
+        """), "own T is not allowed in volatile storage")
+        rejects(program("""
+            volatile struct V { var child: own E }
+            fun main() {}
+        """), "own T is not allowed in volatile storage")
+    }
+
+    @Test fun `own in an interrupt handler is rejected transitively`() {
+        rejects(program("""
+            struct Holder { var child: own E }
+            interrupt fun irq() { var h: Holder }
+            fun main() {}
+        """), "own T is not allowed in an interrupt handler")
+    }
+
+    @Test fun `whole-array assignment of an owning array is rejected`() {
+        rejects(program("""
+            fun main() {
+                var b: own E[2]
+                var a: own E[2]
+                a = b
+            }
+        """), "Cannot assign an owning array; assign elements instead")
     }
 
     @Test fun `nested value-if branches merge ownership instead of checking sequentially`() {

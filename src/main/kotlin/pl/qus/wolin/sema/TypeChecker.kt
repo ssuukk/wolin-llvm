@@ -281,6 +281,7 @@ class TypeChecker {
         // checked: a generic function is instantiated in the caller's file
         // but its body resolves in the declaring file.
         scopes.forEach { declarationScope(it, file) }
+        checkStructOwnership(scopes)
         // Resolve generic bounds for every file before any body is checked: a
         // call may instantiate a template declared later in the file or in a
         // file whose body is checked afterwards.
@@ -732,8 +733,16 @@ class TypeChecker {
                         val type = field.declaredType
                             ?: throw SemaException("Struct field ${field.name} must declare a type", field.line)
                         resolveType(type, field.line)
-                        if (type.kind == TypeKind.OWN) {
-                            throw SemaException("own T is not allowed in struct fields", field.line)
+                        val ownField = type.kind == TypeKind.OWN ||
+                            (type.kind == TypeKind.ARRAY && type.elementType?.kind == TypeKind.OWN)
+                        if (ownField && field.isVal) {
+                            throw SemaException("own T field ${field.name} must be var", field.line)
+                        }
+                        if (ownField && field.init != null) {
+                            throw SemaException(
+                                "Struct field ${field.name} of own type cannot have an initialiser",
+                                field.line,
+                            )
                         }
                         validateOwnFunctionType(type, allow = false, field.line)
                         prepareFieldType(type, field.name, visiting)
@@ -796,10 +805,11 @@ class TypeChecker {
     private fun isStructFieldType(type: WolinType): Boolean = when (type.kind) {
         TypeKind.UBYTE, TypeKind.BYTE, TypeKind.UWORD, TypeKind.WORD,
         TypeKind.UDWORD, TypeKind.DWORD,
-        TypeKind.BOOL, TypeKind.FLOAT, TypeKind.STRING, TypeKind.STRUCT, TypeKind.TRAIT, TypeKind.FUNCTION -> true
+        TypeKind.BOOL, TypeKind.FLOAT, TypeKind.STRING, TypeKind.STRUCT, TypeKind.TRAIT, TypeKind.FUNCTION,
+        TypeKind.OWN -> true
         TypeKind.ARRAY -> when (val element = type.elementType) {
             null -> false
-            else -> element.kind == TypeKind.STRUCT || isScalarFieldType(element)
+            else -> element.kind == TypeKind.STRUCT || element.kind == TypeKind.OWN || isScalarFieldType(element)
         }
         else -> false
     }
@@ -836,6 +846,10 @@ class TypeChecker {
     private fun checkFieldInitialiser(field: GlobalDecl, type: WolinType) {
         val init = field.init ?: return
         when (type.kind) {
+            TypeKind.OWN -> throw SemaException(
+                "Struct field ${field.name} of own type cannot have an initialiser",
+                field.line,
+            )
             TypeKind.STRUCT -> throw SemaException(
                 "Struct field ${field.name} of struct type cannot have an initialiser",
                 field.line,
@@ -1275,6 +1289,105 @@ class TypeChecker {
         }
     }
 
+    /**
+     * Rejects recursive ownership, computes which structs contain owners, and
+     * resolves the cleanup of every owner field / owner-array field.
+     */
+    private fun checkStructOwnership(scopes: List<FileScope>) {
+        val all = scopes.flatMap { it.structs }
+        fun lookupFor(decl: StructDecl): (String) -> StructDecl? {
+            val scope = structScopes[decl]
+            val map = scope?.let { structsByScope[it] } ?: structTypes
+            return { name -> map[name] }
+        }
+        fun referenced(type: WolinType, lookup: (String) -> StructDecl?): List<StructDecl> = when (type.kind) {
+            TypeKind.STRUCT -> listOfNotNull(type.structName?.let(lookup))
+            TypeKind.OWN -> type.elementType?.let { referenced(it, lookup) } ?: emptyList()
+            TypeKind.ARRAY -> type.elementType?.let { referenced(it, lookup) } ?: emptyList()
+            else -> emptyList()
+        }
+        val state = IdentityHashMap<StructDecl, Int>()
+        fun visit(decl: StructDecl) {
+            when (state[decl]) {
+                1 -> throw SemaException("Struct ${decl.name} contains itself through own")
+                2 -> return
+            }
+            state[decl] = 1
+            val lookup = lookupFor(decl)
+            decl.fields.forEach { field ->
+                referenced(field.type, lookup).forEach(::visit)
+            }
+            state[decl] = 2
+        }
+        all.forEach(::visit)
+
+        val ownerMemo = IdentityHashMap<StructDecl, Boolean>()
+        fun hasOwners(decl: StructDecl): Boolean {
+            ownerMemo[decl]?.let { return it }
+            val lookup = lookupFor(decl)
+            val result = decl.fields.any { field ->
+                when (field.type.kind) {
+                    TypeKind.OWN -> true
+                    TypeKind.ARRAY -> when (field.type.elementType?.kind) {
+                        TypeKind.OWN -> true
+                        TypeKind.STRUCT -> lookup(field.type.elementType?.structName ?: "")?.let(::hasOwners) == true
+                        else -> false
+                    }
+                    TypeKind.STRUCT -> lookup(field.type.structName ?: "")?.let(::hasOwners) == true
+                    else -> false
+                }
+            }
+            ownerMemo[decl] = result
+            return result
+        }
+        all.forEach { it.hasOwners = hasOwners(it) }
+
+        val savedFile = currentFile
+        val savedPackage = currentPackage
+        val savedImports = fileImports
+        val savedStructs = structTypes
+        val savedTraits = traitTypes
+        val savedEnums = enumTypes
+        val savedScope = scope
+        try {
+            for (fileScope in scopes) {
+                currentFile = fileScope
+                currentPackage = fileScope.packageName
+                fileImports = fileScope.imports
+                structTypes = structsByScope.getValue(fileScope)
+                traitTypes = traitsByScope.getValue(fileScope)
+                enumTypes = enumsByScope.getValue(fileScope)
+                scope = fileGlobalsScopes.getValue(fileScope)
+                fileScope.structs.forEach { decl ->
+                    decl.fields.forEach { field ->
+                        if (decl.isVolatile && decl.hasOwners) {
+                            throw SemaException("own T is not allowed in volatile storage", field.line)
+                        }
+                        if (field.isVolatile && typeHoldsOwn(field.type)) {
+                            throw SemaException("own T is not allowed in volatile storage", field.line)
+                        }
+                        val ownerElement = when {
+                            field.type.kind == TypeKind.OWN -> field.type
+                            field.type.kind == TypeKind.ARRAY && field.type.elementType?.kind == TypeKind.OWN -> field.type.elementType
+                            else -> null
+                        }
+                        if (ownerElement != null) {
+                            field.ownCleanup = ownCleanupFor(ownerElement, field.line)
+                        }
+                    }
+                }
+            }
+        } finally {
+            currentFile = savedFile
+            currentPackage = savedPackage
+            fileImports = savedImports
+            structTypes = savedStructs
+            traitTypes = savedTraits
+            enumTypes = savedEnums
+            scope = savedScope
+        }
+    }
+
     /** Rejects a trait declaration whose methods cannot be implemented statically. */
     private fun checkTraitDecl(decl: TraitDecl) {
         if (decl.name in BUILTIN_TYPE_NAMES || decl.name == "CPU") {
@@ -1326,6 +1439,7 @@ class TypeChecker {
         }
         method.params.forEach { param ->
             resolveType(param.type)
+            rejectOwningArraySignature(param.type)
             validateOwnFunctionType(param.type, allow = method.isInline)
             validateParamModifiers(param, allowOutNonStruct = false)
             if (param.location is DynamicAddress) {
@@ -1337,6 +1451,7 @@ class TypeChecker {
         }
         method.retType?.let { ret ->
             resolveType(ret)
+            rejectOwningArraySignature(ret)
             validateOwnFunctionType(ret, allow = false)
             if (ret.isSlice) {
                 throw SemaException("Unsized array type $ret can only be a parameter or local view")
@@ -1980,9 +2095,6 @@ class TypeChecker {
                 if (element.kind == TypeKind.OWN) {
                     throw SemaException("Nested own type is not allowed", line)
                 }
-                if (element.kind == TypeKind.ARRAY) {
-                    throw SemaException("own T is not allowed in arrays", line)
-                }
                 if (element.kind == TypeKind.TYPE_PARAM) {
                     // `own T` in a generic inline template is checked after
                     // monomorphisation substitutes the concrete struct.
@@ -2278,7 +2390,7 @@ class TypeChecker {
         // `var s: Status = Status.PENDING` must compare ubyte with ubyte.
         declared?.let { resolveType(it, global.line) }
         declared?.let {
-            if (it.kind == TypeKind.OWN) {
+            if (typeHoldsOwn(it)) {
                 throw SemaException("own T is not allowed in globals", global.line)
             }
             validateOwnFunctionType(it, allow = false, global.line)
@@ -2333,7 +2445,7 @@ class TypeChecker {
         }
         global.type = type
         resolveType(type, global.line)
-        if (type.kind == TypeKind.OWN) {
+        if (typeHoldsOwn(type)) {
             throw SemaException("own T is not allowed in globals", global.line)
         }
         validateOwnFunctionType(type, allow = false, global.line)
@@ -2651,7 +2763,7 @@ class TypeChecker {
 
     private fun checkFunction(fn: FunDecl, globals: Scope) {
         if (fn.isInterrupt) {
-            if (fn.params.any { it.type.kind == TypeKind.OWN } || fn.retType?.kind == TypeKind.OWN) {
+            if (fn.params.any { typeHoldsOwn(it.type) } || (fn.retType?.let { typeHoldsOwn(it) } == true)) {
                 throw SemaException("own T is not allowed in an interrupt handler")
             }
             if (fn.params.isNotEmpty()) {
@@ -2700,6 +2812,7 @@ class TypeChecker {
         }
         fn.params.forEach { param ->
             resolveType(param.type, allowViewParams = canHaveViewParam)
+            rejectOwningArraySignature(param.type)
             validateOwnFunctionType(param.type, allow = fn.isInline)
             validateParamModifiers(param, allowOutNonStruct = fn.fixedAddress != null)
             if (param.location is DynamicAddress) {
@@ -2711,6 +2824,7 @@ class TypeChecker {
         }
         fn.retType?.let { ret ->
             resolveType(ret)
+            rejectOwningArraySignature(ret)
             // A returned closure value is never spliced into the caller.
             validateOwnFunctionType(ret, allow = false)
             if (ret.kind == TypeKind.OWN) ownCleanupFor(ret, null)
@@ -2828,6 +2942,7 @@ class TypeChecker {
             ?: throw SemaException("Unknown struct $ownerName")
         fn.params.forEach { param ->
             resolveType(param.type)
+            rejectOwningArraySignature(param.type)
             validateOwnFunctionType(param.type, allow = fn.isInline)
             validateParamModifiers(param, allowOutNonStruct = false)
             if (param.type.kind == TypeKind.OWN) {
@@ -2836,6 +2951,7 @@ class TypeChecker {
         }
         fn.retType?.let { ret ->
             resolveType(ret)
+            rejectOwningArraySignature(ret)
             validateOwnFunctionType(ret, allow = false)
             if (ret.kind == TypeKind.OWN) ownCleanupFor(ret, null)
             if (ret.kind == TypeKind.STRUCT) {
@@ -3183,18 +3299,33 @@ class TypeChecker {
                 stmt.type = type
                 resolveType(type, stmt.line)
                 validateOwnFunctionType(type, allow = false, stmt.line)
-                if (type.kind == TypeKind.OWN) {
+                val owns = typeHoldsOwn(type)
+                if (type.isSlice && owns) {
+                    throw SemaException("own T is not allowed in array views", stmt.line)
+                }
+                if (owns) {
                     if (currentCheckingFun?.isInterrupt == true) {
                         throw SemaException("own T is not allowed in an interrupt handler", stmt.line)
                     }
+                    if (stmt.location != null) {
+                        throw SemaException("own T cannot have an explicit address", stmt.line)
+                    }
+                    if (stmt.isVolatile) {
+                        throw SemaException("own T is not allowed in volatile storage", stmt.line)
+                    }
+                }
+                if (type.kind == TypeKind.OWN) {
                     if (stmt.init == null) {
                         throw SemaException("An own local declaration requires an initializer", stmt.line)
                     }
                     validateOwnMoveSource(stmt.init!!)
-                    if (stmt.location != null) {
-                        throw SemaException("own T cannot have an explicit address", stmt.line)
-                    }
                     stmt.ownCleanup = ownCleanupFor(type, stmt.line)
+                    recordOwnUse()
+                } else if (owns) {
+                    val elem = type.takeIf { it.kind == TypeKind.ARRAY && !it.isSlice }?.elementType
+                    if (elem?.kind == TypeKind.OWN) {
+                        stmt.ownCleanup = ownCleanupFor(elem, stmt.line)
+                    }
                     recordOwnUse()
                 }
                 if (stmt.location is DynamicAddress || stmt.location is FixedAddress || stmt.location is FixedArray) {
@@ -4300,6 +4431,9 @@ class TypeChecker {
                 resolved[target] = symbol
                 target.type = data.type
 
+                if (data.type.kind == TypeKind.ARRAY && typeHoldsOwn(data.type)) {
+                    throw SemaException("Cannot assign an owning array; assign elements instead")
+                }
                 checkAssignedValue(expr, data.type)
                 if (data.type.isSlice) {
                     if (isReadOnlySliceSource(expr.value)) {
@@ -6503,6 +6637,17 @@ class TypeChecker {
         }
     }
 
+    /** Whether [type] is or contains an `own T` handle in the current file's visible structs. */
+    private fun typeHoldsOwn(type: WolinType): Boolean =
+        typeContainsOwn(type) { name -> structTypes[name] }
+
+    /** Rejects owning arrays in function/method parameter and return positions. */
+    private fun rejectOwningArraySignature(type: WolinType, line: Int? = null) {
+        if (type.kind != TypeKind.ARRAY || !typeHoldsOwn(type)) return
+        if (type.isSlice) throw SemaException("own T is not allowed in array views", line)
+        throw SemaException("own T arrays are only allowed as local variables or struct fields", line)
+    }
+
     /** Rejects `own` nested in a closure value that is never spliced. */
     private fun validateOwnFunctionType(type: WolinType, allow: Boolean, line: Int? = null) {
         if (allow || type.kind != TypeKind.FUNCTION) return
@@ -6564,6 +6709,7 @@ class TypeChecker {
         return OwnCleanup(
             dropSymbol = Mangler.methodSymbol(binding.prefix, binding.decl),
             freeSymbol = Mangler.functionSymbol(free.prefix, free.decl),
+            elementType = element,
         )
     }
 
@@ -6830,7 +6976,8 @@ class TypeChecker {
         // or trait array is checked even without an explicit count: its
         // elements are larger than one byte.
         if (type.count == null &&
-            element.kind != TypeKind.STRUCT && element.kind != TypeKind.TRAIT
+            element.kind != TypeKind.STRUCT && element.kind != TypeKind.TRAIT &&
+            element.kind != TypeKind.OWN
         ) return
         val indexType = type.indexType ?: Types.ubyte
         val length = arrayLength(type)

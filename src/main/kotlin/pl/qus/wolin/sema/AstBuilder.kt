@@ -1499,25 +1499,14 @@ class AstBuilder(private val baseDir: Path? = null) {
 
     private fun buildTypeReference(ctx: KotlinParser.TypeReferenceContext): TypeInfo {
         if (ctx.OWN() != null) {
-            val inner = buildTypeReference(ctx.typeReference() ?: unsupported("own type"))
-            if (inner.location != null || inner.isView) {
-                throw SemaException("own type cannot have a location or a borrowed view", ctx.start.line)
-            }
-            return TypeInfo(Types.own(inner.type), null)
+            val inner = buildOwnedType(ctx.ownedType() ?: unsupported("own type"))
+            val own = Types.own(inner)
+            return TypeInfo(applyArrayDeclaration(own, ctx.arrayDeclaration()), null)
         }
         if (ctx.DYNAMIC() != null) unsupported("dynamic type")
         val userType = ctx.userType() ?: unsupported("type")
         val base = baseType(qualifiedName(userType))
-        val array = ctx.arrayDeclaration()
-        val type = if (array == null) {
-            base
-        } else if (array.userType() == null && array.arrayLength() == null) {
-            Types.slice(base)
-        } else {
-            val indexType = array.userType()?.let { baseType(qualifiedName(it)) } ?: Types.ubyte
-            val count = array.arrayLength()?.let { arrayLengthValue(it) }
-            Types.array(base, indexType, count)
-        }
+        val type = applyArrayDeclaration(base, ctx.arrayDeclaration())
         var location: Location? = null
         var isView = false
         if (ctx.CARON() != null) {
@@ -1529,6 +1518,25 @@ class AstBuilder(private val baseDir: Path? = null) {
             }
         }
         return TypeInfo(type, location, isView)
+    }
+
+    private fun buildOwnedType(ctx: KotlinParser.OwnedTypeContext): WolinType {
+        if (ctx.OWN() != null) {
+            return Types.own(buildOwnedType(ctx.ownedType() ?: unsupported("own type")))
+        }
+        val userType = ctx.userType() ?: unsupported("own type")
+        return baseType(qualifiedName(userType))
+    }
+
+    private fun applyArrayDeclaration(
+        base: WolinType,
+        array: KotlinParser.ArrayDeclarationContext?,
+    ): WolinType {
+        if (array == null) return base
+        if (array.userType() == null && array.arrayLength() == null) return Types.slice(base)
+        val indexType = array.userType()?.let { baseType(qualifiedName(it)) } ?: Types.ubyte
+        val count = array.arrayLength()?.let { arrayLengthValue(it) }
+        return Types.array(base, indexType, count)
     }
 
     private fun buildFunctionType(ctx: KotlinParser.FunctionTypeContext): TypeInfo {

@@ -135,7 +135,10 @@ sealed interface Ast {
         val isVolatile: Boolean = false,
         val members: List<StructMember> = fields.map { StructMember.Field(it) },
         val visibility: Visibility = Visibility.PUBLIC,
-    ) : Ast
+    ) : Ast {
+        /** True when any field (recursively) contains an `own` handle. */
+        var hasOwners: Boolean = false
+    }
 
     /** A trait declaration: method signatures, optional default bodies, and optional supertraits. */
     data class TraitDecl(
@@ -250,7 +253,10 @@ sealed interface Ast {
         /** Explicit byte offset (`@offset(n)`) within a struct, or null for sequential layout. */
         val offset: Int? = null,
         val visibility: Visibility = Visibility.PUBLIC,
-    ) : Ast
+    ) : Ast {
+        /** Resolved cleanup for an `own T` field or an array-of-`own` field. */
+        var ownCleanup: OwnCleanup? = null
+    }
 
     data class FunDecl(
         val name: String,
@@ -343,7 +349,11 @@ sealed interface Ast {
      * The two direct calls that release an `own T`: the mangled `T.drop` impl
      * and the mangled `heapFree`.
      */
-    data class OwnCleanup(val dropSymbol: String, val freeSymbol: String)
+    data class OwnCleanup(
+        val dropSymbol: String,
+        val freeSymbol: String,
+        val elementType: WolinType? = null,
+    )
     data class ReturnAt(val address: Int) : Ast
 
     sealed class Location : Ast

@@ -291,9 +291,14 @@ nullableType
 
 typeReference
     : LPAREN typeReference RPAREN
-    | OWN typeReference
+    | OWN ownedType (arrayDeclaration)?
     | userType (arrayDeclaration)? (NL* CARON locationReference?)?
     | DYNAMIC
+    ;
+
+ownedType
+    : OWN ownedType
+    | userType
     ;
 
 arrayDeclaration

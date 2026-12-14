@@ -1,5 +1,7 @@
 package pl.qus.wolin.sema
 
+import pl.qus.wolin.ast.StructDecl
+
 enum class TypeKind {
     UBYTE, BYTE, UWORD, WORD, UDWORD, DWORD, BOOL, UNIT, FLOAT, STRING, ARRAY, FUNCTION, STRUCT, TRAIT, TYPE_PARAM, OWN,
 }
@@ -58,6 +60,29 @@ data class WolinType(
         TypeKind.TYPE_PARAM -> typeParamName ?: "?"
         else -> kind.name.lowercase() + if (nullable) "?" else ""
     }
+}
+
+/**
+ * Whether [type] is or contains an `own T` handle: an owner, an array whose
+ * element contains one, or a struct with a field containing one.
+ */
+fun typeContainsOwn(type: WolinType, lookupStruct: (String) -> StructDecl?): Boolean {
+    val visited = java.util.Collections.newSetFromMap(
+        java.util.IdentityHashMap<StructDecl, Boolean>(),
+    )
+    fun walk(t: WolinType): Boolean {
+        return when (t.kind) {
+            TypeKind.OWN -> true
+            TypeKind.ARRAY -> t.elementType?.let(::walk) == true
+            TypeKind.STRUCT -> {
+                val decl = lookupStruct(t.structName ?: return false) ?: return false
+                if (!visited.add(decl)) return false
+                decl.fields.any { walk(it.type) }
+            }
+            else -> false
+        }
+    }
+    return walk(type)
 }
 
 /** The number of elements an array type names. */
