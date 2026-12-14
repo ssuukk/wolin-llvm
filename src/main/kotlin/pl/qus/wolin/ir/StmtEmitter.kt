@@ -66,6 +66,7 @@ import pl.qus.wolin.sema.Types
 import pl.qus.wolin.sema.WolinType
 import pl.qus.wolin.sema.arrayLength
 import pl.qus.wolin.sema.sizeOf
+import pl.qus.wolin.sema.typeContainsOwn
 import java.util.Collections
 import java.util.IdentityHashMap
 
@@ -188,11 +189,17 @@ class StmtEmitter(
         /** The release of a heap-boxed captured local. */
         data class HeapBox(val slot: IrValue, val releaseSymbol: String) : CleanupKind
 
-        /** The release of an `own T`: `T.drop` then `heapFree`. */
+        /** The release of an `own T`: `T.drop`, nested owners, then `heapFree`. */
         data class Drop(
             val handleSlot: IrValue,
-            val dropSymbol: String,
-            val freeSymbol: String,
+            val cleanup: OwnCleanup,
+        ) : CleanupKind
+
+        /** Recursive cleanup of a local struct or array that contains owners. */
+        data class Aggregate(
+            val base: IrValue,
+            val type: WolinType,
+            val ownCleanup: OwnCleanup? = null,
         ) : CleanupKind
     }
 
@@ -860,7 +867,10 @@ class StmtEmitter(
                 }
                 if (d.type.kind == TypeKind.STRUCT) {
                     vars.declare(d.name, localStorage)
+                    val owning = containsOwn(d.type)
+                    if (owning) zeroOwnSlots(ptr, d.type, d.isVolatile)
                     expr.emitStructDefaults(ptr, structOf(d.type), volatile = d.isVolatile)
+                    if (owning) pushAggregateCleanup(d, ptr, d.type)
                     return
                 }
                 if (d.type.kind == TypeKind.TRAIT) {
@@ -1672,20 +1682,35 @@ class StmtEmitter(
 
     /** Builds the cleanup kind for an owner, requiring the library's `heapFree`. */
     private fun dropKind(handleSlot: IrValue, cleanup: OwnCleanup): CleanupKind.Drop =
-        CleanupKind.Drop(
-            handleSlot,
-            cleanup.dropSymbol,
-            cleanup.freeSymbol,
+        CleanupKind.Drop(handleSlot, cleanup)
+
+    private fun pushAggregateCleanup(key: Any, ptr: IrValue, type: WolinType, ownCleanup: OwnCleanup? = null) {
+        activeDefers.addLast(
+            DeferScope(
+                kind = CleanupKind.Aggregate(ptr, type, ownCleanup),
+                loopDepth = totalLoopDepth,
+                varsSnapshot = vars.snapshot(),
+                inlineLambdasSnapshot = HashMap(inlineLambdas),
+                thisValue = thisValue,
+                modulePrefix = currentModulePrefix,
+                savedSlotFrame = activeSlotFrame,
+                scopeKey = key,
+            ),
         )
+    }
+
+    private fun containsOwn(type: WolinType): Boolean =
+        typeContainsOwn(type) { name -> structs.firstOrNull { it.name == name } }
 
     /**
      * Emits the release of one `own T` handle: a null test on the 2-byte
      * handle, `drop()` on the object while its fields are still live, then
-     * `heapFree`. A zero handle (moved-from or OOM) skips the whole cleanup.
+     * any owner fields of the dropped struct, then `heapFree`. A zero handle
+     * (moved-from or OOM) skips the whole cleanup.
      */
-    internal fun emitDropHandle(handleSlot: IrValue, dropSymbol: String, freeSymbol: String) {
-        dropMethodSymbols += dropSymbol
-        dropFreeSymbols += freeSymbol
+    internal fun emitDropHandle(handleSlot: IrValue, cleanup: OwnCleanup) {
+        dropMethodSymbols += cleanup.dropSymbol
+        dropFreeSymbols += cleanup.freeSymbol
         val handle = b.instr(IrType.Ptr, "load ptr, ptr ${handleSlot.name}")
         val handle16 = b.instr(IrType.I16, "ptrtoint ptr ${handle.name} to i16")
         val nonNull = b.instr(IrType.I1, "icmp ne i16 ${handle16.name}, 0")
@@ -1693,10 +1718,137 @@ class StmtEmitter(
         val afterL = reserveLabel("own.after")
         conditionalBranch(nonNull, dropL, afterL)
         openReserved(dropL)
-        b.instr(IrType.Void, "call void @\"$dropSymbol\"(ptr ${handle.name})")
-        b.instr(IrType.Void, "call void @\"$freeSymbol\"(i16 ${handle16.name})")
+        b.instr(IrType.Void, "call void @\"${cleanup.dropSymbol}\"(ptr ${handle.name})")
+        val element = cleanup.elementType
+        if (element != null && element.kind == TypeKind.STRUCT && containsOwn(element)) {
+            emitAggregateDrop(handle, element)
+        }
+        b.instr(IrType.Void, "call void @\"${cleanup.freeSymbol}\"(i16 ${handle16.name})")
         unconditionalBranch(afterL)
         openReserved(afterL)
+    }
+
+    /** Emits recursive cleanup for a struct or array containing owner handles. */
+    internal fun emitAggregateDrop(base: IrValue, type: WolinType, ownCleanup: OwnCleanup? = null) {
+        when (type.kind) {
+            TypeKind.STRUCT -> {
+                val decl = structOf(type)
+                for (field in decl.fields.asReversed()) {
+                    if (!containsOwn(field.type)) continue
+                    val offset = decl.fieldOffsets[field.name] ?: continue
+                    val fieldBase = b.instr(
+                        IrType.Ptr,
+                        "getelementptr i8, ptr ${base.name}, i16 $offset",
+                    )
+                    when (field.type.kind) {
+                        TypeKind.OWN -> {
+                            val cleanup = field.ownCleanup
+                                ?: error("Owner field ${decl.name}.${field.name} has no cleanup")
+                            emitDropHandle(fieldBase, cleanup)
+                        }
+                        TypeKind.ARRAY -> emitAggregateDrop(fieldBase, field.type, field.ownCleanup)
+                        TypeKind.STRUCT -> emitAggregateDrop(fieldBase, field.type)
+                        else -> Unit
+                    }
+                }
+            }
+            TypeKind.ARRAY -> {
+                val element = type.elementType ?: return
+                if (!containsOwn(element)) return
+                emitReverseIndexLoop(arrayLength(type)) { idx ->
+                    val elemTy = when (element.kind) {
+                        TypeKind.OWN -> IrType.Ptr
+                        TypeKind.STRUCT -> IrType.Array(IrType.I8, structOf(element).size)
+                        else -> error("Unsupported owner array element $element")
+                    }
+                    val elemBase = b.instr(
+                        IrType.Ptr,
+                        "getelementptr ${elemTy.llvmName()}, ptr ${base.name}, i16 ${idx.name}",
+                    )
+                    when (element.kind) {
+                        TypeKind.OWN -> {
+                            val cleanup = ownCleanup ?: error("Owner array ${type} has no cleanup")
+                            emitDropHandle(elemBase, cleanup)
+                        }
+                        TypeKind.STRUCT -> emitAggregateDrop(elemBase, element)
+                        else -> Unit
+                    }
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    /** Zeroes every owner handle slot in a local struct or array before defaults. */
+    private fun zeroOwnSlots(base: IrValue, type: WolinType, volatile: Boolean = false) {
+        when (type.kind) {
+            TypeKind.STRUCT -> {
+                val decl = structOf(type)
+                for (field in decl.fields) {
+                    if (!containsOwn(field.type)) continue
+                    val offset = decl.fieldOffsets[field.name] ?: continue
+                    val fieldBase = b.instr(
+                        IrType.Ptr,
+                        "getelementptr i8, ptr ${base.name}, i16 $offset",
+                    )
+                    val fieldVolatile = volatile || decl.isVolatile || field.isVolatile
+                    when (field.type.kind) {
+                        TypeKind.OWN -> {
+                            val vol = if (fieldVolatile) "volatile " else ""
+                            b.instr(IrType.Void, "store ${vol}ptr null, ptr ${fieldBase.name}")
+                        }
+                        else -> zeroOwnSlots(fieldBase, field.type, fieldVolatile)
+                    }
+                }
+            }
+            TypeKind.ARRAY -> {
+                val element = type.elementType ?: return
+                if (!containsOwn(element)) return
+                emitReverseIndexLoop(arrayLength(type)) { idx ->
+                    val elemTy = when (element.kind) {
+                        TypeKind.OWN -> IrType.Ptr
+                        TypeKind.STRUCT -> IrType.Array(IrType.I8, structOf(element).size)
+                        else -> error("Unsupported owner array element $element")
+                    }
+                    val elemBase = b.instr(
+                        IrType.Ptr,
+                        "getelementptr ${elemTy.llvmName()}, ptr ${base.name}, i16 ${idx.name}",
+                    )
+                    if (element.kind == TypeKind.OWN) {
+                        val vol = if (volatile) "volatile " else ""
+                        b.instr(IrType.Void, "store ${vol}ptr null, ptr ${elemBase.name}")
+                    } else {
+                        zeroOwnSlots(elemBase, element, volatile)
+                    }
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    /** Emits [body] once with a reverse index from length-1 down to 0. */
+    private fun emitReverseIndexLoop(length: Int, body: (IrValue) -> Unit) {
+        if (length <= 0) return
+        if (length == 1) {
+            body(IrValue("0", IrType.I16))
+            return
+        }
+        val idxSlot = b.alloca(IrType.I16)
+        b.instr(IrType.Void, "store i16 ${length - 1}, ptr ${idxSlot.name}")
+        val bodyL = reserveLabel("own.loop")
+        val nextL = reserveLabel("own.next")
+        val endL = reserveLabel("own.end")
+        unconditionalBranch(bodyL)
+        openReserved(bodyL)
+        val cur = b.instr(IrType.I16, "load i16, ptr ${idxSlot.name}")
+        body(cur)
+        val atZero = b.instr(IrType.I1, "icmp eq i16 ${cur.name}, 0")
+        conditionalBranch(atZero, endL, nextL)
+        openReserved(nextL)
+        val next = b.instr(IrType.I16, "sub i16 ${cur.name}, 1")
+        b.instr(IrType.Void, "store i16 ${next.name}, ptr ${idxSlot.name}")
+        unconditionalBranch(bodyL)
+        openReserved(endL)
     }
 
     private fun emitDeferBody(scope: DeferScope) {
@@ -1715,7 +1867,9 @@ class StmtEmitter(
         try {
             when (val kind = scope.kind) {
                 is CleanupKind.Drop ->
-                    emitDropHandle(kind.handleSlot, kind.dropSymbol, kind.freeSymbol)
+                    emitDropHandle(kind.handleSlot, kind.cleanup)
+                is CleanupKind.Aggregate ->
+                    emitAggregateDrop(kind.base, kind.type, kind.ownCleanup)
                 is CleanupKind.HeapBox -> {
                     val boxPtr = b.instr(IrType.Ptr, "load ptr, ptr ${kind.slot.name}")
                     val box16 = b.instr(IrType.I16, "ptrtoint ptr ${boxPtr.name} to i16")

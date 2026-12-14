@@ -19,8 +19,23 @@ class OwnIrTest {
 
         external fun <T> __ownFromUword(addr: uword): own T
 
+        internal fun heapAllocZeroed(bytes: uword): uword {
+            val addr: uword = heapAlloc(bytes)
+            if (addr == 0) return 0
+            var i: uword = 0
+            while (i < bytes) {
+                var p: ubyte^(addr + i) = 0
+                i++
+            }
+            return addr
+        }
+
+        inline fun <T> heapAllocFor(): uword {
+            return heapAllocZeroed(sizeOf<T>())
+        }
+
         inline fun <T> heapNew(body: (var view: T^) -> unit): own T {
-            val addr: uword = heapAlloc(sizeOf<T>())
+            val addr: uword = heapAllocZeroed(sizeOf<T>())
             if (addr == 0) {
                 return __ownFromUword<T>(0)
             }
@@ -57,6 +72,183 @@ class OwnIrTest {
             heapClosureRuntime = program.heapClosureRuntime,
         )
         return ModuleEmitter().emitFile(mainProgram, mainFile.mangledPrefix)
+    }
+
+    @Test fun `own struct field is zeroed before defaults and dropped at scope exit`() {
+        val out = irForMain("""
+            package app
+            import wolin.*
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() {} }
+            struct Holder { var tag: ubyte = 5; var child: own E }
+
+            fun scoped(): ubyte {
+                var h: Holder
+                h.child = heapNew<E> { v -> v.hp = 9 }
+                return h.child.hp
+            }
+        """.trimIndent())
+        val scoped = irFunction(out, "app.main.scoped\$")
+        val zero = scoped.indexOf("store ptr null")
+        val defaultTag = scoped.indexOf("store i8 5")
+        assertTrue(zero >= 0, "owner field must be zeroed:\n$scoped")
+        assertTrue(defaultTag >= 0 && zero < defaultTag, "owner zeroing must precede field defaults:\n$scoped")
+        assertTrue(scoped.contains("app.main.E.drop\$"), "field owner must drop:\n$scoped")
+        assertTrue(scoped.contains("heapFree"), "field owner must be freed:\n$scoped")
+    }
+
+    @Test fun `nested owner struct fields drop in reverse declaration order`() {
+        val out = irForMain("""
+            package app
+            import wolin.*
+
+            struct A { var hp: ubyte }
+            struct B { var hp: ubyte }
+            impl A : Drop { fun drop() {} }
+            impl B : Drop { fun drop() {} }
+            struct Inner { var a: own A }
+            struct Outer { var b: own B; var inner: Inner }
+
+            fun scoped() {
+                var o: Outer
+                o.b = heapNew<B> { v -> v.hp = 1 }
+                o.inner.a = heapNew<A> { v -> v.hp = 2 }
+            }
+        """.trimIndent())
+        val scoped = irFunction(out, "app.main.scoped\$")
+        val afterAssign = scoped.lastIndexOf("store ptr")
+        val dropA = scoped.indexOf("call void @\"app.main.A.drop\$\"", afterAssign)
+        val dropB = scoped.indexOf("call void @\"app.main.B.drop\$\"", afterAssign)
+        assertTrue(dropA >= 0 && dropB >= 0, "both nested owners must drop:\n$scoped")
+        assertTrue(dropA < dropB, "Inner.a must drop before Outer.b (reverse order):\n$scoped")
+    }
+
+    @Test fun `heap own struct drops user drop then nested fields then heapFree`() {
+        val out = irForMain("""
+            package app
+            import wolin.*
+
+            struct A { var hp: ubyte }
+            struct B { var hp: ubyte }
+            struct Inner { var a: own A }
+            impl A : Drop { fun drop() {} }
+            impl B : Drop { fun drop() {} }
+            struct Outer { var b: own B; var inner: Inner }
+            impl Outer : Drop { fun drop() {} }
+
+            fun run(): ubyte {
+                val o: own Outer = heapNew<Outer> { v ->
+                    v.b = heapNew<B> { x -> x.hp = 1 }
+                    v.inner.a = heapNew<A> { x -> x.hp = 2 }
+                }
+                return o.b.hp
+            }
+        """.trimIndent())
+        val run = irFunction(out, "app.main.run\$")
+        val dropOuter = run.indexOf("call void @\"app.main.Outer.drop\$\"")
+        val dropA = run.indexOf("call void @\"app.main.A.drop\$\"", dropOuter)
+        val dropB = run.indexOf("call void @\"app.main.B.drop\$\"", dropA)
+        val free = run.indexOf("heapFree", dropB)
+        assertTrue(dropOuter >= 0, "Outer.drop must run:\n$run")
+        assertTrue(dropA > dropOuter && dropB > dropA, "nested fields drop after user drop in reverse order:\n$run")
+        assertTrue(free > dropB, "heapFree must run after nested drops:\n$run")
+    }
+
+    @Test fun `owner field replacement evaluates RHS before dropping the old handle and stores after`() {
+        val out = irForMain("""
+            package app
+            import wolin.*
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() {} }
+            struct Holder { var child: own E }
+            fun make(): own E { return heapNew<E> { v -> v.hp = 1 } }
+
+            fun replace(): ubyte {
+                var h: Holder
+                h.child = make()
+                h.child = make()
+                return h.child.hp
+            }
+        """.trimIndent())
+        val replace = irFunction(out, "app.main.replace\$")
+        val makeCall = "call ptr @\"app.main.make\$\""
+        val firstMake = replace.indexOf(makeCall)
+        val secondMake = replace.indexOf(makeCall, firstMake + 1)
+        val dropAfterSecond = replace.indexOf("call void @\"app.main.E.drop\$\"", secondMake)
+        val storeAfterDrop = replace.indexOf("store ptr", dropAfterSecond)
+        assertTrue(secondMake > firstMake, "both replacements must call make:\n$replace")
+        assertTrue(dropAfterSecond > secondMake, "old handle drops after the second RHS:\n$replace")
+        assertTrue(storeAfterDrop > dropAfterSecond, "new handle stores after the old drop:\n$replace")
+    }
+
+    @Test fun `moving out of an owner field nulls the source slot`() {
+        val out = irForMain("""
+            package app
+            import wolin.*
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() {} }
+            struct Holder { var child: own E }
+            fun make(): own E { return heapNew<E> { v -> v.hp = 1 } }
+
+            fun takeOut(): ubyte {
+                var h: Holder
+                h.child = make()
+                val c: own E = h.child
+                return c.hp
+            }
+        """.trimIndent())
+        val takeOut = irFunction(out, "app.main.takeOut\$")
+        val makeCall = takeOut.indexOf("call ptr @\"app.main.make\$\"")
+        val nullAfter = takeOut.indexOf("store ptr null", makeCall + 1)
+        assertTrue(makeCall >= 0, "field must be initialised:\n$takeOut")
+        assertTrue(nullAfter > makeCall, "move-out must store null to the field slot:\n$takeOut")
+    }
+
+    @Test fun `heapNew and heapAllocFor use the zeroed allocator`() {
+        val out = irForMain("""
+            package app
+            import wolin.*
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() {} }
+            struct Holder { var child: own E }
+            impl Holder : Drop { fun drop() {} }
+
+            fun run() {
+                val h: own Holder = heapNew<Holder> { v -> }
+                val p: uword = heapAllocFor<Holder>()
+            }
+        """.trimIndent())
+        assertTrue(out.contains("heapAllocZeroed"), "heapNew/heapAllocFor must call heapAllocZeroed:\n$out")
+    }
+
+    @Test fun `accessing a field through a field-owned struct loads the handle first`() {
+        val out = irForMain("""
+            package app
+            import wolin.*
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() {} }
+            struct Holder { var child: own E }
+            fun make(): own E { return heapNew<E> { v -> v.hp = 1 } }
+
+            fun read(): ubyte {
+                var h: Holder
+                h.child = make()
+                return h.child.hp
+            }
+        """.trimIndent())
+        val read = irFunction(out, "app.main.read\$")
+        val makeCall = read.indexOf("call ptr @\"app.main.make\$\"")
+        val store = read.indexOf("store ptr", makeCall + 1)
+        val loadHandle = read.indexOf("load ptr, ptr", store + 1)
+        val hpLoad = read.indexOf("load i8", loadHandle + 1)
+        assertTrue(store > makeCall, "field must be assigned:\n$read")
+        assertTrue(loadHandle > store, "field receiver must load the owner handle:\n$read")
+        assertTrue(hpLoad > loadHandle, "field read must use the loaded handle:\n$read")
     }
 
     @Test fun `owner local emits move store, drop call, null test, and heapFree`() {

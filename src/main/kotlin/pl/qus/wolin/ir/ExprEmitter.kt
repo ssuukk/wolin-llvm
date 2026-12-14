@@ -26,6 +26,7 @@ import pl.qus.wolin.ast.IntLit
 import pl.qus.wolin.ast.JoinWordsExpr
 import pl.qus.wolin.ast.MemberAccess
 import pl.qus.wolin.ast.NullLit
+import pl.qus.wolin.ast.OwnCleanup
 import pl.qus.wolin.ast.Param
 import pl.qus.wolin.ast.RealLit
 import pl.qus.wolin.ast.RotateExpr
@@ -704,12 +705,29 @@ class ExprEmitter(
 
     /** Moves [e] out of an `own` lvalue: loads the handle and nulls the source. */
     fun emitMove(e: Expr): IrValue {
-        if (e.type.kind == TypeKind.OWN && e is VarRef) {
-            val storage = resolveVarStorage(e)
-            if (storage is VarStorage.Owned) {
-                val handle = loadVar(storage, IrType.Ptr)
-                storeVar(storage, IrValue("null", IrType.Ptr), IrType.Ptr)
-                return handle
+        if (e.type.kind == TypeKind.OWN) {
+            when (e) {
+                is VarRef -> {
+                    val storage = resolveVarStorage(e)
+                    if (storage is VarStorage.Owned) {
+                        val handle = loadVar(storage, IrType.Ptr)
+                        storeVar(storage, IrValue("null", IrType.Ptr), IrType.Ptr)
+                        return handle
+                    }
+                }
+                is MemberAccess -> {
+                    val p = memberAddress(e)
+                    val handle = b.instr(IrType.Ptr, "load ptr, ptr ${p.name}")
+                    b.instr(IrType.Void, "store ptr null, ptr ${p.name}")
+                    return handle
+                }
+                is ArrayAccess -> {
+                    val p = arrayElementPtr(e.array, e.index, IrType.Ptr)
+                    val handle = b.instr(IrType.Ptr, "load ptr, ptr ${p.name}")
+                    b.instr(IrType.Void, "store ptr null, ptr ${p.name}")
+                    return handle
+                }
+                else -> Unit
             }
         }
         return emit(e)
@@ -1028,7 +1046,7 @@ class ExprEmitter(
                     val handle = emitMove(a.value)
                     val cleanup = (resolved[target] as? Symbol.DataSymbol)?.ownCleanup
                         ?: error("Owner ${target.name} has no Drop cleanup")
-                    stmt.emitDropHandle(slot, cleanup.dropSymbol, cleanup.freeSymbol)
+                    stmt.emitDropHandle(slot, cleanup)
                     storeVar(s, handle, IrType.Ptr)
                     return handle
                 }
@@ -1045,6 +1063,16 @@ class ExprEmitter(
             }
 
             is ArrayAccess -> {
+                if (a.type.kind == TypeKind.OWN) {
+                    check(a.op == "=") { "compound assignment is not defined for ${a.type}" }
+                    val p = arrayElementPtr(target.array, target.index, IrType.Ptr)
+                    val handle = emitMove(a.value)
+                    val cleanup = ownerArrayCleanup(target.array)
+                        ?: error("Owner array ${target.array} has no cleanup")
+                    stmt.emitDropHandle(p, cleanup)
+                    b.instr(IrType.Void, "store ptr ${handle.name}, ptr ${p.name}")
+                    return handle
+                }
                 if (a.type.kind == TypeKind.TRAIT || a.type.kind == TypeKind.FUNCTION) {
                     check(a.op == "=") { "compound assignment is not defined for ${a.type}" }
                     val cell = traitElementPtr(target)
@@ -1071,6 +1099,16 @@ class ExprEmitter(
 
             is MemberAccess -> {
                 val field = memberField(target)
+                if (a.type.kind == TypeKind.OWN) {
+                    check(a.op == "=") { "compound assignment is not defined for ${a.type}" }
+                    val p = memberAddress(target)
+                    val handle = emitMove(a.value)
+                    val cleanup = field.ownCleanup
+                        ?: error("Owner field ${target.name} has no cleanup")
+                    stmt.emitDropHandle(p, cleanup)
+                    b.instr(IrType.Void, "store ptr ${handle.name}, ptr ${p.name}")
+                    return handle
+                }
                 // A trait field is a cell: the assignment writes the data
                 // pointer and the vtable pointer into it, the same way a
                 // trait local and a trait array element are written.
@@ -1215,8 +1253,18 @@ class ExprEmitter(
                 else -> throw error("Unsupported struct storage for ${expr.name}")
             }
         }
-        is ArrayAccess -> structElementPtr(expr)
-        is MemberAccess -> memberAddress(expr)
+        is ArrayAccess -> if (expr.type.kind == TypeKind.OWN) {
+            val p = arrayElementPtr(expr.array, expr.index, IrType.Ptr)
+            b.instr(IrType.Ptr, "load ptr, ptr ${p.name}")
+        } else {
+            structElementPtr(expr)
+        }
+        is MemberAccess -> if (expr.type.kind == TypeKind.OWN) {
+            val p = memberAddress(expr)
+            b.instr(IrType.Ptr, "load ptr, ptr ${p.name}")
+        } else {
+            memberAddress(expr)
+        }
         is ThisRef -> stmt.thisValue ?: throw error("this outside an impl method")
         else -> throw error("Unsupported struct receiver")
     }
@@ -1569,6 +1617,12 @@ class ExprEmitter(
         val owner = e.owner ?: throw error("Member access has no owner")
         return owner.fields.firstOrNull { it.name == e.name }
             ?: throw error("Unknown field ${e.name} in ${owner.name}")
+    }
+
+    private fun ownerArrayCleanup(array: Expr): OwnCleanup? = when (array) {
+        is VarRef -> (resolved[array] as? Symbol.DataSymbol)?.ownCleanup
+        is MemberAccess -> memberField(array).ownCleanup
+        else -> null
     }
 
     private fun isVolatileStructType(type: WolinType): Boolean = when (type.kind) {

@@ -3307,7 +3307,9 @@ class TypeChecker {
                     if (currentCheckingFun?.isInterrupt == true) {
                         throw SemaException("own T is not allowed in an interrupt handler", stmt.line)
                     }
-                    if (stmt.location != null) {
+                    // A DynamicAddress view borrows caller/new storage (heapNew/heapRead/heapWrite
+                    // use it); it owns nothing and registers no cleanup. Fixed and CPU addresses reject.
+                    if (stmt.location != null && stmt.location !is DynamicAddress) {
                         throw SemaException("own T cannot have an explicit address", stmt.line)
                     }
                     if (stmt.isVolatile) {

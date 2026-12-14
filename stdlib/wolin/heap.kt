@@ -149,6 +149,19 @@ noinline fun heapAlloc(bytes: uword): uword {
     return 0
 }
 
+internal noinline fun heapAllocZeroed(bytes: uword): uword {
+    val ptr: uword = heapAlloc(bytes)
+    if (ptr == 0) {
+        return 0
+    }
+    var i: uword = 0
+    while (i < bytes) {
+        wrByte(ptr + i, 0)
+        i++
+    }
+    return ptr
+}
+
 noinline fun heapIsAllocated(ptr: uword): bool {
     if (!heapAvail || ptr < heapStartAddr + 2 || ptr >= heapEndAddr || (ptr & 1) != 0) {
         return false
@@ -243,11 +256,11 @@ noinline fun heapLargestFreeBlock(): uword {
 // --- Generic typed views over C64 heap blocks ---
 
 inline fun <T> heapAllocFor(): uword {
-    return heapAlloc(sizeOf<T>())
+    return heapAllocZeroed(sizeOf<T>())
 }
 
 inline fun <T> heapNew(body: (var view: T^) -> unit): own T {
-    val addr: uword = heapAlloc(sizeOf<T>())
+    val addr: uword = heapAllocZeroed(sizeOf<T>())
     if (addr == 0) {
         return __ownFromUword<T>(0)
     }
