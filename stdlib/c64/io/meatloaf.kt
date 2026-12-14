@@ -1,6 +1,5 @@
 package c64.io
 
-import wolin.strLen
 import wolin.strToWord
 
 // Meatloaf ESP32 IEC HTTP client built on `Stream` (`stdlib/c64/io/stream.kt`,
@@ -59,46 +58,22 @@ impl HttpClient {
         return true
     }
 
-    private noinline fun sendCmd(cmd: string): bool {
+    private noinline fun sendCmd(cmd: ubyte[], maxLen: uword = 0xffff): bool {
         this.file.clearError()
-        this.file.writeLine(cmd)
+        this.file.writeLine(cmd, maxLen)
         return this.finishIo()
     }
 
-    private noinline fun sendArgCmd(prefix: string, arg: string): bool {
-        this.file.clearError()
-        this.file.writeString(prefix)
-        if (!hasError(this.file)) {
-            this.file.writeLine(arg)
-        }
-        return this.finishIo()
-    }
-
-    private noinline fun sendBufLineCmd(prefix: string, buf: ubyte[], maxLen: uword): bool {
+    private noinline fun sendArgCmd(prefix: ubyte[], arg: ubyte[], maxLen: uword = 0xffff): bool {
         this.file.clearError()
         this.file.writeString(prefix)
         if (!hasError(this.file)) {
-            this.file.writeLine(buf, maxLen)
+            this.file.writeLine(arg, maxLen)
         }
         return this.finishIo()
     }
 
-    private noinline fun sendPairCmd(prefix: string, name: string, value: string): bool {
-        this.file.clearError()
-        this.file.writeString(prefix)
-        if (!hasError(this.file)) {
-            this.file.writeString(name)
-        }
-        if (!hasError(this.file)) {
-            this.file.writeString(": ")
-        }
-        if (!hasError(this.file)) {
-            this.file.writeLine(value)
-        }
-        return this.finishIo()
-    }
-
-    private noinline fun sendPairBufCmd(prefix: string, name: string, value: ubyte[], maxLen: uword): bool {
+    private noinline fun sendPairCmd(prefix: ubyte[], name: ubyte[], value: ubyte[], maxLen: uword = 0xffff): bool {
         this.file.clearError()
         this.file.writeString(prefix)
         if (!hasError(this.file)) {
@@ -113,7 +88,7 @@ impl HttpClient {
         return this.finishIo()
     }
 
-    private noinline fun sendBufCmd(prefix: string, buf: ubyte[], len: uword): bool {
+    private noinline fun sendBufCmd(prefix: ubyte[], buf: ubyte[], len: uword): bool {
         this.file.clearError()
         this.file.writeString(prefix)
         if (!hasError(this.file) && len > 0) {
@@ -125,7 +100,7 @@ impl HttpClient {
         return this.finishIo()
     }
 
-    private noinline fun beginResponse(cmd: string): bool {
+    private noinline fun beginResponse(cmd: ubyte[]): bool {
         if (!this.sendCmd(cmd)) {
             return false
         }
@@ -133,16 +108,8 @@ impl HttpClient {
         return true
     }
 
-    private noinline fun beginArgResponse(prefix: string, arg: string): bool {
-        if (!this.sendArgCmd(prefix, arg)) {
-            return false
-        }
-        this.file.resetEof()
-        return true
-    }
-
-    private noinline fun beginBufResponse(prefix: string, buf: ubyte[], maxLen: uword): bool {
-        if (!this.sendBufLineCmd(prefix, buf, maxLen)) {
+    private noinline fun beginArgResponse(prefix: ubyte[], arg: ubyte[], maxLen: uword = 0xffff): bool {
+        if (!this.sendArgCmd(prefix, arg, maxLen)) {
             return false
         }
         this.file.resetEof()
@@ -155,7 +122,7 @@ impl HttpClient {
         return ML_HTTP_IO_ERR
     }
 
-    private noinline fun readStringChunk(buf: ubyte[], maxLen: uword): uword {
+    private noinline fun readStringChunk(var buf: ubyte[], maxLen: uword): uword {
         if (maxLen == 0) {
             return 0
         }
@@ -164,13 +131,9 @@ impl HttpClient {
         return n
     }
 
-    // Open `url` on IEC device `dev` using secondary address `SecondaryAddr.DATA` (2).
-    fun open(dev: IoDevice, url: string): bool {
-        return this.finishOpen(this.file.open(dev, SecondaryAddr.DATA, url))
-    }
-
-    // Open a URL stored in a mutable `ubyte[]` buffer (up to `maxLen` bytes).
-    fun open(dev: IoDevice, url: ubyte[], maxLen: uword): bool {
+    // Open `url` (`string` or NUL-terminated `ubyte[]` view) on IEC device `dev`
+    // using secondary address `SecondaryAddr.DATA` (2).
+    fun open(dev: IoDevice, url: ubyte[], maxLen: uword = 0xffff): bool {
         return this.finishOpen(this.file.open(dev, SecondaryAddr.DATA, url, maxLen))
     }
 
@@ -223,45 +186,30 @@ impl HttpClient {
     }
 
     // Set HTTP method (`"get"`, `"post"`, `"put"`, `"head"`).
-    fun method(m: string): bool {
-        return this.sendArgCmd("m ", m)
+    fun method(m: ubyte[], maxLen: uword = 0xffff): bool {
+        return this.sendArgCmd("m ", m, maxLen)
     }
 
     // Set/replace (`append = false`) or append (`append = true`, allowing duplicate names)
-    // a request header using a `"name: value"` line.
-    fun header(line: string, append: bool = false): bool {
-        return this.sendArgCmd(if (append) "h+ " else "h ", line)
+    // a request header using a NUL-terminated `"name: value"` line.
+    fun header(line: ubyte[], maxLen: uword = 0xffff, append: bool = false): bool {
+        return this.sendArgCmd(if (append) "h+ " else "h ", line, maxLen)
     }
 
-    // Set/replace or append a request header using a NUL-terminated `"name: value"` buffer.
-    fun header(line: ubyte[], maxLen: uword, append: bool = false): bool {
-        return this.sendBufLineCmd(if (append) "h+ " else "h ", line, maxLen)
+    // Set/replace or append a request header from separate `name` and NUL-terminated `value`.
+    fun header(name: ubyte[], value: ubyte[], maxLen: uword = 0xffff, append: bool = false): bool {
+        return this.sendPairCmd(if (append) "h+ " else "h ", name, value, maxLen)
     }
 
-    // Set/replace or append a request header from separate `name` and `value` strings.
-    fun header(name: string, value: string, append: bool = false): bool {
-        return this.sendPairCmd(if (append) "h+ " else "h ", name, value)
-    }
-
-    // Set/replace or append a request header from `name` and a NUL-terminated `value` buffer.
-    fun header(name: string, value: ubyte[], maxLen: uword, append: bool = false): bool {
-        return this.sendPairBufCmd(if (append) "h+ " else "h ", name, value, maxLen)
-    }
-
-    // Set/replace (`append = false`) or append (`append = true`) the request body (`b` / `b+`),
-    // supporting strings longer than 255 bytes.
-    fun body(text: string, append: bool = false): bool {
-        return this.sendArgCmd(if (append) "b+ " else "b ", text)
+    // Set/replace (`append = false`) or append (`append = true`) a NUL-terminated
+    // text request body (`b` / `b+`), supporting strings longer than 255 bytes.
+    fun body(text: ubyte[], maxLen: uword = 0xffff, append: bool = false): bool {
+        return this.sendArgCmd(if (append) "b+ " else "b ", text, maxLen)
     }
 
     // Set/replace or append `len` raw bytes from `buf` to the request body (`b` / `b+`).
-    fun body(buf: ubyte[], len: uword, append: bool = false): bool {
+    fun bodyBytes(buf: ubyte[], len: uword, append: bool = false): bool {
         return this.sendBufCmd(if (append) "b+ " else "b ", buf, len)
-    }
-
-    // Set/replace or append a NUL-terminated `buf` (up to `maxLen`) to the request body.
-    fun bodyString(buf: ubyte[], maxLen: uword, append: bool = false): bool {
-        return this.body(buf, strLen(buf, maxLen), append)
     }
 
     // Query Meatloaf's `status` view, parse the signed integer code, store it in
@@ -304,7 +252,7 @@ impl HttpClient {
     }
 
     // Read the next CR-terminated response header line after `beginHeaders()`.
-    noinline fun readHeaderLine(buf: ubyte[], maxLen: uword): uword {
+    noinline fun readHeaderLine(var buf: ubyte[], maxLen: uword): uword {
         val n: uword = this.file.readLine(buf, maxLen)
         this.lastErr = this.file.error()
         return n
@@ -316,7 +264,7 @@ impl HttpClient {
     }
 
     // Read up to `maxLen` raw response body bytes after `beginBody()`.
-    noinline fun readBody(buf: ubyte[], maxLen: uword): uword {
+    noinline fun readBody(var buf: ubyte[], maxLen: uword): uword {
         val n: uword = this.file.readBytes(buf, maxLen)
         this.lastErr = this.file.error()
         return n
@@ -324,24 +272,19 @@ impl HttpClient {
 
     // Read up to `maxLen - 1` response body bytes into `buf` and NUL-terminate.
     // Call repeatedly while `!isEof()` for larger bodies.
-    noinline fun readBodyString(buf: ubyte[], maxLen: uword): uword {
+    noinline fun readBodyString(var buf: ubyte[], maxLen: uword): uword {
         return this.readStringChunk(buf, maxLen)
     }
 
     // Run an RFC 6901 JSON Pointer query (`j <pointer>`) and position the read
     // cursor on the PETSCII-transcoded result for chunked reading via `readJsonString`.
-    noinline fun beginJson(pointer: string): bool {
-        return this.beginArgResponse("j ", pointer)
-    }
-
-    // Run an RFC 6901 JSON Pointer query (`j <pointer>`) from a mutable `ubyte[]` buffer.
-    noinline fun beginJson(pointer: ubyte[], pointerMaxLen: uword): bool {
-        return this.beginBufResponse("j ", pointer, pointerMaxLen)
+    noinline fun beginJson(pointer: ubyte[], pointerMaxLen: uword = 0xffff): bool {
+        return this.beginArgResponse("j ", pointer, pointerMaxLen)
     }
 
     // Read up to `maxLen - 1` PETSCII bytes from an active `beginJson()` query and
     // NUL-terminate. Call repeatedly while `!isEof() && !hasError()` for long values.
-    noinline fun readJsonString(buf: ubyte[], maxLen: uword): uword {
+    noinline fun readJsonString(var buf: ubyte[], maxLen: uword): uword {
         return this.readStringChunk(buf, maxLen)
     }
 
@@ -349,19 +292,7 @@ impl HttpClient {
     // and read the PETSCII-transcoded value into `buf` (up to `maxLen - 1` bytes,
     // NUL-terminated). Call `readStatus()` to check for `-99` parse/path errors,
     // or read remaining chunks via `readJsonString()` while `!isEof()`.
-    noinline fun json(pointer: string, buf: ubyte[], maxLen: uword): uword {
-        if (maxLen == 0) {
-            return 0
-        }
-        if (!this.beginJson(pointer)) {
-            buf[0] = 0
-            return 0
-        }
-        return this.readStringChunk(buf, maxLen)
-    }
-
-    // Query a JSON Pointer stored in a mutable `ubyte[]` buffer.
-    noinline fun json(pointer: ubyte[], pointerMaxLen: uword, buf: ubyte[], maxLen: uword): uword {
+    noinline fun json(pointer: ubyte[], var buf: ubyte[], maxLen: uword, pointerMaxLen: uword = 0xffff): uword {
         if (maxLen == 0) {
             return 0
         }

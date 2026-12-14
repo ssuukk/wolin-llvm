@@ -1282,8 +1282,11 @@ class TypeChecker {
             }
             return
         }
-        if (param.isVar && param.type.kind != TypeKind.STRUCT) {
-            throw SemaException("var parameter is only supported for struct types")
+        if (param.isVar && param.type.kind != TypeKind.STRUCT && !param.type.isSlice) {
+            throw SemaException("var parameter is only supported for struct and unsized array types")
+        }
+        if (param.isVolatile && !param.type.isSlice) {
+            throw SemaException("volatile parameter is only supported for unsized array types")
         }
         if (param.isOut && !allowOutNonStruct && param.type.kind != TypeKind.STRUCT) {
             throw SemaException("out parameters are only supported on fixed-address functions")
@@ -1308,11 +1311,11 @@ class TypeChecker {
         return buckets
     }
 
-    /** Whether [a] and [b] share the same parameter mutability modifiers. */
+    /** Whether [a] and [b] share the same parameter mutability and volatility modifiers. */
     private fun sameParamModifiers(a: FunDecl, b: FunDecl): Boolean =
         a.params.size == b.params.size &&
             a.params.zip(b.params).all { (x, y) ->
-                x.isVar == y.isVar && x.isOut == y.isOut && x.isView == y.isView
+                x.isVar == y.isVar && x.isOut == y.isOut && x.isView == y.isView && x.isVolatile == y.isVolatile
             }
 
     // ---- constant and enum resolution ------------------------------------
@@ -2362,6 +2365,7 @@ class TypeChecker {
     private fun declareFunctionParams(fn: FunDecl, target: Scope) {
         fn.params.forEach { param ->
             val isView = param.isView
+            val isSlice = !isView && param.type.isSlice
             val isReadOnly = !param.isVar
             val symbol = Symbol.DataSymbol(
                 param.type,
@@ -2375,8 +2379,8 @@ class TypeChecker {
                     !(param.type.kind == TypeKind.STRUCT && (param.isVar || param.isOut))
                 },
                 isParam = !isView,
-                isVolatile = isView,
-                isReadOnlyElements = isView && isReadOnly,
+                isVolatile = isView || param.isVolatile,
+                isReadOnlyElements = (isView || isSlice) && isReadOnly,
                 lambdaDepth = 1,
                 borrowDepth = currentBorrowDepth,
             )
@@ -2894,7 +2898,7 @@ class TypeChecker {
                         if (declared?.kind != TypeKind.ARRAY) throw SemaException("${declared} is not an array type")
                         stmt.init = checkArrayInit(ini, declared)
                         declared
-                    } else if (ini is StringLit && declared?.kind == TypeKind.ARRAY) {
+                    } else if (ini is StringLit && declared?.kind == TypeKind.ARRAY && !declared.isSlice) {
                         stmt.init = checkArrayInit(ini, declared)
                         declared
                     } else checkExpr(ini, declared)
@@ -2957,11 +2961,31 @@ class TypeChecker {
                     isVal = stmt.isVal, isLocal = true, hasInit = stmt.init != null,
                 )
                 rejectTraitFieldAtFixedAddress(stmt.name, stmt.location, type, stmt.line)
+                if (type.isSlice && stmt.init != null) {
+                    val sliceInit = stmt.init!!
+                    if (!stmt.isVal) {
+                        if (isReadOnlySliceSource(sliceInit)) {
+                            throw SemaException(
+                                "Cannot bind read-only view to mutable var slice ${stmt.name}",
+                                stmt.line,
+                            )
+                        }
+                        if (!stmt.isVolatile && isVolatileSliceSource(sliceInit)) {
+                            throw SemaException(
+                                "Cannot bind volatile array to non-volatile slice ${stmt.name}",
+                                stmt.line,
+                            )
+                        }
+                    } else if (isVolatileSliceSource(sliceInit)) {
+                        stmt.isVolatile = true
+                    }
+                }
                 val localSym = Symbol.DataSymbol(
                     type, stmt.location, stmt.init, stmt.isVal,
                     constValue = stmt.constValue.takeIf { stmt.isConst },
                     isConst = stmt.isConst,
                     isVolatile = stmt.isVolatile,
+                    isReadOnlyElements = type.isSlice && stmt.isVal,
                     lambdaDepth = currentLambdaDepth,
                     borrowDepth = currentBorrowDepth,
                 )
@@ -3661,6 +3685,19 @@ class TypeChecker {
                     TypeKind.DWORD -> 11
                     TypeKind.BOOL -> 5
                     TypeKind.STRING -> 0
+                    TypeKind.ARRAY -> {
+                        if (type.elementType?.kind != TypeKind.UBYTE) {
+                            throw SemaException(
+                                "Unsupported construct: $type in string interpolation",
+                            )
+                        }
+                        if (isVolatileSliceSource(part.expr)) {
+                            throw SemaException(
+                                "Volatile byte array cannot be used in string interpolation",
+                            )
+                        }
+                        0
+                    }
                     TypeKind.FLOAT -> 16
                     else -> throw SemaException(
                         "Unsupported construct: $type in string interpolation",
@@ -3992,6 +4029,14 @@ class TypeChecker {
                 target.type = data.type
 
                 checkAssignedValue(expr, data.type)
+                if (data.type.isSlice) {
+                    if (isReadOnlySliceSource(expr.value)) {
+                        throw SemaException("Cannot assign read-only view to mutable var slice ${target.name}")
+                    }
+                    if (!data.isVolatile && isVolatileSliceSource(expr.value)) {
+                        throw SemaException("Cannot assign volatile array to non-volatile slice ${target.name}")
+                    }
+                }
                 if (data.type.kind == TypeKind.OWN) {
                     validateOwnMoveSource(expr.value)
                     moveOwnValue(expr.value)
@@ -4031,6 +4076,9 @@ class TypeChecker {
                 }
                 valFieldOf(target.array)?.let { field ->
                     throw SemaException("Cannot assign to val field ${field.name}")
+                }
+                if (isReadOnlySliceSource(target.array)) {
+                    throw SemaException("Cannot assign to read-only view")
                 }
                 val indexType = checkExpr(target.index, null)
                 if (!indexType.isInteger) {
@@ -4135,6 +4183,9 @@ class TypeChecker {
             valFieldOf(target)?.let { field ->
                 throw SemaException("Cannot $what a val field ${field.name}")
             }
+            if (target is ArrayAccess && isReadOnlySliceSource(target.array)) {
+                throw SemaException("Cannot $what a read-only view")
+            }
             return
         }
         val symbol = lookup(name) as? Symbol.DataSymbol ?: return
@@ -4175,9 +4226,23 @@ class TypeChecker {
 
     private fun valRootOfReceiver(receiver: Expr): String? = when (receiver) {
         is MemberAccess -> valRootOfReceiver(receiver.receiver)
-        is ArrayAccess -> {
-            val array = receiver.array
-            if (array is MemberAccess) valRootOfReceiver(array.receiver) else null
+        is ArrayAccess -> when (val array = receiver.array) {
+            is MemberAccess -> valRootOfReceiver(array.receiver)
+            is VarRef -> {
+                val symbol = lookup(array.name) as? Symbol.DataSymbol
+                array.name.takeIf { symbol?.isConst == true || symbol?.isReadOnlyElements == true }
+            }
+            is SliceExpr -> valRootOfReceiver(array)
+            else -> null
+        }
+        is SliceExpr -> when (val arr = receiver.array) {
+            is MemberAccess -> valRootOfReceiver(arr.receiver)
+            is VarRef -> {
+                val symbol = lookup(arr.name) as? Symbol.DataSymbol
+                arr.name.takeIf { symbol?.isConst == true || symbol?.isReadOnlyElements == true }
+            }
+            is SliceExpr -> valRootOfReceiver(arr)
+            else -> null
         }
         is VarRef -> {
             val symbol = lookup(receiver.name) as? Symbol.DataSymbol
@@ -4551,6 +4616,11 @@ class TypeChecker {
                                 "Attempt reassign $paramType $argumentType"
                             )
                         }
+                        if (!isViewArg && paramType.isSlice && isVolatileSliceSource(argument)) {
+                            throw SemaException(
+                                "Cannot pass volatile array to non-volatile slice parameter"
+                            )
+                        }
                         if (paramType.kind == TypeKind.OWN) {
                             validateOwnMoveSource(argument)
                             moveOwnValue(argument)
@@ -4649,14 +4719,16 @@ class TypeChecker {
 
     private fun checkSlice(expr: SliceExpr): WolinType {
         val arrayType = checkExpr(expr.array, null)
-        if (arrayType.kind != TypeKind.ARRAY) {
-            throw SemaException("slice target must be an array, not $arrayType")
+        val elemType = when (arrayType.kind) {
+            TypeKind.ARRAY -> arrayType.elementType ?: Types.unit
+            TypeKind.STRING -> Types.ubyte
+            else -> throw SemaException("slice target must be an array or string, not $arrayType")
         }
         val offsetType = checkExpr(expr.offset, null)
         if (!offsetType.isInteger) {
             throw SemaException("slice offset must be an integer, not $offsetType")
         }
-        return Types.slice(arrayType.elementType ?: Types.unit).also { expr.type = it }
+        return Types.slice(elemType).also { expr.type = it }
     }
 
     /**
@@ -4848,10 +4920,14 @@ class TypeChecker {
                         validateOwnMoveSource(defExpr)
                         moveOwnValue(defExpr)
                     }
+                    if (!param.isView && param.type.isSlice) {
+                        checkSliceArg(defExpr, param)
+                    }
                     currentCheckingDefaultExpr = null
                 }
                 // Declare this parameter so subsequent parameters' defaults can reference it.
                 val isView = param.isView
+                val isSlice = !isView && param.type.isSlice
                 val isReadOnly = !param.isVar
                 val sym = Symbol.DataSymbol(
                     param.type,
@@ -4865,8 +4941,8 @@ class TypeChecker {
                         !(param.type.kind == TypeKind.STRUCT && (param.isVar || param.isOut))
                     },
                     isParam = !isView,
-                    isVolatile = isView,
-                    isReadOnlyElements = isView && isReadOnly,
+                    isVolatile = isView || param.isVolatile,
+                    isReadOnlyElements = (isView || isSlice) && isReadOnly,
                     lambdaDepth = 1,
                     borrowDepth = 0,
                 )
@@ -5208,6 +5284,74 @@ class TypeChecker {
         } else if (param.isOut) {
             checkOutArgument(arg, param.type)
         }
+        if (param.type.isSlice) {
+            checkSliceArg(arg, param)
+        }
+    }
+
+    /** Whether [expr]'s elements are read-only and cannot be bound to a mutable `var T[]` view. */
+    private fun isReadOnlySliceSource(expr: Expr): Boolean = when (expr) {
+        is StringLit, is StringTemplate, is StrBytesExpr -> true
+        is SliceExpr -> isReadOnlySliceSource(expr.array)
+        is VarRef -> {
+            if (expr.type.kind == TypeKind.STRING) true
+            else {
+                val sym = resolved[expr] as? Symbol.DataSymbol
+                sym?.isConst == true || sym?.isReadOnlyElements == true
+            }
+        }
+        is MemberAccess -> {
+            if (expr.type.kind == TypeKind.STRING) true
+            else valRootOf(expr) != null || valFieldOf(expr) != null
+        }
+        is ArrayAccess -> expr.type.kind == TypeKind.STRING || isReadOnlySliceSource(expr.array)
+        is IfExpr -> expr.type.kind == TypeKind.STRING ||
+            (expr.then.lastOrNull() as? ExprStmt)?.expr?.let(::isReadOnlySliceSource) == true ||
+            (expr.otherwise.lastOrNull() as? ExprStmt)?.expr?.let(::isReadOnlySliceSource) == true
+        is WhenExpr -> expr.type.kind == TypeKind.STRING ||
+            expr.entries.any { (it.body.lastOrNull() as? ExprStmt)?.expr?.let(::isReadOnlySliceSource) == true }
+        else -> expr.type.kind == TypeKind.STRING
+    }
+
+    private fun isVolatileType(type: WolinType): Boolean = when (type.kind) {
+        TypeKind.STRUCT -> structDeclOf(type)?.isVolatile == true
+        TypeKind.ARRAY -> type.elementType?.let(::isVolatileType) == true
+        else -> false
+    }
+
+    /** Whether [expr] refers to volatile or fixed-address storage that requires a `volatile T[]` view. */
+    private fun isVolatileSliceSource(expr: Expr): Boolean = when (expr) {
+        is StringLit, is StringTemplate, is StrBytesExpr -> false
+        is SliceExpr -> isVolatileSliceSource(expr.array)
+        is VarRef -> {
+            val sym = resolved[expr] as? Symbol.DataSymbol
+            sym?.isVolatile == true ||
+                sym?.location is FixedAddress ||
+                sym?.location is FixedArray ||
+                sym?.location is DynamicAddress ||
+                isVolatileType(expr.type)
+        }
+        is MemberAccess -> {
+            val field = expr.owner?.fields?.firstOrNull { it.name == expr.name }
+            field?.isVolatile == true ||
+                expr.owner?.isVolatile == true ||
+                isVolatileSliceSource(expr.receiver) ||
+                isVolatileType(expr.type)
+        }
+        is ArrayAccess -> isVolatileSliceSource(expr.array) || isVolatileType(expr.type)
+        is IfExpr -> (expr.then.lastOrNull() as? ExprStmt)?.expr?.let(::isVolatileSliceSource) == true ||
+            (expr.otherwise.lastOrNull() as? ExprStmt)?.expr?.let(::isVolatileSliceSource) == true
+        is WhenExpr -> expr.entries.any { (it.body.lastOrNull() as? ExprStmt)?.expr?.let(::isVolatileSliceSource) == true }
+        else -> isVolatileType(expr.type)
+    }
+
+    private fun checkSliceArg(argument: Expr, param: Param) {
+        if (param.isVar && isReadOnlySliceSource(argument)) {
+            throw SemaException("Cannot pass read-only view to mutable var slice parameter ${param.name}")
+        }
+        if (!param.isVolatile && isVolatileSliceSource(argument)) {
+            throw SemaException("Cannot pass volatile array to non-volatile slice parameter ${param.name}")
+        }
     }
 
     /** The package of the function body being checked. */
@@ -5332,6 +5476,9 @@ class TypeChecker {
             if (param.type.kind == TypeKind.OWN) {
                 validateOwnMoveSource(argument)
                 moveOwnValue(argument)
+            }
+            if (!param.isView && param.type.isSlice) {
+                checkSliceArg(argument, param)
             }
         }
         applyCallBinding(expr, fn, bind, explicitTargets)

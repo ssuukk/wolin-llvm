@@ -109,12 +109,15 @@ fun sameType(a: WolinType, b: WolinType): Boolean =
 /**
  * Whether [source] can be passed or assigned to [target].
  *
- * Unsized slice/view targets (`T[]`) accept any array whose element type is `T`.
+ * Unsized slice/view targets (`T[]`) accept any array whose element type is `T`,
+ * and `ubyte[]` also accepts `string` (read-only/mutability rules are enforced
+ * by the checker).
  */
 fun assignableTo(source: WolinType, target: WolinType): Boolean =
     if (target.kind == TypeKind.ARRAY && target.isSlice) {
-        source.kind == TypeKind.ARRAY &&
-            sameType(source.elementType ?: Types.unit, target.elementType ?: Types.unit)
+        (source.kind == TypeKind.ARRAY &&
+            sameType(source.elementType ?: Types.unit, target.elementType ?: Types.unit)) ||
+            (source.kind == TypeKind.STRING && target.elementType?.kind == TypeKind.UBYTE)
     } else {
         sameType(source, target)
     }

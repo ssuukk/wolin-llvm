@@ -297,6 +297,8 @@ sealed interface Ast {
         val isVar: Boolean = false,
         /** A borrowed view parameter `T^`; [isVar] selects `var T^` over read-only `T^`. */
         val isView: Boolean = false,
+        /** A `volatile` slice parameter (`volatile buf: T[]` / `volatile var buf: T[]`). */
+        val isVolatile: Boolean = false,
         /** Default argument expression (`param: T = expr`), or null if required. */
         val defaultValue: Expr? = null,
     ) : Ast {
@@ -440,8 +442,12 @@ sealed interface Ast {
         val isConst: Boolean = false,
         /** The folded value of a `const` declaration. */
         var constValue: ConstValue? = null,
-        /** A `volatile` declaration: every read/write emits LLVM `volatile`. */
-        val isVolatile: Boolean = false,
+        /**
+         * A `volatile` declaration: every read/write emits LLVM `volatile`.
+         * For a `val` local slice view, the checker propagates volatility from
+         * the initialiser so views over fixed-address/volatile arrays keep volatile loads.
+         */
+        var isVolatile: Boolean = false,
     ) : Stmt {
         /** True when this local `var` is captured by an escaping closure and allocated in a heap box. */
         var isHeapBoxed: Boolean = false

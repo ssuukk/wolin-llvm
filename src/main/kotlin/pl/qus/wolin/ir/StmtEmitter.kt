@@ -263,9 +263,12 @@ class StmtEmitter(
         params.forEach { vars.declare(it.name.removePrefix("%"), VarStorage.Param(it)) }
         val offset = if (thisValue != null) 1 else 0
         fn.params.forEachIndexed { index, param ->
-            if (!param.isView) return@forEachIndexed
             val value = params.getOrNull(index + offset) ?: return@forEachIndexed
-            vars.declare(param.name, VarStorage.Dynamic(value))
+            if (param.isView) {
+                vars.declare(param.name, VarStorage.Dynamic(value))
+            } else if (param.isVolatile) {
+                vars.declare(param.name, VarStorage.Param(value, isVolatile = true))
+            }
         }
     }
 
@@ -424,7 +427,7 @@ class StmtEmitter(
                         val targetPtr = b.instr(IrType.Ptr, "load ptr, ptr ${slotPtr.name}")
                         val storage = when {
                             cap.isDynamic -> VarStorage.Dynamic(targetPtr)
-                            cap.isParam -> VarStorage.Param(targetPtr)
+                            cap.isParam -> VarStorage.Param(targetPtr, isVolatile = cap.isVolatile)
                             else -> VarStorage.Local(targetPtr, isVolatile = cap.isVolatile)
                         }
                         vars.declare(cap.name, storage)
@@ -1836,7 +1839,7 @@ class StmtEmitter(
                 paramBindings[param.name] = when {
                     param.isView -> VarStorage.Dynamic(value)
                     param.isOut -> VarStorage.Local(value, isVolatile = false)
-                    else -> VarStorage.Param(value)
+                    else -> VarStorage.Param(value, isVolatile = param.isVolatile)
                 }
             }
         }

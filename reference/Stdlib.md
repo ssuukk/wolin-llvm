@@ -35,34 +35,32 @@ and `util/screen_code.kt`.
   All four are `inline fun`, so they compile to zero call overhead.
 
 - `string.kt` — safe, length-bounded operations for NUL-terminated PETSCII
-  strings (`string` and mutable `ubyte[]` buffers). Every scanning function
-  takes a `maxLen`/`dstSize` bound. Read-only inputs accept either `string`
-  or `ubyte[]` (overloaded):
+  strings (`string` and `ubyte[]` views/buffers). Because `string` converts
+  implicitly to read-only `ubyte[]`, each operation is a single function
+  taking read-only `ubyte[]` inputs (with `maxLen: uword = 0xffff` by
+  default) and `var ubyte[]` for mutating destinations:
   - `STR_NOT_FOUND` (`0xffff`) — sentinel returned by the search functions.
-  - All `string`-only overloads default `maxLen` to `0xffff` (so `strLen(s)`,
-    `strEq(a, b)`, `strStartsWith(s, prefix)`, etc. omit `maxLen` unless
-    explicitly bounded); `ubyte[]` overloads keep an explicit bound.
   - Length and emptiness: `strLen(s[, maxLen])`, `strIsEmpty(s)`.
   - Copy, slice, concatenation (always NUL-terminated when `dstSize > 0`):
-    `strCopy(dst, src, dstSize)`, `strCopyN(dst, src, count, dstSize)`,
-    `strCat(dst, src, dstSize)`, `strSub(dst, src, start, count, dstSize)`.
+    `strCopy(var dst, src, dstSize)`, `strCopyN(var dst, src, count, dstSize)`,
+    `strCat(var dst, src, dstSize)`, `strSub(var dst, src, start, count, dstSize)`.
   - Bounded comparison and equality (`-1`/`0`/`1` as `byte`, or `bool`):
-    `strCmp(a, b, maxLen)`, `strEq(a, b, maxLen)`, `strCaseCmp(a, b, maxLen)`,
-    `strCaseEq(a, b, maxLen)`.
-  - Search, prefix and suffix: `strChr(s, ch, maxLen)`,
-    `strRChr(s, ch, maxLen)`, `strStr(haystack, needle, maxLen)`,
-    `strContains(haystack, needle, maxLen)`,
-    `strStartsWith(s, prefix, maxLen)`, `strEndsWith(s, suffix, maxLen)`.
-  - In-place `ubyte[]` edits: `strClear(dst, dstSize)`,
-    `strFill(dst, ch, count, dstSize)`, `strToUpper(buf, maxLen)`,
-    `strToLower(buf, maxLen)`, `strReverse(buf, maxLen)`,
-    `strTrimLeft(buf, maxLen)`, `strTrimRight(buf, maxLen)`,
-    `strTrim(buf, maxLen)`.
+    `strCmp(a, b[, maxLen])`, `strEq(a, b[, maxLen])`,
+    `strCaseCmp(a, b[, maxLen])`, `strCaseEq(a, b[, maxLen])`.
+  - Search, prefix and suffix: `strChr(s, ch[, maxLen])`,
+    `strRChr(s, ch[, maxLen])`, `strStr(haystack, needle[, maxLen])`,
+    `strContains(haystack, needle[, maxLen])`,
+    `strStartsWith(s, prefix[, maxLen])`, `strEndsWith(s, suffix[, maxLen])`.
+  - In-place `var ubyte[]` edits: `strClear(var dst, dstSize)`,
+    `strFill(var dst, ch, count, dstSize)`, `strToUpper(var buf, maxLen)`,
+    `strToLower(var buf, maxLen)`, `strReverse(var buf, maxLen)`,
+    `strTrimLeft(var buf, maxLen)`, `strTrimRight(var buf, maxLen)`,
+    `strTrim(var buf, maxLen)`.
   - PETSCII character helpers: `isDigit`, `isLower`, `isUpper`, `isAlpha`,
     `isAlnum`, `isSpace`, `isHexDigit`, `toUpperChar`, `toLowerChar`,
     `hexDigitChar`.
   - Number formatting and parsing: `uwordToStr`, `wordToStr`, `ubyteToHex`,
-    `uwordToHex`, `strToUword(s, maxLen)`, `strToWord(s, maxLen)`.
+    `uwordToHex`, `strToUword(s[, maxLen])`, `strToWord(s[, maxLen])`.
 
 - `c64/io/stream.kt` (`package c64.io`; requires `mem.kt`) — one `Stream`
   trait plus RAM streams and free helpers, using `uword` bounds so reads,
@@ -86,11 +84,12 @@ and `util/screen_code.kt`.
 
 - `c64/io/file.kt` (`package c64.io`; requires `stream.kt`, `kernal.kt`, `mem.kt`, `string.kt`) —
   C64 KERNAL logical file stream.
-  - `File` (`impl File : Stream`) with `open(dev, sa, name[, lfn = LFN_AUTO])`
-    (and `ubyte[]` overload: auto-allocates a free LFN by default via
+  - `File` (`impl File : Stream`) with `open(dev, sa, name[, maxLen = 0xffff, lfn = LFN_AUTO])`
+    (accepts `string` or `ubyte[]`; auto-allocates a free LFN by default via
     `LFN_AUTO = 0xff`, or accepts an explicit `lfn` in `1..127`; `SETNAM` up to
     255 bytes, direct IEC `LISTEN`/`SECOND`/`CIOUT` for longer names/URLs on
-    `dev >= 4`), `writeLine(text[, crLf = false])`, per-operation
+    `dev >= 4`), `writeString(text[, maxLen = 0xffff])`,
+    `writeLine(text[, maxLen = 0xffff, crLf = false])`, per-operation
     `chkin`/`chkout` plus `clrchn`, `$0090` status clearing, and
     EOI-on-last-byte tracking. One open channel per `File`; `open` returns
     `bool`. `mode()` derives from SA: `0` = READ, `1` = WRITE, `2`/`15` =
@@ -100,9 +99,11 @@ and `util/screen_code.kt`.
   `HttpClient` (secondary address `2`, full-mode HTTP/HTTPS plus RFC 6901
   JSON Pointer): `open`, `close`, `isOpen`, `isEof`, `error`,
   `hasError`, `httpStatus`, `clear`, `method`,
-  `header(..., append = false)` (`string` and `ubyte[]` overloads; `append = true`
-  emits `h+`), `body(..., append = false)` / `bodyString(..., append = false)`
-  (`append = true` emits `b+`), `send`, `readStatus`, `readByte`,
+  `header(line[, maxLen, append])` / `header(name, value[, maxLen, append])`
+  (accepts `string` or `ubyte[]`; `append = true` emits `h+`),
+  `body(text[, maxLen, append])` (NUL-terminated text) /
+  `bodyBytes(buf, len[, append])` (raw binary; `append = true` emits `b+`),
+  `send`, `readStatus`, `readByte`,
   `beginHeaders`/`readHeaderLine`, `beginBody`/`readBody`/`readBodyString`,
   `beginJson`/`readJsonString`/`json`.
   Error constants: `ML_HTTP_IO_ERR` (`-100`), `ML_JSON_ERR` (`-99`).
@@ -112,26 +113,24 @@ and `util/screen_code.kt`.
   screen codes, not PETSCII — see [PETSCII](#petscii)).
 
 - `util/json.kt` (requires `stream.kt`) — JSON request helpers:
-  `jsonWriteEscapedByte`, `jsonWriteEscaped` (write JSON-escaped `string` or
-  `ubyte[]` text to any `Stream`).
+  `jsonWriteEscapedByte`, `jsonWriteEscaped(dst, text[, maxLen = 0xffff])`
+  (write JSON-escaped `string` or `ubyte[]` text to any `Stream`).
 
 - `screen.kt` — C64 KERNAL screen output and direct screen RAM access:
   - `SCREEN_COLS` (40), `SCREEN_ROWS` (25), `SCREEN_SIZE` (1000).
   - Fixed-address windows `screen` (`$0400`) and `colorRam` (`$d800`).
-  - `print(x: string)` writes every byte up to the NUL terminator through
-    `chrout`; `print(buf: ubyte[], maxLen)` prints a NUL-terminated buffer;
-    `println(x: string = "")` appends `\r` (`0x0D`) (call `println()` for a
-    blank line). The index is a `ubyte`, so strings longer than 255 bytes wrap
-    and print forever (the v1 string-indexing limit).
-  - `printAt(row, col, s[, color = 0xff])` positions the cursor with KERNAL
-    `plot`, prints the string, and when an explicit colour is given sets and
-    restores the text colour.
+  - `print(s: ubyte[], maxLen: uword = 0xffff)` writes a NUL-terminated
+    `string` or `ubyte[]` view through `chrout`; `println(s = "", maxLen = 0xffff)`
+    appends `\r` (`0x0D`) (call `println()` for a blank line).
+  - `printAt(row, col, s[, color = 0xff, maxLen = 0xffff])` positions the
+    cursor with KERNAL `plot`, prints the `string` or `ubyte[]` view, and
+    when an explicit colour is given sets and restores the text colour.
   - `clearScreen^0xe544()` clears the screen through the KERNAL.
 
 - `input.kt` (requires `kernal.kt` and `screen.kt`) — keyboard input:
   - `waitKey(): ubyte` polls `getin` (`GETIN`, `$FFE4`) until a non-zero
     PETSCII byte arrives from the keyboard buffer and returns it.
-  - `inputLine(buf: ubyte[], maxLen: uword): uword` reads a line into `buf`
+  - `inputLine(var buf: ubyte[], maxLen: uword): uword` reads a line into `buf`
     (capacity `maxLen` bytes including the NUL terminator) at the current
     KERNAL cursor position, so call it after `println` to get a field on the
     next line. Reverse-video block cursor, insert-at-cursor typing, cursor

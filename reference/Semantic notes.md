@@ -95,7 +95,12 @@ Errors are `SemaException`s with a message that names the problem:
 | `Dynamic address is only allowed on local declarations` | runtime `^expr` on a file-scope/global variable or struct field |
 | `Dynamic address must be uword, not X` / `Fixed address must be uword, not X` | `^expr` whose expression is not a `uword` |
 | `Unsized array type T[] can only be a parameter or local view` | `T[]` used on a global, struct field, return type, or uninitialised local |
-| `slice target must be an array, got X` / `slice offset must be an integer, got X` | non-array target or non-integer offset passed to `slice(...)` |
+| `Cannot assign to read-only view` / `Cannot increment a read-only view` | mutating an element through a read-only `T[]`, `slice(...)`, or `strBytes(...)` view |
+| `Cannot pass read-only view to mutable var slice parameter X` / `Cannot bind read-only view to mutable var slice X` | passing or binding a `string`, `const val` array, or read-only `T[]` to `var T[]` |
+| `Cannot pass volatile array to non-volatile slice parameter X` / `Cannot bind volatile array to non-volatile slice X` | passing or binding a fixed-address (`^0xADDR`) or `volatile` array to a non-volatile `T[]` |
+| `volatile parameter is only supported for unsized array types` | `volatile` parameter modifier used on a non-slice parameter |
+| `Volatile byte array cannot be used in string interpolation` | interpolating a fixed-address or `volatile` byte array in `"${...}"` |
+| `slice target must be an array or string, got X` / `slice offset must be an integer, got X` | non-array/non-string target or non-integer offset passed to `slice(...)` |
 | `strBytes expects a string, not X` / `strBytes expects 1 argument, got N` / `strBytes does not accept lambdas or type arguments` | non-string operand, wrong arity, or a lambda/type argument on `strBytes(...)` |
 | `@align requires 1 positive power-of-two integer argument` / `@align argument must be a positive power of two` | missing, non-constant, or non-power-of-two `@align(...)` argument |
 | `@section requires 1 ASCII string literal argument` / `@section name cannot be empty` / `@zeropage takes no arguments` | malformed `@section` or `@zeropage` annotation |

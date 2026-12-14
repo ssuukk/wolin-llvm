@@ -272,7 +272,7 @@ class StructTest {
     @Test fun `var parameter on non-struct type and struct return remain rejected`() {
         assertRejected(
             "fun bad(var x: ubyte) {}\nfun main() {}",
-            "var parameter is only supported for struct types",
+            "var parameter is only supported for struct and unsized array types",
         )
         assertRejected(
             "struct P { var x: ubyte }\nfun bad(): P {}\nfun main() {}",

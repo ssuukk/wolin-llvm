@@ -36,28 +36,14 @@ fun jsonWriteEscapedByte(dst: Stream, b: ubyte): uword {
     return 2
 }
 
-// Write NUL-terminated `text` to `dst` with JSON string escaping (without
-// surrounding quotes). Returns total bytes written.
-fun jsonWriteEscaped(dst: Stream, text: string): uword {
+// Write NUL-terminated `text` (a `string` or `ubyte[]` view, up to `maxLen`
+// bytes) to `dst` with JSON string escaping (without surrounding quotes).
+// Returns total bytes written.
+fun jsonWriteEscaped(dst: Stream, text: ubyte[], maxLen: uword = 0xffff): uword {
     var written: uword = 0
     var i: uword = 0
-    while (i < 0xffff && text[i] != 0) {
+    while (i < maxLen && text[i] != 0) {
         written += jsonWriteEscapedByte(dst, text[i])
-        if (hasError(dst)) {
-            break
-        }
-        i++
-    }
-    return written
-}
-
-// Write NUL-terminated `buf` (up to `maxLen` bytes) to `dst` with JSON
-// string escaping (without surrounding quotes). Returns total bytes written.
-fun jsonWriteEscaped(dst: Stream, buf: ubyte[], maxLen: uword): uword {
-    var written: uword = 0
-    var i: uword = 0
-    while (i < maxLen && buf[i] != 0) {
-        written += jsonWriteEscapedByte(dst, buf[i])
         if (hasError(dst)) {
             break
         }

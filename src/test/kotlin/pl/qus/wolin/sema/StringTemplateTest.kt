@@ -36,10 +36,24 @@ fun f() { val s = "${'$'}{g()}" }""")
         assertEquals("Unsupported construct: unit in string interpolation", message)
     }
 
-    @Test fun `an array part is rejected`() {
-        val message = rejected("""var a: ubyte[ubyte]
+    @Test fun `a non-byte array part and volatile byte array part are rejected`() {
+        val message = rejected("""var a: uword[ubyte]
             fun f() { val s = "${'$'}{a}" }""")
-        assertEquals("Unsupported construct: ubyte[ubyte] in string interpolation", message)
+        assertEquals("Unsupported construct: uword[ubyte] in string interpolation", message)
+
+        val volMsg = rejected("""var hw: ubyte[16]^0x0400
+            fun f() { val s = "${'$'}{hw}" }""")
+        assertEquals("Volatile byte array cannot be used in string interpolation", volMsg)
+    }
+
+    @Test fun `a non-volatile ubyte array or slice part is accepted`() {
+        check("""
+            var buf: ubyte[16] = "hi"
+            fun f(s: ubyte[]) {
+                val a = "buf=${'$'}{buf}"
+                val b = "s=${'$'}{s}"
+            }
+        """.trimIndent())
     }
 
     @Test fun `a function part is rejected`() {

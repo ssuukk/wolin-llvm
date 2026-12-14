@@ -21,8 +21,11 @@ with neither a type nor an initialiser is an error (global arrays excepted —
 they are zero-init and sized by the index type).
 
 A `string` is a NUL-terminated view and an `ubyte[]` is an unsized byte view;
-both are one 2-byte pointer. `strBytes(s)` returns the `ubyte[]` view of a
-`string` without copying. The reverse conversion does not exist.
+both are one 2-byte pointer. A `string` implicitly converts to a read-only
+`ubyte[]` view with zero cost (`strBytes(s)` produces the same view
+explicitly), and non-volatile `ubyte` arrays/slices may also be interpolated
+in string templates (`"${buf}"`). Mutable `var ubyte[]` rejects `string` to
+protect `.rodata`. There is no implicit `ubyte[]`→`string` conversion.
 
 ```kotlin
 var x = 5            // ubyte (smallest type holding 5)

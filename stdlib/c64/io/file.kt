@@ -215,15 +215,10 @@ impl File {
     }
 
     // Open a file or URL on `dev` with secondary address `sa`.
+    // Accepts a `string` or NUL-terminated `ubyte[]` view (up to `maxLen` bytes).
     // By default (`lfn = LFN_AUTO`) chooses a free LFN from KERNAL tables;
     // pass an explicit `lfn` (1..127) to pin a specific logical file number.
-    fun open(dev: IoDevice, sa: SecondaryAddr, name: string, lfn: ubyte = LFN_AUTO): bool {
-        val len: uword = strLen(name)
-        return this.openAddr(lfn, dev, sa, addrOf(name), len)
-    }
-
-    // Open using a mutable `ubyte[]` filename/URL buffer (auto-allocated or explicit `lfn`).
-    fun open(dev: IoDevice, sa: SecondaryAddr, name: ubyte[], maxLen: uword, lfn: ubyte = LFN_AUTO): bool {
+    fun open(dev: IoDevice, sa: SecondaryAddr, name: ubyte[], maxLen: uword = 0xffff, lfn: ubyte = LFN_AUTO): bool {
         val len: uword = strLen(name, maxLen)
         return this.openAddr(lfn, dev, sa, addrOf(name), len)
     }
@@ -299,7 +294,7 @@ impl File {
     }
 
     private fun readFileDelimited(
-        buf: ubyte[],
+        var buf: ubyte[],
         maxLen: uword,
         stopCrLf: bool = false,
         hasDelim: bool = false,
@@ -358,23 +353,7 @@ impl File {
         return count
     }
 
-    private fun writeKernalLineStr(text: string, appendLf: bool): uword {
-        if (!this.beginOutput()) {
-            return 0
-        }
-        var count: uword = 0
-        var ok: bool = true
-        while (count < 0xffff && text[count] != 0) {
-            if (!this.writeKernalByte(text[count])) {
-                ok = false
-                break
-            }
-            count++
-        }
-        return this.finishKernalLine(count, ok, appendLf)
-    }
-
-    fun readBytes(buf: ubyte[], maxLen: uword): uword {
+    fun readBytes(var buf: ubyte[], maxLen: uword): uword {
         if (maxLen == 0 || !this.checkReadable()) {
             return 0
         }
@@ -397,7 +376,7 @@ impl File {
         return count
     }
 
-    fun readString(buf: ubyte[], maxLen: uword): uword {
+    fun readString(var buf: ubyte[], maxLen: uword): uword {
         if (maxLen == 0) {
             return 0
         }
@@ -410,11 +389,11 @@ impl File {
         return count
     }
 
-    fun readLine(buf: ubyte[], maxLen: uword): uword {
+    fun readLine(var buf: ubyte[], maxLen: uword): uword {
         return this.readFileDelimited(buf, maxLen, stopCrLf = true)
     }
 
-    fun readUntil(buf: ubyte[], maxLen: uword, delim: ubyte): uword {
+    fun readUntil(var buf: ubyte[], maxLen: uword, delim: ubyte): uword {
         return this.readFileDelimited(buf, maxLen, hasDelim = true, delim = delim)
     }
 
@@ -484,18 +463,18 @@ impl File {
         return count
     }
 
-    fun writeString(text: string): uword {
+    fun writeString(text: ubyte[], maxLen: uword = 0xffff): uword {
         if (!this.checkWritable()) {
             return 0
         }
-        if (text[0] == 0) {
+        if (maxLen == 0 || text[0] == 0) {
             return this.emptyWriteResult()
         }
         if (!this.beginOutput()) {
             return 0
         }
         var count: uword = 0
-        while (count < 0xffff && text[count] != 0) {
+        while (count < maxLen && text[count] != 0) {
             if (!this.writeKernalByte(text[count])) {
                 break
             }
@@ -508,38 +487,7 @@ impl File {
         return count
     }
 
-    fun writeString(buf: ubyte[], maxLen: uword): uword {
-        if (!this.checkWritable()) {
-            return 0
-        }
-        if (maxLen == 0 || buf[0] == 0) {
-            return this.emptyWriteResult()
-        }
-        if (!this.beginOutput()) {
-            return 0
-        }
-        var count: uword = 0
-        while (count < maxLen && buf[count] != 0) {
-            if (!this.writeKernalByte(buf[count])) {
-                break
-            }
-            count++
-        }
-        clrchn()
-        if (count > 0) {
-            this.eofReached = false
-        }
-        return count
-    }
-
-    fun writeLine(text: string, crLf: bool = false): uword {
-        if (!this.checkWritable()) {
-            return 0
-        }
-        return this.writeKernalLineStr(text, crLf)
-    }
-
-    fun writeLine(buf: ubyte[], maxLen: uword, crLf: bool = false): uword {
+    fun writeLine(text: ubyte[], maxLen: uword = 0xffff, crLf: bool = false): uword {
         if (!this.checkWritable()) {
             return 0
         }
@@ -548,8 +496,8 @@ impl File {
         }
         var count: uword = 0
         var ok: bool = true
-        while (count < maxLen && buf[count] != 0) {
-            if (!this.writeKernalByte(buf[count])) {
+        while (count < maxLen && text[count] != 0) {
+            if (!this.writeKernalByte(text[count])) {
                 ok = false
                 break
             }

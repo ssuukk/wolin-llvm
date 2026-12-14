@@ -22,7 +22,7 @@ var colorRam: ubyte[uword, 1000]^0xd800
 var scratchRow: ubyte[40]
 
 // Accepts any ubyte array: fixed hardware RAM, static RAM, or an offset slice().
-fun fillSpan(buf: ubyte[], count: ubyte, value: ubyte) {
+fun fillSpan(volatile var buf: ubyte[], count: ubyte, value: ubyte) {
     for (i in 0 until count) {
         buf[i] = value
     }

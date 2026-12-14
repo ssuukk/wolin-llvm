@@ -29,7 +29,7 @@ fun waitKey(): ubyte {
 // characters stored and always NUL-terminates. On Return the KERNAL cursor
 // moves to the start of the next line, scrolling if the field was on the
 // bottom row, so later output does not overwrite the field.
-fun inputLine(buf: ubyte[], maxLen: uword): uword {
+fun inputLine(var buf: ubyte[], maxLen: uword): uword {
     if (maxLen == 0) {
         return 0
     }

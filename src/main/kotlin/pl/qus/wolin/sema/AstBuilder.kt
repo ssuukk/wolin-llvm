@@ -458,6 +458,7 @@ class AstBuilder(private val baseDir: Path? = null) {
     private fun buildParam(ctx: KotlinParser.FunctionValueParameterContext): Param {
         val param = ctx.parameter() ?: unsupported("parameter")
         var isOut = false
+        var isVolatile = false
         ctx.modifierList()?.let { mods ->
             if (mods.annotations().isNotEmpty()) unsupported("parameter annotation")
             for (modifier in mods.modifier()) {
@@ -467,10 +468,10 @@ class AstBuilder(private val baseDir: Path? = null) {
                         modifier.start.line,
                     )
                 }
-                if (modifier.varianceAnnotation()?.OUT() != null) {
-                    isOut = true
-                } else {
-                    unsupported("parameter modifier ${modifier.text.trim()}")
+                when {
+                    modifier.varianceAnnotation()?.OUT() != null -> isOut = true
+                    modifier.propertyModifier()?.VOLATILE() != null -> isVolatile = true
+                    else -> unsupported("parameter modifier ${modifier.text.trim()}")
                 }
             }
         }
@@ -497,6 +498,7 @@ class AstBuilder(private val baseDir: Path? = null) {
             isOut = isOut,
             isVar = isVar,
             isView = info.isView,
+            isVolatile = isVolatile,
             defaultValue = defaultExpr,
         )
     }

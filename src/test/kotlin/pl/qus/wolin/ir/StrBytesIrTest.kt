@@ -28,6 +28,7 @@ class StrBytesIrTest {
         val fn = out.substringAfter("define i8 @", "").substringBefore("\n}", "")
         assertTrue(fn.isNotEmpty(), out)
         assertFalse(fn.contains("alloca"), fn)
-        assertTrue(fn.contains("load volatile i8"), fn)
+        assertTrue(fn.contains("load i8, ptr"), fn)
+        assertFalse(fn.contains("load volatile"), fn)
     }
 }

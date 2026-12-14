@@ -127,7 +127,7 @@ fun hasError(s: Stream): bool {
 // --- Read helpers ---
 
 // Read up to `maxLen` raw bytes into `buf` (does not NUL-terminate or stop on NUL/CR).
-noinline fun readBytes(s: Stream, buf: ubyte[], maxLen: uword): uword {
+noinline fun readBytes(s: Stream, var buf: ubyte[], maxLen: uword): uword {
     var count: uword = 0
     while (count < maxLen) {
         val ch: word = s.readByte()
@@ -143,7 +143,7 @@ noinline fun readBytes(s: Stream, buf: ubyte[], maxLen: uword): uword {
 // Shared bounded delimited read helper for `readString`, `readLine`, and `readUntil`.
 noinline fun readDelimited(
     s: Stream,
-    buf: ubyte[],
+    var buf: ubyte[],
     maxLen: uword,
     stopCrLf: bool = false,
     hasDelim: bool = false,
@@ -175,18 +175,18 @@ noinline fun readDelimited(
 
 // Read up to `maxLen - 1` bytes until EOF/error, always NUL-terminating when `maxLen > 0`.
 // Returns bytes stored (excluding NUL). If `!isEof()`, call again for the next chunk.
-fun readString(s: Stream, buf: ubyte[], maxLen: uword): uword {
+fun readString(s: Stream, var buf: ubyte[], maxLen: uword): uword {
     return readDelimited(s, buf, maxLen)
 }
 
 // Read up to `maxLen - 1` bytes stopping at CR (`0x0D`), LF (`0x0A`), EOF, or error.
 // Consumes the CR/LF terminator without storing it and always NUL-terminates.
-fun readLine(s: Stream, buf: ubyte[], maxLen: uword): uword {
+fun readLine(s: Stream, var buf: ubyte[], maxLen: uword): uword {
     return readDelimited(s, buf, maxLen, stopCrLf = true)
 }
 
 // Read up to `maxLen - 1` bytes stopping at `delim` (consuming `delim`), EOF, or error.
-fun readUntil(s: Stream, buf: ubyte[], maxLen: uword, delim: ubyte): uword {
+fun readUntil(s: Stream, var buf: ubyte[], maxLen: uword, delim: ubyte): uword {
     return readDelimited(s, buf, maxLen, hasDelim = true, delim = delim)
 }
 
@@ -225,23 +225,12 @@ noinline fun writeBytes(s: Stream, buf: ubyte[], len: uword): uword {
     return count
 }
 
-// Write NUL-terminated `text` of any length (`uword`-indexed); returns bytes written.
-noinline fun writeString(s: Stream, text: string): uword {
+// Write NUL-terminated `text` (a `string` or `ubyte[]` view) up to `maxLen` bytes;
+// returns bytes written.
+noinline fun writeString(s: Stream, text: ubyte[], maxLen: uword = 0xffff): uword {
     var count: uword = 0
-    while (count < 0xffff && text[count] != 0) {
+    while (count < maxLen && text[count] != 0) {
         if (!s.writeByte(text[count])) {
-            break
-        }
-        count++
-    }
-    return count
-}
-
-// Write NUL-terminated `buf` up to `maxLen` bytes; returns bytes written.
-noinline fun writeString(s: Stream, buf: ubyte[], maxLen: uword): uword {
-    var count: uword = 0
-    while (count < maxLen && buf[count] != 0) {
-        if (!s.writeByte(buf[count])) {
             break
         }
         count++
@@ -261,17 +250,11 @@ noinline fun finishNewline(s: Stream, count: uword, complete: bool, sendLf: bool
     return total
 }
 
-// Write `text` followed by CR (`0x0D`), or CRLF (`0x0D`, `0x0A`) when `crLf = true`;
-// returns total bytes written.
-fun writeLine(s: Stream, text: string, crLf: bool = false): uword {
-    val count: uword = writeString(s, text)
-    return finishNewline(s, count, text[count] == 0, crLf)
-}
-
-// Write NUL-terminated `buf` followed by CR (or CRLF when `crLf = true`); returns total bytes written.
-fun writeLine(s: Stream, buf: ubyte[], maxLen: uword, crLf: bool = false): uword {
-    val count: uword = writeString(s, buf, maxLen)
-    return finishNewline(s, count, count >= maxLen || buf[count] == 0, crLf)
+// Write NUL-terminated `text` followed by CR (`0x0D`), or CRLF (`0x0D`, `0x0A`) when
+// `crLf = true`; returns total bytes written.
+fun writeLine(s: Stream, text: ubyte[], maxLen: uword = 0xffff, crLf: bool = false): uword {
+    val count: uword = writeString(s, text, maxLen)
+    return finishNewline(s, count, count >= maxLen || text[count] == 0, crLf)
 }
 
 // --- MemStream: RAM-backed Stream ---
@@ -427,7 +410,7 @@ impl MemStream : Stream {
 
 // Copy all available bytes from `src` to `dst` using caller-owned scratch
 // buffer `buf` (of `bufSize` bytes). Returns total bytes copied.
-fun copyStream(src: Stream, dst: Stream, buf: ubyte[], bufSize: uword): uword {
+fun copyStream(src: Stream, dst: Stream, var buf: ubyte[], bufSize: uword): uword {
     if (bufSize == 0) {
         return 0
     }

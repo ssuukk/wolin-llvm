@@ -9,28 +9,18 @@ const val SCREEN_SIZE: uword = SCREEN_COLS.toUword() * SCREEN_ROWS.toUword()
 var screen: ubyte[uword]^0x0400
 var colorRam: ubyte[uword]^0xd800
 
-// Write [x] to the screen: every byte up to the NUL terminator goes
-// through CHROUT. The index is a ubyte, so strings are capped at 255
-// bytes (the v1 limit on string indexing in general).
-fun print(x: string) {
-    var i: ubyte = 0
-    while (x[i] != 0) {
-        chrout(x[i])
-        i++
-    }
-}
-
-// Write a NUL-terminated `ubyte[]` buffer (up to `maxLen` bytes) to the screen.
-fun print(buf: ubyte[], maxLen: uword) {
+// Write a NUL-terminated PETSCII string or `ubyte[]` view (up to [maxLen] bytes)
+// to the screen through CHROUT.
+noinline fun print(s: ubyte[], maxLen: uword = 0xffff) {
     var i: uword = 0
-    while (i < maxLen && buf[i] != 0) {
-        chrout(buf[i])
+    while (i < maxLen && s[i] != 0) {
+        chrout(s[i])
         i++
     }
 }
 
-fun println(x: string = "") {
-    print(x)
+fun println(s: ubyte[] = "", maxLen: uword = 0xffff) {
+    print(s, maxLen)
     chrout(13)
 }
 
@@ -64,20 +54,20 @@ private fun colorCode(color: ubyte): ubyte {
 // which also converts PETSCII to screen codes. When an explicit colour is
 // given, the previous text colour is restored so it does not leak into later
 // output.
-fun printAt(row: ubyte, col: ubyte, s: string, color: ubyte = 0xff) {
-    if (s[0] == 0) {
+fun printAt(row: ubyte, col: ubyte, s: ubyte[], color: ubyte = 0xff, maxLen: uword = 0xffff) {
+    if (maxLen == 0 || s[0] == 0) {
         return
     }
     plot(false, row, col)
     if (color == 0xff) {
-        print(s)
+        print(s, maxLen)
         return
     }
     val code: ubyte = colorCode(color)
     var charColor: ubyte^0x0286
     val saved: ubyte = charColor
     chrout(code)
-    print(s)
+    print(s, maxLen)
     if (saved != color) {
         chrout(colorCode(saved))
     }

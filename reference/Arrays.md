@@ -80,12 +80,16 @@ of the caller's index type (`ubyte` or `uword`), explicit length, or
 location (`var` RAM, `const val` ROM, or `^0xADDR` fixed hardware):
 
 ```kotlin
-fun fill(buf: ubyte[], len: ubyte, v: ubyte) {
+fun fill(volatile var buf: ubyte[], len: ubyte, v: ubyte) {
     var i: ubyte = 0
     while (i < len) {
         buf[i] = v
         i++
     }
+}
+
+fun first(s: ubyte[]): ubyte {
+    return s[0]
 }
 
 var screen: ubyte[uword, 1000]^0x0400
@@ -94,31 +98,49 @@ var sprites: ubyte[64]
 fun main() {
     fill(screen, 40, 32)
     fill(slice(screen, 40), 40, 160) // pointer view starting at screen[40]
-    val row2: ubyte[] = slice(screen, 80)
+    volatile var row2: ubyte[] = slice(screen, 80)
     fill(row2, 40, 42)
     fill(sprites, 64, 0)
+    val a: ubyte = first("hello")    // string implicitly converts to read-only ubyte[]
+    val b: ubyte = first(sprites)
 }
 ```
 
 - **Representation.** A `T[]` value passes a 16-bit base pointer (`ptr`)
   with no runtime length header and no bounds check. Indexing computes
   `getelementptr` scaled by `sizeOf(T)`.
-- **Conservative `volatile`.** Because a `T[]` view can alias either
-  ordinary RAM or memory-mapped hardware (`^0xD000`, `^0x0400`), loads,
-  stores, and `++`/`--` through a `T[]` view emit `volatile` memory
-  operations so VIC-II/CIA writes are never optimised away.
+- **Read-only by default (`T[]`) vs mutable (`var T[]`).** Like borrowed
+  views (`T^` / `var T^`), an unsized view parameter `buf: T[]` and a local
+  `val v: T[] = ...` are **read-only**: element writes (`buf[i] = ...`,
+  `buf[i]++`, `buf[i].field = ...`) are compile errors. Mark a parameter
+  `var buf: T[]` (or a local `var v: T[] = ...`) to allow mutations; passing
+  a `string`, `const val` array, read-only `T[]`, `val` local slice, or
+  `slice(...)` of a read-only source to `var T[]` is rejected at compile time.
+- **Implicit `string` → read-only `ubyte[]`.** A `string` is implicitly
+  assignable to a read-only `ubyte[]` view (parameter or `val` local view)
+  with zero instructions, so one function taking `ubyte[]` accepts both
+  `string` literals/variables and `ubyte` arrays/buffers. Mutable `var ubyte[]`
+  still rejects `string` to protect `.rodata`.
+- **Explicit `volatile` (`volatile T[]` / `volatile var T[]`).** Unsized
+  views emit normal (non-volatile) loads and stores by default so loops over
+  RAM buffers and strings optimise cleanly. A fixed-address (`^0xADDR`) or
+  `volatile` array cannot be passed to a non-volatile `T[]` parameter or
+  bound to a non-volatile `var T[]` local; declare the slice `volatile`
+  (`volatile var buf: ubyte[]`, `volatile buf: ubyte[]`) to accept hardware
+  and volatile arrays alongside ordinary RAM arrays. A `val` local slice
+  inherits volatility from its initialiser.
 - **`slice(arr, offset)`.** Returns a `T[]` view pointing `offset`
-  elements into `arr` (where `arr` is any sized array or another `T[]`
-  view; `offset` is an integer promoted to `uword`). Does not copy bytes.
-- **`strBytes(s)`.** Returns a `ubyte[]` view over a NUL-terminated
-  `string`, with no copy and no instruction: both values are a 2-byte
-  pointer. Indexing the view reads the same PETSCII bytes. The view has no
-  length; a caller that needs a bound passes one, as with `slice`. There is
-  no `ubyte[]`→`string` conversion.
+  elements into `arr` (where `arr` is any sized array, another `T[]` view,
+  or a `string`, yielding read-only `ubyte[]`; `offset` is an integer
+  promoted to `uword`). Does not copy bytes; preserves read-only and
+  volatility qualifiers.
+- **`strBytes(s)`.** Explicit zero-cost read-only `ubyte[]` view over a
+  `string` (equivalent to passing `s` directly to a read-only `ubyte[]`).
 - **Overload preference.** When a function has both an exact sized-array
-  overload (`fun draw(buf: ubyte[16])`) and a slice overload (`fun
-  draw(buf: ubyte[])`), calling it with a `ubyte[16]` selects the exact
-  sized overload; other array lengths fall back to `T[]`.
+  overload (`fun draw(buf: ubyte[16])`) or `string` overload (`fun f(s: string)`)
+  and a slice overload (`fun draw(buf: ubyte[])`), calling it with a
+  `ubyte[16]` or `string` selects the exact overload; other arrays fall back
+  to `T[]`.
 - **Restrictions.** `T[]` is rejected on globals, struct fields, and return
   types (`"Unsized array type T[] can only be a parameter or local view"`),
   except when a `ubyte[]` declaration is initialised with `incbin(...)`

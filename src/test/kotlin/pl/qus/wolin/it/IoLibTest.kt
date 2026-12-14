@@ -88,7 +88,7 @@ class IoLibTest {
                     return writeString(w, "$longChunk")
                 }
 
-                fun readViaTrait(r: Stream, buf: ubyte[], maxLen: uword): uword {
+                fun readViaTrait(r: Stream, var buf: ubyte[], maxLen: uword): uword {
                     return readString(r, buf, maxLen)
                 }
             """.trimIndent(),

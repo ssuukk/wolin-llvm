@@ -59,7 +59,7 @@ import pl.qus.wolin.sema.arrayLength
  */
 sealed interface VarStorage {
     /** A function parameter: an SSA value, used directly. */
-    data class Param(val value: IrValue) : VarStorage
+    data class Param(val value: IrValue, val isVolatile: Boolean = false) : VarStorage
 
     /** A file-scope variable: a module global, named [name]. */
     data class Global(val name: String, val isVolatile: Boolean = false) : VarStorage
@@ -566,7 +566,7 @@ class ExprEmitter(
                         "declare i16 @__wolin_interp_append_bool(ptr, i16, i1)",
                         listOf(buf, pos, value),
                     )
-                    TypeKind.STRING -> pos = appendInterp(
+                    TypeKind.STRING, TypeKind.ARRAY -> pos = appendInterp(
                         "__wolin_interp_append_string",
                         "declare i16 @__wolin_interp_append_string(ptr, i16, ptr)",
                         listOf(buf, pos, value),
@@ -1572,18 +1572,19 @@ class ExprEmitter(
         else -> false
     }
 
-    /** A fixed-address root, `volatile` declaration/struct, or `T[]` slice requires volatile accesses. */
+    /** A fixed-address root, `volatile` declaration/struct/slice requires volatile accesses. */
     private fun isVolatileStorage(expr: Expr): Boolean {
-        if (expr.type.isSlice) return true
         return when (expr) {
             is VarRef -> when (val s = resolveVarStorageOrNull(expr)) {
                 is VarStorage.Fixed, is VarStorage.Dynamic -> true
                 is VarStorage.Global -> s.isVolatile
                 is VarStorage.Local -> s.isVolatile
                 is VarStorage.Owned -> false
-                is VarStorage.Param -> expr.type.kind == TypeKind.ARRAY
+                is VarStorage.Param -> s.isVolatile || (expr.type.kind == TypeKind.ARRAY && !expr.type.isSlice)
                 else -> false
             } || isVolatileStructType(expr.type)
+            is SliceExpr -> isVolatileStorage(expr.array)
+            is StrBytesExpr -> false
             is ArrayAccess -> isVolatileStorage(expr.array)
             is MemberAccess ->
                 memberField(expr).isVolatile || (expr.owner?.isVolatile == true) || isVolatileStorage(expr.receiver)
@@ -1918,7 +1919,7 @@ class ExprEmitter(
     private fun paramStorageForDefault(param: Param, value: IrValue): VarStorage = when {
         param.isView -> VarStorage.Dynamic(value)
         param.isOut -> VarStorage.Local(value, isVolatile = false)
-        else -> VarStorage.Param(value)
+        else -> VarStorage.Param(value, isVolatile = param.isVolatile)
     }
 
     /**

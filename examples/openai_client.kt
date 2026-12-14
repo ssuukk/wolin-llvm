@@ -104,7 +104,7 @@ fun showHelp() {
     showConfig()
 }
 
-fun setAuthKey(key: ubyte[], maxLen: uword) {
+fun setAuthKey(var key: ubyte[], maxLen: uword) {
     strTrim(key, maxLen)
     if (key[0] == 0 || strCaseEq(key, "off", maxLen)) {
         strClear(authBuf, AUTH_CAP)
@@ -196,7 +196,7 @@ fun sendChatRequest() {
     if (authBuf[0] != 0) {
         http.header("authorization", authBuf, AUTH_CAP)
     }
-    http.body(txBuf, txStream.length())
+    http.bodyBytes(txBuf, txStream.length())
 
     if (http.hasError()) {
         chrout(Petscii.PINK)

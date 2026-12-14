@@ -8,9 +8,9 @@ class ArraySliceIrTest {
 
     private fun ir(src: String): String = CompilerPipeline().compileToIr(src, "t.kt")
 
-    @Test fun `unsized array view parameter emits volatile accesses and slice emits GEP`() {
+    @Test fun `volatile unsized array view parameter emits volatile accesses and slice emits GEP`() {
         val out = ir("""
-            fun fill(buf: ubyte[], len: ubyte, v: ubyte) {
+            fun fill(volatile var buf: ubyte[], len: ubyte, v: ubyte) {
                 var i: ubyte = 0
                 while (i < len) {
                     buf[i] = v
@@ -27,5 +27,20 @@ class ArraySliceIrTest {
         assertTrue(out.contains("store volatile i8 %"), out)
         assertTrue(out.contains("getelementptr i8, ptr %"), out)
         assertTrue(out.contains("call void @\"t.fill\$V_u8\$u8\$u8\"(ptr %"), out)
+    }
+
+    @Test fun `non-volatile unsized array view emits plain loads and accepts string with zero cost`() {
+        val out = ir("""
+            fun first(s: ubyte[]): ubyte {
+                return s[0]
+            }
+            fun main() {
+                val c: ubyte = first("hi")
+                while (true) {}
+            }
+        """.trimIndent())
+        val fn = out.substringAfter("define i8 @\"t.first\$V_u8\"", "").substringBefore("\n}", "")
+        assertTrue(fn.contains("load i8, ptr"), fn)
+        kotlin.test.assertFalse(fn.contains("load volatile"), fn)
     }
 }

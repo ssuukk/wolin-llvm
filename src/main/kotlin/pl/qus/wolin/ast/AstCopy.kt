@@ -37,6 +37,7 @@ internal fun substituteFunDecl(
             isOut = p.isOut,
             isVar = p.isVar,
             isView = p.isView,
+            isVolatile = p.isVolatile,
             defaultValue = p.defaultValue?.let { copyExpr(it, typeMap) },
         )
     },
