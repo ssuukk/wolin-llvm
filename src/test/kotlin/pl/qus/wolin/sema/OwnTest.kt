@@ -437,6 +437,127 @@ class OwnTest {
         """), "Cannot assign an owning array; assign elements instead")
     }
 
+    @Test fun `own fields and elements accept moves, replacement, move-out, and borrows`() {
+        check(program("""
+            struct Holder { var child: own E }
+            impl E { fun hit(): ubyte { return this.hp } }
+            fun hpOf(e: E^): ubyte { return e.hp }
+            fun damage(var e: E^, n: ubyte) { e.hp -= n }
+            fun steal(var h: Holder): own E { return h.child }
+            fun main() {
+                var h: Holder
+                h.child = mk()
+                h.child = h.child
+                h.child = mk()
+                val c: own E = h.child
+                var kids: own E[2]
+                kids[0] = mk()
+                f(kids[0])
+                var k: own E = kids[1]
+                k = kids[0]
+                h.child.hp = 5
+                val hp: ubyte = h.child.hit()
+                val hp2: ubyte = hpOf(h.child)
+                damage(h.child, 1)
+                while (true) {}
+            }
+        """))
+    }
+
+    @Test fun `owner fields and elements can be moved out of mutable storage`() {
+        check(program("""
+            struct Holder { var child: own E }
+            fun steal(var h: Holder): own E { return h.child }
+            fun main() {
+                var h: Holder
+                h.child = mk()
+                val c: own E = h.child
+                var kids: own E[2]
+                kids[1] = mk()
+                val d: own E = kids[1]
+                f(c)
+                f(d)
+                while (true) {}
+            }
+        """))
+    }
+
+    @Test fun `moving or assigning through a val struct root is rejected`() {
+        rejects(program("""
+            struct Holder { var child: own E }
+            fun main() {
+                val h: Holder
+                val c: own E = h.child
+                while (true) {}
+            }
+        """), "val h")
+        rejects(program("""
+            struct Holder { var child: own E }
+            fun main() {
+                val h: Holder
+                f(h.child)
+                while (true) {}
+            }
+        """), "val h")
+        rejects(program("""
+            struct Holder { var child: own E }
+            fun main() {
+                val h: Holder
+                h.child = mk()
+                while (true) {}
+            }
+        """), "Cannot assign to val h")
+    }
+
+    @Test fun `borrowing owner fields and elements through val storage is allowed`() {
+        check(program("""
+            struct Holder { var child: own E }
+            fun hpOf(e: E^): ubyte { return e.hp }
+            fun damage(var e: E^, n: ubyte) { e.hp -= n }
+            fun main() {
+                val h: Holder
+                val hp: ubyte = hpOf(h.child)
+                damage(h.child, 1)
+                while (true) {}
+            }
+        """))
+    }
+
+    @Test fun `temporary own receivers are still rejected`() {
+        rejects(program("""
+            impl E { fun hit(): ubyte { return this.hp } }
+            fun main() {
+                val x: ubyte = mk().hp
+                while (true) {}
+            }
+        """), "own T must be bound to a local variable")
+        rejects(program("""
+            impl E { fun hit(): ubyte { return this.hp } }
+            fun main() {
+                val x: ubyte = mk().hit()
+                while (true) {}
+            }
+        """), "own T must be bound to a local variable")
+    }
+
+    @Test fun `own array initializers move elements and local struct-array lists accept own fields`() {
+        check(program("""
+            struct Holder { var child: own E }
+            fun main() {
+                var kids: own E[2] = [mk(), mk()]
+                var hs: Holder[2] = [[mk()]]
+                var empty: Holder[2] = [[]]
+                while (true) {}
+            }
+        """))
+        rejects(program("""
+            fun main() {
+                var kids: own E[2] = [mk(), mk(), mk()]
+                while (true) {}
+            }
+        """), "Too many array elements")
+    }
+
     @Test fun `nested value-if branches merge ownership instead of checking sequentially`() {
         check(program("""
             fun main() {

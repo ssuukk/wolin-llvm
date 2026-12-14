@@ -3914,6 +3914,25 @@ class TypeChecker {
             outer.elements.forEach { checkStructArrayElement(it, decl) }
             return Ast.ArrayLiteral(outer.elements, type!!)
         }
+        if (ety.kind == TypeKind.OWN) {
+            if (init is StringLit) {
+                throw SemaException("String initialiser needs a ubyte element type")
+            }
+            val outer = init as? Ast.ArrayLiteral
+                ?: throw SemaException("Array literal needs an array type")
+            if (outer.elements.size > length) {
+                throw SemaException("Too many array elements: ${outer.elements.size} for a $length-element array")
+            }
+            outer.elements.forEach { e ->
+                val elemType = checkExpr(e, ety)
+                if (!sameType(elemType, ety)) {
+                    throw SemaException("Attempt reassign $ety $elemType")
+                }
+                validateOwnMoveSource(e)
+                moveOwnValue(e)
+            }
+            return Ast.ArrayLiteral(outer.elements, type!!)
+        }
         val elements: List<Expr> = when (init) {
             is Ast.ArrayLiteral -> {
                 if (init.elements.size > length) {
@@ -3955,6 +3974,16 @@ class TypeChecker {
             val field = decl.fields[index]
             when (field.type.kind) {
                 TypeKind.STRUCT -> checkStructArrayElement(value, structDeclOf(field.type)!!)
+                TypeKind.OWN -> {
+                    val valueType = checkExpr(value, field.type)
+                    if (!sameType(valueType, field.type)) {
+                        throw SemaException(
+                            "Struct field ${field.name} initialiser has type $valueType, not ${field.type}",
+                        )
+                    }
+                    validateOwnMoveSource(value)
+                    moveOwnValue(value)
+                }
                 TypeKind.ARRAY, TypeKind.TRAIT, TypeKind.FUNCTION ->
                     throw SemaException(
                         "Struct field ${field.name} cannot be initialised in a struct array initialiser",
@@ -4496,6 +4525,13 @@ class TypeChecker {
                 }
 
                 checkAssignedValue(expr, target.type)
+                if (target.type.kind == TypeKind.OWN) {
+                    if (expr.op != "=") {
+                        throw SemaException("Operator ${expr.op} is not defined for ${target.type}")
+                    }
+                    validateOwnMoveSource(expr.value)
+                    moveOwnValue(expr.value)
+                }
                 val rootSym = (target.array as? VarRef)?.let { resolved[it] as? Symbol.DataSymbol }
                 if (rootSym != null) {
                     val assignedLits = collectExprLits(expr.value)
@@ -4556,6 +4592,13 @@ class TypeChecker {
                 target.owner = owner
                 target.type = field.type
                 checkAssignedValue(expr, field.type)
+                if (field.type.kind == TypeKind.OWN) {
+                    if (expr.op != "=") {
+                        throw SemaException("Operator ${expr.op} is not defined for ${field.type}")
+                    }
+                    validateOwnMoveSource(expr.value)
+                    moveOwnValue(expr.value)
+                }
                 tryPromoteEscapingClosures(expr.value, "be stored in struct field ${target.name}")
                 if (exprCapturingBorrowDepth(expr.value) != null) {
                     throw SemaException("Capturing lambda cannot be stored in struct field ${target.name}")
@@ -6164,7 +6207,7 @@ class TypeChecker {
         }
         when {
             argumentType.kind == TypeKind.OWN -> {
-                if (argument !is VarRef) {
+                if (argument !is VarRef && argument !is MemberAccess && argument !is ArrayAccess) {
                     throw SemaException("Borrow argument must be an owned variable, not a temporary owner")
                 }
             }
@@ -6598,8 +6641,16 @@ class TypeChecker {
      * rejects it instead of risking a double drop.
      */
     private fun validateOwnMoveSource(expr: Expr) {
-        if (expr !is VarRef && expr !is Call) {
-            throw SemaException("own T must come from a call or a variable move")
+        when (expr) {
+            is VarRef, is Call -> Unit
+            is MemberAccess, is ArrayAccess -> {
+                if (expr.type.kind != TypeKind.OWN) {
+                    throw SemaException("own T must come from a call or a variable move")
+                }
+                valRootOf(expr)?.let { throw SemaException("Cannot move from val $it") }
+                valFieldOf(expr)?.let { throw SemaException("Cannot move from val field ${it.name}") }
+            }
+            else -> throw SemaException("own T must come from a call or a variable move")
         }
     }
 
@@ -6656,9 +6707,11 @@ class TypeChecker {
         }
     }
 
-    /** An owner may only be a receiver when it is a named local or parameter. */
+    /** An owner receiver must be named or field/element storage, never a temporary. */
     private fun checkOwnReceiver(receiver: Expr, receiverType: WolinType) {
-        if (receiverType.kind == TypeKind.OWN && receiver !is VarRef) {
+        if (receiverType.kind == TypeKind.OWN &&
+            receiver !is VarRef && receiver !is MemberAccess && receiver !is ArrayAccess
+        ) {
             throw SemaException("own T must be bound to a local variable")
         }
     }
