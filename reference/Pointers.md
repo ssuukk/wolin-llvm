@@ -91,11 +91,11 @@ fun main() {
   first-class); passing it to a struct parameter or borrow remains a pointer
   borrow. Owning arrays are storage-only: whole-array assignment, parameters,
   returns, trait methods, and slices are rejected.
-- `own` fields/arrays are not allowed in globals, fixed/dynamic-address or
-  volatile storage, `const`, interrupt handlers, trait values, non-inlined
-  closures, or non-inlined function types. A `T^expr` dynamic view of an
-  owning struct (as used inside `heapNew`/`heapRead`/`heapWrite`) is a borrow
-  view and registers no automatic cleanup.
+- `own` fields/arrays are not allowed in globals, fixed-address or CPU-address
+  storage, volatile storage, `const`, interrupt handlers, trait values,
+  non-inlined closures, or non-inlined function types. A `T^expr` dynamic view
+  of an owning struct (as used inside `heapNew`/`heapRead`/`heapWrite`) is a
+  borrow view and registers no automatic cleanup.
 
 **Moves:**
 
