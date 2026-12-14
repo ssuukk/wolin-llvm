@@ -643,6 +643,173 @@ class OwnRunTest {
         assertEquals(0, bytes[8] or (bytes[9] shl 8), "heap empty after every defer body owner drops")
     }
 
+    @Test fun `owner struct field replace, borrow, and move-out run on 6502`() {
+        val mem = runProgram("""
+            package app
+            import wolin.*
+
+            var out: ubyte[16]^0x0400
+            var drops: ubyte = 0
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() { drops++ } }
+            struct Holder { var child: own E }
+
+            fun make(hp: ubyte): own E { return heapNew<E> { v -> v.hp = hp } }
+            fun damage(var e: E^, n: ubyte) { e.hp -= n }
+
+            fun run(): ubyte {
+                var h: Holder
+                h.child = make(90)
+                damage(h.child, 10)
+                h.child = make(50)
+                val c: own E = h.child
+                return c.hp
+            }
+
+            fun main() {
+                out[0] = run()
+                out[1] = drops
+                out[2] = heapBytesUsed().lo
+                out[3] = heapBytesUsed().hi
+                out[4] = 0x6b
+                while (true) {}
+            }
+        """.trimIndent())
+
+        val bytes = mem.take(8).map { it.toInt() and 0xff }
+        assertEquals(0x6b, bytes[4], "mem=$bytes")
+        assertEquals(50, bytes[0], "moved-out child keeps the replacement value")
+        assertEquals(2, bytes[1], "replaced child and moved-out child each drop once")
+        assertEquals(0, bytes[2] or (bytes[3] shl 8), "heap empty after drops")
+    }
+
+    @Test fun `nested owning struct fields drop recursively on 6502`() {
+        val mem = runProgram("""
+            package app
+            import wolin.*
+
+            var out: ubyte[16]^0x0400
+            var drops: ubyte = 0
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() { drops++ } }
+            struct Inner { var e: own E }
+            struct Outer { var inner: Inner; var child: own E }
+
+            fun make(hp: ubyte): own E { return heapNew<E> { v -> v.hp = hp } }
+
+            fun run() {
+                var o: Outer
+                o.inner.e = make(1)
+                o.child = make(2)
+            }
+
+            fun main() {
+                run()
+                out[0] = drops
+                out[1] = heapBytesUsed().lo
+                out[2] = heapBytesUsed().hi
+                out[3] = 0x7a
+                while (true) {}
+            }
+        """.trimIndent())
+
+        val bytes = mem.take(8).map { it.toInt() and 0xff }
+        assertEquals(0x7a, bytes[3], "mem=$bytes")
+        assertEquals(2, bytes[0], "both nested owners drop once")
+        assertEquals(0, bytes[1] or (bytes[2] shl 8), "heap empty after nested drops")
+    }
+
+    @Test fun `local owner arrays and struct arrays run on 6502`() {
+        val mem = runProgram("""
+            package app
+            import wolin.*
+
+            var out: ubyte[16]^0x0400
+            var drops: ubyte = 0
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() { drops++ } }
+            struct Holder { var child: own E }
+
+            fun make(hp: ubyte): own E { return heapNew<E> { v -> v.hp = hp } }
+
+            fun ownerArray(): ubyte {
+                var kids: own E[ubyte, 3] = [make(10), make(20)]
+                kids[0] = make(30)
+                val c: own E = kids[1]
+                return kids[0].hp + c.hp
+            }
+
+            fun structArray(): ubyte {
+                var hs: Holder[ubyte, 2] = [[make(5)], []]
+                hs[1].child = make(6)
+                return hs[0].child.hp + hs[1].child.hp
+            }
+
+            fun main() {
+                out[0] = ownerArray()
+                out[1] = drops
+                out[2] = structArray()
+                out[3] = drops
+                out[4] = heapBytesUsed().lo
+                out[5] = heapBytesUsed().hi
+                out[6] = 0x3c
+                while (true) {}
+            }
+        """.trimIndent())
+
+        val bytes = mem.take(10).map { it.toInt() and 0xff }
+        assertEquals(0x3c, bytes[6], "mem=$bytes")
+        assertEquals(50, bytes[0], "owner array keeps replacement and moved-out values")
+        assertEquals(3, bytes[1], "owner array drops replaced, moved-out, and remaining elements")
+        assertEquals(11, bytes[2], "struct array reads both owner fields")
+        assertEquals(5, bytes[3], "struct array drops both elements after the first three")
+        assertEquals(0, bytes[4] or (bytes[5] shl 8), "heap empty after array drops")
+    }
+
+    @Test fun `heapNew owning struct zeroes omitted fields and drops nested owners on 6502`() {
+        val mem = runProgram("""
+            package app
+            import wolin.*
+
+            var out: ubyte[16]^0x0400
+            var drops: ubyte = 0
+            var holderDrops: ubyte = 0
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() { drops++ } }
+            struct Holder { var child: own E }
+            impl Holder : Drop { fun drop() { holderDrops++ } }
+
+            fun make(hp: ubyte): own E { return heapNew<E> { v -> v.hp = hp } }
+
+            fun run(): ubyte {
+                val a: own Holder = heapNew<Holder> { v -> }
+                val b: own Holder = heapNew<Holder> { v -> v.child = make(90) }
+                return b.child.hp
+            }
+
+            fun main() {
+                out[0] = run()
+                out[1] = drops
+                out[2] = holderDrops
+                out[3] = heapBytesUsed().lo
+                out[4] = heapBytesUsed().hi
+                out[5] = 0x4e
+                while (true) {}
+            }
+        """.trimIndent())
+
+        val bytes = mem.take(8).map { it.toInt() and 0xff }
+        assertEquals(0x4e, bytes[5], "mem=$bytes")
+        assertEquals(90, bytes[0], "assigned child field reads back")
+        assertEquals(1, bytes[1], "only the assigned child drops")
+        assertEquals(2, bytes[2], "both heap holders run Holder.drop")
+        assertEquals(0, bytes[3] or (bytes[4] shl 8), "heap empty after holder cleanup")
+    }
+
     @Test fun `an OOM owner leaves scope harmlessly and the heap recovers`() {
         val mem = runProgram("""
             package app
