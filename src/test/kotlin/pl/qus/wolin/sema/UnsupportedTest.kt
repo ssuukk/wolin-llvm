@@ -86,9 +86,17 @@ class UnsupportedTest {
         assertRejected("fun f() { val x: ubyte = 5; for (i in x) { } }")
     }
 
-    @Test fun `type operations are rejected`() {
-        assertRejected("fun f() { val x = 1 as ubyte }")
-        assertRejected("fun f() { val x = 1 as? ubyte }")
+    @Test fun `type operations on non-trait values are rejected`() {
+        val asError = assertFailsWith<SemaException> { check("fun f() { val x = 1 as ubyte }") }
+        assertTrue(
+            asError.message!!.contains("Type cast requires a trait value"),
+            "as requires a trait value, got: ${asError.message}",
+        )
+        val safeCastError = assertFailsWith<SemaException> { check("fun f() { val x = 1 as? ubyte }") }
+        assertTrue(
+            safeCastError.message!!.contains("Safe cast 'as?' is not supported"),
+            "as? should name the safe cast, got: ${safeCastError.message}",
+        )
     }
 
     @Test fun `nullable types are rejected`() {

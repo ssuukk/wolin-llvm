@@ -92,6 +92,22 @@ class DowncastTest {
 
     @Test fun `chained cast parses and types left to right`() {
         assertRejected(mainBody("var s: Shape = rect; val r: Rect = s as Shape as Rect"), "A struct value is not first class")
-        typeChecker(mainBody("var s: Shape = rect; val ok: bool = (s as Shape) is Shape"))
+        typeChecker(mainBody("var s: Shape = rect; val ok: bool = (s as Shape) is Shape\nval v: ubyte = (s as Shape as Rect).w"))
+    }
+
+    @Test fun `is and as inside string interpolation are accepted`() {
+        typeChecker(
+            mainBody(
+                "var s: Shape = rect\n" +
+                    "val t: string = \"\${s is Shape} \${s !is Rect} \${s as Shape is Shape}\""
+            )
+        )
+    }
+
+    @Test fun `safe cast inside string interpolation is rejected`() {
+        assertRejected(
+            mainBody("var s: Shape = rect; val t: string = \"\${s as? Rect}\""),
+            "Safe cast 'as?' is not supported (use 'is' and 'as')",
+        )
     }
 }

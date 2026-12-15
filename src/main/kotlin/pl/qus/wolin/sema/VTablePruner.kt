@@ -285,7 +285,12 @@ object VTablePruner {
                 }
                 is MemberAccess -> walkExpr(expr.receiver, returnType)
                 is IsCheck -> walkExpr(expr.value, returnType)
-                is AsCast -> walkExpr(expr.value, returnType)
+                is AsCast -> {
+                    walkExpr(expr.value, returnType)
+                    if (expr.type.kind == TypeKind.TRAIT) {
+                        expr.type.traitName?.let { recordTraitCoercion(expr.value.type, it) }
+                    }
+                }
                 is ArrayAccess -> {
                     walkExpr(expr.array, returnType)
                     walkExpr(expr.index, returnType)

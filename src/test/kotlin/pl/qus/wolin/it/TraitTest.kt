@@ -628,4 +628,29 @@ class TraitTest {
         )
         assertEquals(33, bytes[0].toInt() and 0xFF) // 7 * 4 + 5
     }
+
+    @Test fun `a supertrait upcast through as dispatches and downcasts on 6502`() {
+        val bytes = runProgram(
+            """
+            trait Base { fun tag(): ubyte { return 100 } }
+            trait Named : Base { fun name(): ubyte }
+            struct Labeled { var id: ubyte }
+            impl Labeled : Named { fun name(): ubyte { return 7 } }
+            var labeled: Labeled
+            fun up(n: Named): Base { return n as Base }
+            fun main() {
+                labeled.id = 3
+                var n: Named = labeled
+                var b: Base = up(n)
+                var out: ubyte^0x400 = 0
+                if (b is Labeled) {
+                    out = (b as Labeled).id
+                }
+                out = out + b.tag()
+                while (true) {}
+            }
+            """
+        )
+        assertEquals(103, bytes[0].toInt() and 0xFF) // 3 + 100
+    }
 }

@@ -87,6 +87,42 @@ class DowncastIrTest {
         assertTrue(up.contains("ret i32"), out)
     }
 
+    @Test fun `supertrait as marks the supertrait vtable slot live`() {
+        val out = ir(
+            "trait Shape { fun area(): uword }\n" +
+                "trait Named : Shape { fun name(): ubyte }\n" +
+                "struct Labeled { var id: ubyte }\n" +
+                "impl Labeled : Named { fun area(): uword { return 2 } fun name(): ubyte { return 3 } }\n" +
+                "var labeled: Labeled\n" +
+                "fun up(n: Named): Shape { return n as Shape }\n" +
+                "fun main() {\n" +
+                "    var n: Named = labeled\n" +
+                "    var s: Shape = up(n)\n" +
+                "    var out: ubyte = 0\n" +
+                "    if (s is Labeled) { out = (s as Labeled).id }\n" +
+                "    while (true) {}\n" +
+                "}"
+        )
+        val vtLine = out.lines().firstOrNull { it.contains("@\"vt.t.Labeled.Named\" = constant") }
+            ?: error("missing Labeled as Named vtable:\n$out")
+        assertTrue(vtLine.contains("@\"vt.t.Labeled.Shape\""), vtLine)
+    }
+
+    @Test fun `supertrait as evaluates its source once`() {
+        val out = ir(
+            "trait Shape { fun area(): uword }\n" +
+                "trait Named : Shape { fun name(): ubyte }\n" +
+                "struct Labeled { var id: ubyte }\n" +
+                "impl Labeled : Named { fun area(): uword { return 2 } fun name(): ubyte { return 3 } }\n" +
+                "var labeled: Labeled\n" +
+                "fun getN(): Named { return labeled }\n" +
+                "fun test(): Shape { return getN() as Shape }\n" +
+                "fun main() { while (true) {} }"
+        )
+        val test = out.substringAfter("define i32 @\"t.test\$\"")
+        assertEquals(1, Regex("""call i32 @"t\.getN\$"""").findAll(test).count(), out)
+    }
+
     @Test fun `supertrait-typed value from a subtrait implementation compares the upcast vtable symbol`() {
         val out = ir(
             "trait Shape { fun area(): uword }\n" +
