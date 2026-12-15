@@ -54,13 +54,6 @@ class OwnTest {
         """.trimIndent(), "Nested own")
     }
 
-    @Test fun `nullable own is rejected`() {
-        rejects("""
-            struct E { var hp: ubyte }
-            fun f(e: own E?) {}
-        """.trimIndent(), "nullable")
-    }
-
     @Test fun `own without a Drop impl is rejected`() {
         rejects("""
             struct E { var hp: ubyte }
@@ -615,6 +608,145 @@ class OwnTest {
                 while (true) {}
             }
         """))
+    }
+
+    @Test fun `nullable own locals parameters and returns work`() {
+        check(program("""
+            fun take(e: own E?) {}
+            fun give(): own E? { return null }
+            fun giveFromOwn(): own E? { return mk() }
+            fun main() {
+                var a: own E? = null
+                var b: own E? = mk()
+                b = null
+                b = mk()
+                take(null)
+                take(mk())
+                val c: own E? = a
+                val d: own E? = b
+                while (true) {}
+            }
+        """))
+    }
+
+    @Test fun `nullable own requires Drop and heapFree like non-null own`() {
+        rejects("""
+            trait Drop { fun drop() {} }
+            struct E { var hp: ubyte }
+            external fun heapFree(ptr: uword)
+            fun main() {
+                var e: own E? = null
+                while (true) {}
+            }
+        """.trimIndent(), "own E has no Drop impl")
+    }
+
+    @Test fun `nullable own requires an initializer and cannot enter own T without narrowing`() {
+        rejects(program("""
+            fun main() {
+                var e: own E?
+                while (true) {}
+            }
+        """), "An own local declaration requires an initializer")
+        rejects(program("""
+            fun main() {
+                var e: own E? = mk()
+                f(e)
+                while (true) {}
+            }
+        """), "Attempt reassign own E own E?")
+    }
+
+    @Test fun `own T widens to own T? in initializers arguments and returns`() {
+        check(program("""
+            fun take(e: own E?) {}
+            fun main() {
+                val a: own E = mk()
+                val b: own E? = a
+                take(mk())
+                val c: own E? = mk()
+                while (true) {}
+            }
+        """))
+    }
+
+    @Test fun `nullable owner null comparisons work in both operand orders`() {
+        check(program("""
+            fun maybe(): own E? { return null }
+            fun main() {
+                var e: own E? = maybe()
+                if (e == null) {}
+                if (e != null) {}
+                if (null == e) {}
+                if (null != e) {}
+                e = null
+                val b: bool = e != null
+                while (true) {}
+            }
+        """))
+    }
+
+    @Test fun `temporary nullable owner cannot be null-checked`() {
+        rejects(program("""
+            fun maybe(): own E? { return null }
+            fun main() {
+                if (maybe() == null) {}
+                while (true) {}
+            }
+        """), "nullable owner must be bound to a local variable before checking")
+    }
+
+    @Test fun `non-null owner and owner-owner comparisons stay rejected`() {
+        rejects(program("""
+            fun main() {
+                val e: own E = mk()
+                if (e == null) {}
+                while (true) {}
+            }
+        """), "Operator == is not defined for own values")
+        rejects(program("""
+            fun main() {
+                var a: own E? = mk()
+                var b: own E? = mk()
+                if (a == b) {}
+                while (true) {}
+            }
+        """), "Operator == is not defined for own values")
+    }
+
+    @Test fun `null overloads select the nullable owner parameter and report ambiguity`() {
+        check(program("""
+            fun pick(e: own E) {}
+            fun pick(e: own E?) {}
+            fun main() { pick(null) }
+        """))
+        rejects(program("""
+            struct F { var hp: ubyte }
+            impl F : Drop {}
+            fun pick2(e: own E?) {}
+            fun pick2(f: own F?) {}
+            fun main() { pick2(null) }
+        """), "Ambiguous overload for call to pick2")
+    }
+
+    @Test fun `nullable own parameter defaults accept null`() {
+        check(program("""
+            fun g(e: own E? = null) {}
+            fun main() { g() }
+        """))
+    }
+
+    @Test fun `nullable own fields and other nullable types are rejected`() {
+        rejects(program("""
+            struct Holder { var child: own E? }
+            fun main() {}
+        """), "own T? is only allowed as a local variable, parameter, or return type")
+        rejects(program("""
+            fun main() {
+                var xs: own E[2]?
+                while (true) {}
+            }
+        """), "Only own T can be nullable")
     }
 
     @Test fun `nested value-if branches merge ownership instead of checking sequentially`() {

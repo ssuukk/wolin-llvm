@@ -54,7 +54,7 @@ data class WolinType(
             }
         }
         TypeKind.FUNCTION -> "(${params.joinToString(", ")})->${retType ?: "unit"}"
-        TypeKind.OWN -> "own ${elementType ?: "?"}"
+        TypeKind.OWN -> "own ${elementType ?: "?"}" + if (nullable) "?" else ""
         TypeKind.STRUCT -> structName ?: "struct?"
         TypeKind.TRAIT -> traitName ?: "trait?"
         TypeKind.TYPE_PARAM -> typeParamName ?: "?"
@@ -103,7 +103,7 @@ fun sizeOf(t: WolinType): Int = when (t.kind) {
 
 /** Whether two types are identical for assignment and call checking. */
 fun sameType(a: WolinType, b: WolinType): Boolean =
-    a.kind == b.kind && when (a.kind) {
+    a.kind == b.kind && a.nullable == b.nullable && when (a.kind) {
         TypeKind.ARRAY -> {
             if (a.isSlice || b.isSlice) {
                 a.isSlice == b.isSlice &&
@@ -139,12 +139,22 @@ fun sameType(a: WolinType, b: WolinType): Boolean =
  * by the checker).
  */
 fun assignableTo(source: WolinType, target: WolinType): Boolean =
-    if (target.kind == TypeKind.ARRAY && target.isSlice) {
-        (source.kind == TypeKind.ARRAY &&
-            sameType(source.elementType ?: Types.unit, target.elementType ?: Types.unit)) ||
-            (source.kind == TypeKind.STRING && target.elementType?.kind == TypeKind.UBYTE)
-    } else {
-        sameType(source, target)
+    when {
+        target.kind == TypeKind.OWN && target.nullable -> {
+            if (source.kind == TypeKind.UNIT && source.nullable) {
+                true
+            } else if (source.kind == TypeKind.OWN) {
+                sameType(source.elementType ?: Types.unit, target.elementType ?: Types.unit)
+            } else {
+                false
+            }
+        }
+        target.kind == TypeKind.ARRAY && target.isSlice -> {
+            (source.kind == TypeKind.ARRAY &&
+                sameType(source.elementType ?: Types.unit, target.elementType ?: Types.unit)) ||
+                (source.kind == TypeKind.STRING && target.elementType?.kind == TypeKind.UBYTE)
+        }
+        else -> sameType(source, target)
     }
 
 /**

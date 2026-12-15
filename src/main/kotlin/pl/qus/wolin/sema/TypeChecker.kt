@@ -735,6 +735,15 @@ class TypeChecker {
                         resolveType(type, field.line)
                         val ownField = type.kind == TypeKind.OWN ||
                             (type.kind == TypeKind.ARRAY && type.elementType?.kind == TypeKind.OWN)
+                        val nullableOwnerField = (type.kind == TypeKind.OWN && type.nullable) ||
+                            (type.kind == TypeKind.ARRAY &&
+                                type.elementType?.let { it.kind == TypeKind.OWN && it.nullable } == true)
+                        if (nullableOwnerField) {
+                            throw SemaException(
+                                "own T? is only allowed as a local variable, parameter, or return type",
+                                field.line,
+                            )
+                        }
                         if (ownField && field.isVal) {
                             throw SemaException("own T field ${field.name} must be var", field.line)
                         }
@@ -2058,6 +2067,9 @@ class TypeChecker {
      * declaration provides.
      */
     private fun resolveType(type: WolinType, line: Int? = null, allowViewParams: Boolean = false) {
+        if (type.nullable && type.kind != TypeKind.OWN) {
+            throw SemaException("Only own T can be nullable", line)
+        }
         when (type.kind) {
             TypeKind.STRUCT -> {
                 val name = type.structName
@@ -2083,15 +2095,19 @@ class TypeChecker {
                 }
             }
             TypeKind.ARRAY -> {
-                type.elementType?.let { resolveType(it, line, false) }
+                val element = type.elementType
+                if (element?.kind == TypeKind.OWN && element.nullable) {
+                    throw SemaException(
+                        "own T? is only allowed as a local variable, parameter, or return type",
+                        line,
+                    )
+                }
+                element?.let { resolveType(it, line, false) }
                 type.indexType?.let { resolveType(it, line, false) }
             }
             TypeKind.OWN -> {
                 val element = type.elementType
                     ?: throw SemaException("own type has no element type", line)
-                if (type.nullable) {
-                    throw SemaException("own T cannot be nullable", line)
-                }
                 if (element.kind == TypeKind.OWN) {
                     throw SemaException("Nested own type is not allowed", line)
                 }
@@ -3490,7 +3506,7 @@ class TypeChecker {
                     }
                     if (expected.kind == TypeKind.TRAIT && (valueType.kind == TypeKind.STRUCT || valueType.kind == TypeKind.TRAIT)) {
                         checkTraitAssignable(valueType, expected)
-                    } else if (!sameType(valueType, expected)) {
+                    } else if (!isAssignable(valueType, expected)) {
                         throw SemaException("Attempt reassign $expected $valueType")
                     }
                     if (expected.kind == TypeKind.OWN) {
@@ -3927,7 +3943,7 @@ class TypeChecker {
             }
             outer.elements.forEach { e ->
                 val elemType = checkExpr(e, ety)
-                if (!sameType(elemType, ety)) {
+                if (!assignableTo(elemType, ety)) {
                     throw SemaException("Attempt reassign $ety $elemType")
                 }
                 validateOwnMoveSource(e)
@@ -3978,7 +3994,7 @@ class TypeChecker {
                 TypeKind.STRUCT -> checkStructArrayElement(value, structDeclOf(field.type)!!)
                 TypeKind.OWN -> {
                     val valueType = checkExpr(value, field.type)
-                    if (!sameType(valueType, field.type)) {
+                    if (!assignableTo(valueType, field.type)) {
                         throw SemaException(
                             "Struct field ${field.name} initialiser has type $valueType, not ${field.type}",
                         )
@@ -4062,7 +4078,14 @@ class TypeChecker {
         is CharLit -> Types.ubyte.also { expr.type = it }
         is StringLit -> Types.string.also { expr.type = it }
         is StringTemplate -> checkStringTemplate(expr)
-        is NullLit -> WolinType(TypeKind.UNIT, nullable = true).also { expr.type = it }
+        is NullLit -> {
+            val type = if (expected != null && expected.kind == TypeKind.OWN && expected.nullable) {
+                expected.copy()
+            } else {
+                WolinType(TypeKind.UNIT, nullable = true)
+            }
+            type.also { expr.type = it }
+        }
         is VarRef -> checkVarRef(expr, expected)
         is ThisRef -> checkThis(expr)
         is UnaryOp -> checkUnary(expr, expected)
@@ -4392,6 +4415,25 @@ class TypeChecker {
             }
 
             "==", "!=" -> {
+                val nullLeft = left is NullLit
+                val nullRight = right is NullLit
+                if (nullLeft != nullRight) {
+                    val other = if (nullLeft) right else left
+                    val otherType = if (nullLeft) rightType else leftType
+                    val declaredType = when (other) {
+                        is VarRef -> (resolved[other] as? Symbol.DataSymbol)?.type ?: otherType
+                        else -> otherType
+                    }
+                    if (declaredType.kind == TypeKind.OWN && declaredType.nullable) {
+                        if (other !is VarRef) {
+                            throw SemaException(
+                                "nullable owner must be bound to a local variable before checking",
+                            )
+                        }
+                        expr.type = Types.bool
+                        return expr.type
+                    }
+                }
                 if (leftType.kind == TypeKind.OWN || rightType.kind == TypeKind.OWN) {
                     throw SemaException("Operator ${expr.op} is not defined for own values")
                 }
@@ -5922,6 +5964,7 @@ class TypeChecker {
                 val arg = expr.args[i]
                 val param = fn.params[bind.argToParam[i]]
                 when {
+                    arg is NullLit -> param.type.kind == TypeKind.OWN && param.type.nullable
                     isContextualIntLiteral(arg) -> param.type.isInteger && fits(literalValue(arg), param.type)
                     arg is FunctionLit -> matchesLambda(arg, param.type)
                     else -> contextualParamMatch(argTypes[i]!!, param)
@@ -6476,7 +6519,7 @@ class TypeChecker {
             currentReturnType = if (isInlined) outerReturnType else retType.takeIf { it.kind != TypeKind.UNIT }
             if (retType.kind != TypeKind.UNIT) {
                 val valueType = checkBranch(expr.body, retType, asValue = true)
-                if (!sameType(valueType, retType)) {
+                if (!isAssignable(valueType, retType)) {
                     throw SemaException("Attempt reassign $retType $valueType")
                 }
                 if (retType.kind == TypeKind.OWN) {
@@ -6651,7 +6694,7 @@ class TypeChecker {
      */
     private fun validateOwnMoveSource(expr: Expr) {
         when (expr) {
-            is VarRef, is Call -> Unit
+            is VarRef, is Call, is NullLit -> Unit
             is MemberAccess, is ArrayAccess -> {
                 if (expr.type.kind != TypeKind.OWN) {
                     throw SemaException("own T must come from a call or a variable move")
