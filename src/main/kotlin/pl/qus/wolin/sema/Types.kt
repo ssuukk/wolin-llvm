@@ -3,12 +3,20 @@ package pl.qus.wolin.sema
 import pl.qus.wolin.ast.StructDecl
 
 enum class TypeKind {
-    UBYTE, BYTE, UWORD, WORD, UDWORD, DWORD, BOOL, UNIT, FLOAT, STRING, ARRAY, FUNCTION, STRUCT, TRAIT, TYPE_PARAM, OWN, REU_OWN,
+    UBYTE, BYTE, UWORD, WORD, UDWORD, DWORD, BOOL, UNIT, FLOAT, STRING, ARRAY, FUNCTION, STRUCT, TRAIT, TYPE_PARAM, OWN, REU_OWN, RC,
 }
 
 /** True for either owning handle kind (`own T` or `reuOwn T`). */
 val WolinType.isOwnerType: Boolean
     get() = kind == TypeKind.OWN || kind == TypeKind.REU_OWN
+
+/** True for a reference-counted shared handle (`Rc<T>`). */
+val WolinType.isRcType: Boolean
+    get() = kind == TypeKind.RC
+
+/** True for any compiler-managed handle: move owners and reference-counted shared handles. */
+val WolinType.isManagedType: Boolean
+    get() = isOwnerType || isRcType
 
 /** True for a C64 heap owner (`own T`). */
 val WolinType.isHeapOwner: Boolean
@@ -68,6 +76,7 @@ data class WolinType(
         TypeKind.FUNCTION -> "(${params.joinToString(", ")})->${retType ?: "unit"}"
         TypeKind.OWN -> "own ${elementType ?: "?"}" + if (nullable) "?" else ""
         TypeKind.REU_OWN -> "reuOwn ${elementType ?: "?"}" + if (nullable) "?" else ""
+        TypeKind.RC -> "Rc<${elementType ?: "?"}>" + if (nullable) "?" else ""
         TypeKind.STRUCT -> structName ?: "struct?"
         TypeKind.TRAIT -> traitName ?: "trait?"
         TypeKind.TYPE_PARAM -> typeParamName ?: "?"
@@ -118,6 +127,46 @@ fun typeContainsReuOwn(type: WolinType, lookupStruct: (String) -> StructDecl?): 
     return walk(type)
 }
 
+/** Whether [type] is or contains an `Rc<T>` handle. */
+fun typeContainsRc(type: WolinType, lookupStruct: (String) -> StructDecl?): Boolean {
+    val visited = java.util.Collections.newSetFromMap(
+        java.util.IdentityHashMap<StructDecl, Boolean>(),
+    )
+    fun walk(t: WolinType): Boolean {
+        return when (t.kind) {
+            TypeKind.RC -> true
+            TypeKind.ARRAY -> t.elementType?.let(::walk) == true
+            TypeKind.STRUCT -> {
+                val decl = lookupStruct(t.structName ?: return false) ?: return false
+                if (!visited.add(decl)) return false
+                decl.fields.any { walk(it.type) }
+            }
+            else -> false
+        }
+    }
+    return walk(type)
+}
+
+/** Whether [type] is or contains any compiler-managed handle. */
+fun typeContainsManaged(type: WolinType, lookupStruct: (String) -> StructDecl?): Boolean {
+    val visited = java.util.Collections.newSetFromMap(
+        java.util.IdentityHashMap<StructDecl, Boolean>(),
+    )
+    fun walk(t: WolinType): Boolean {
+        return when (t.kind) {
+            TypeKind.OWN, TypeKind.REU_OWN, TypeKind.RC -> true
+            TypeKind.ARRAY -> t.elementType?.let(::walk) == true
+            TypeKind.STRUCT -> {
+                val decl = lookupStruct(t.structName ?: return false) ?: return false
+                if (!visited.add(decl)) return false
+                decl.fields.any { walk(it.type) }
+            }
+            else -> false
+        }
+    }
+    return walk(type)
+}
+
 /** The number of elements an array type names. */
 fun arrayLength(t: WolinType): Int =
     t.count ?: if (t.indexType?.kind == TypeKind.UWORD || t.indexType?.kind == TypeKind.WORD) 65536 else 256
@@ -129,6 +178,7 @@ fun sizeOf(t: WolinType): Int = when (t.kind) {
     // A heap owner is a 2-byte pointer; a REU owner is a 4-byte udword handle.
     TypeKind.OWN -> 2
     TypeKind.REU_OWN -> 4
+    TypeKind.RC -> 2
     TypeKind.UDWORD, TypeKind.DWORD, TypeKind.FLOAT -> 4
     // A trait value or typed function closure is an addressed 4-byte cell.
     TypeKind.TRAIT, TypeKind.FUNCTION -> 4
@@ -161,6 +211,8 @@ fun sameType(a: WolinType, b: WolinType): Boolean =
             sameType(a.elementType ?: Types.unit, b.elementType ?: Types.unit)
         TypeKind.REU_OWN ->
             sameType(a.elementType ?: Types.unit, b.elementType ?: Types.unit)
+        TypeKind.RC ->
+            sameType(a.elementType ?: Types.unit, b.elementType ?: Types.unit)
         TypeKind.STRUCT -> a.structName == b.structName
         TypeKind.TRAIT -> a.traitName == b.traitName
         TypeKind.TYPE_PARAM -> a.typeParamName == b.typeParamName
@@ -189,6 +241,15 @@ fun assignableTo(source: WolinType, target: WolinType): Boolean =
             if (source.kind == TypeKind.UNIT && source.nullable) {
                 true
             } else if (source.kind == TypeKind.REU_OWN) {
+                sameType(source.elementType ?: Types.unit, target.elementType ?: Types.unit)
+            } else {
+                false
+            }
+        }
+        target.kind == TypeKind.RC && target.nullable -> {
+            if (source.kind == TypeKind.UNIT && source.nullable) {
+                true
+            } else if (source.kind == TypeKind.RC) {
                 sameType(source.elementType ?: Types.unit, target.elementType ?: Types.unit)
             } else {
                 false
@@ -271,4 +332,8 @@ object Types {
     /** A 4-byte owning handle to a REU-heap `element`. */
     fun reuOwn(element: WolinType): WolinType =
         WolinType(TypeKind.REU_OWN, elementType = element)
+
+    /** A 2-byte reference-counted shared handle to a heap `element`. */
+    fun rc(element: WolinType): WolinType =
+        WolinType(TypeKind.RC, elementType = element)
 }

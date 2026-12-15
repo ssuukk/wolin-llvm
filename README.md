@@ -29,6 +29,7 @@ Wolin looks like Kotlin, but it compiles for a 6502. The syntax is Kotlin-shaped
 
 - **No general-purpose pointers; three explicit memory mechanisms.** Fixed-address `T^0xADDR` names storage at an address; a borrow parameter `T^` / `var T^` passes caller storage by reference with no copy and cannot escape the call; `own T` is a 2-byte move-only owner. Kotlin has none of these.
 - **Ownership with compiler-inserted cleanup.** `own T` requires `impl T : Drop`; at every scope exit the compiler emits a null test, `drop()`, then `heapFree()`. Moves zero the source, and the checker rejects use after move. Drops and `defer` share one LIFO stack.
+- **Shared ownership with `Rc<T>`.** A separate 2-byte reference-counted handle (`rcNew<T>` / `rcTryNew<T>`) copies by retaining and releases automatically at scope exit, replacing fields and array elements safely. The last reference runs `Drop`, releases nested owners, then frees the block.
 
 ## Goodies
 

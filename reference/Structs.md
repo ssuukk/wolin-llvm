@@ -65,10 +65,20 @@ fun main() {
   declaration and dropped in reverse field order at scope exit. Owning structs
   are not allowed in globals, fixed/CPU-address or volatile storage (a
   `T^expr` borrow view registers no cleanup), or interrupt handlers.
+- **Shared `Rc` fields.** A field may be `Rc<T>` or `Rc<T>[N]` (and nested
+  structs/arrays containing them). They must be `var`, have no initializer,
+  start null, and are released (refcount decrement, and drop/free when last)
+  in reverse field order at scope exit. Replacement retains the new handle
+  before releasing the old one. Nullable `Rc<T>?` fields are rejected.
+  `Rc<T>` element structs need a visible `impl T : Drop`; self/mutual cycles
+  through `Rc` fields are rejected (`Struct X contains itself through Rc`),
+  and structs containing `Rc` are not allowed in globals, fixed/CPU-address or
+  volatile storage, or interrupt handlers.
 - Field types are a scalar (`ubyte`, `byte`, `uword`, `word`, `udword`,
   `dword`, `bool`, `float`, `string`, or a named enum alias), a trait,
-  another struct, `own T`, an array of a scalar, struct, or owner handles, or
-  `own T[N]`. Arrays of arrays are not types the grammar can spell.
+  another struct, `own T`, `Rc<T>`, an array of a scalar, struct, or owner/Rc
+  handles, `own T[N]`, or `Rc<T>[N]`. Arrays of arrays are not types the grammar
+  can spell.
 - A struct cannot contain itself by value, directly or through another
   struct, and cannot own itself through `own` directly or mutually: both have
   no finite layout/drop.

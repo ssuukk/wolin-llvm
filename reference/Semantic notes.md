@@ -131,7 +131,7 @@ Errors are `SemaException`s with a message that names the problem:
 | `nullable own T must be checked for null before use` | dereferencing, borrowing, or moving an un-narrowed `own T?` where a non-null `own T` is required |
 | `own T? is only allowed as a local variable, parameter, or return type` | a nullable owner in a field, array element (including nested arrays/structs), global, or other unsupported storage |
 | `reuOwn T is only allowed as a local variable, parameter, or return type` | a `reuOwn` owner anywhere outside a local, parameter, or return type, including fields, arrays, globals, fixed/CPU/volatile storage, slices, interrupt handlers, closures, function types, extension receivers, and trait values |
-| `Only own T or reuOwn T can be nullable` | `?` on any type other than `own T` or `reuOwn T` |
+| `Only own T, reuOwn T, or Rc<T> can be nullable` | `?` on any type other than `own T`, `reuOwn T`, or `Rc<T>` |
 | `own T must come from a call or a variable move` | a composed `if`/`when` owner value, a block tail, or another non-call, non-variable move source |
 | `own T has no Drop impl` | an `own T`, owner field, or owner-array element where `T` has no visible `impl T : Drop` |
 | `reuOwn T has no Drop impl` | a `reuOwn T`/`reuOwn T?` element where `T` has no visible `impl T : Drop` |
@@ -143,6 +143,20 @@ Errors are `SemaException`s with a message that names the problem:
 | `Operator == is not defined for own values` / `Operator != is not defined for own values` | comparing two owners (including `own T?` with `own T?`) or a non-null `own T` with `null`; `own T? == null` and symmetric forms are allowed |
 | `own T is not allowed in globals` / `own T is not allowed in non-inlined closures` / `own T is not allowed in non-inlined function types` / `own T is not allowed in an interrupt handler` / `own T is not allowed in volatile storage` / `own T is not allowed in array views` | an `own` (or owning struct/array) in an unsupported position |
 | `own T arrays are only allowed as local variables or struct fields` | an owning array used as a parameter, return, trait method, or slice view |
+| `Rc requires 1 type argument, got N` | `Rc` without a type argument or with more/less than one |
+| `Rc<T> requires a struct type, not X` | `Rc` element is a scalar, trait, array, slice, or unresolved non-struct |
+| `Rc<T>? is only allowed as a local variable, parameter, or return type` | nullable `Rc` in a struct field or array element |
+| `Rc<T> field X must be var` / `Struct field X of Rc type cannot have an initialiser` | invalid Rc field declaration |
+| `Rc<T> has no Drop impl` | an `Rc<T>` element struct with no visible `impl T : Drop` |
+| `Rc<T> requires wolin.heapFree` / `Rc<T> requires wolin.rc runtime` | missing heap free or `__rcRetain`/`__rcRelease` from `wolin/heap.kt` |
+| `Rc<T> is not allowed in globals` / `Rc<T> cannot have an explicit address` / `Rc<T> is not allowed in volatile storage` / `Rc<T> is not allowed in an interrupt handler` / `Rc<T> is not allowed in array views` / `Rc<T> arrays are only allowed as local variables or struct fields` / `Rc<T> is not allowed in non-inlined closures` / `Rc<T> is not allowed in non-inlined function types` / `Rc<T> is only allowed as a local variable, parameter, or return type` (extension receiver) | `Rc` in an unsupported storage or position |
+| `Rc<T> cannot be used as a trait value` | coercing `Rc<T>` to a trait value |
+| `Struct X contains itself through Rc` | a direct or mutual struct field cycle through `Rc` |
+| `An Rc local declaration requires an initializer` | an `Rc<T>` or `Rc<T>?` local without `= ...` |
+| `Rc<T> must be bound to a local variable` | an `Rc` temporary: member/method on a call, statement position, branch/loop tail, or `when` subject |
+| `Rc<T> must come from a call or a variable` | a composed `if`/`when` Rc value or other non-call/non-variable Rc source |
+| `cannot reassign X while it is borrowed` | assigning an `Rc<T>` local whose payload is borrowed by the current call |
+| `rcFromUword is only available in package wolin` | user code calling the Rc bridge |
 | `own T field X must be var` / `Struct field X of own type cannot have an initialiser` | invalid owner field declaration |
 | `Struct X contains itself through own` | a direct or mutual ownership cycle (no finite inline cleanup) |
 | `Cannot assign an owning array; assign elements instead` | whole-array assignment of an array containing owners |

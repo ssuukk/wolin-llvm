@@ -745,7 +745,7 @@ class OwnTest {
                 var xs: own E[2]?
                 while (true) {}
             }
-        """), "Only own T or reuOwn T can be nullable")
+        """), "Only own T, reuOwn T, or Rc<T> can be nullable")
     }
 
     @Test fun `if null checks narrow nullable owners for field access methods borrows and moves`() {

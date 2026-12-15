@@ -9,9 +9,10 @@ catalogue in `UnsupportedTest`, and a code audit of 2026-11-15.
 
 ## References and owners
 
-- [ ] **Reference counting (`Rc<T>`)** — shared ownership as a separate
-      library/type for the cases a single owner cannot express. Cycles and
-      the refcount header cost are out of scope for `own T`.
+- [x] **Reference counting (`Rc<T>`)** — shared ownership as a separate
+      copyable handle for the cases a single owner cannot express, via
+      `rcNew`/`rcTryNew`, automatic retain/release, nullable `Rc<T>?`, `var`
+      struct fields and local arrays. Cycles are not collected and leak.
 - [x] **`own T` in struct fields and arrays** — move-only outer structs,
       including drop recursion for nested owners. `own` now also lives in
       `var` struct fields and local arrays; globals and recursive ownership

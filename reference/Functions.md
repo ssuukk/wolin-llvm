@@ -67,6 +67,15 @@ noinline fun heavy(x: ubyte): ubyte { return x * 3 }
   sharing borrows the object rather than moving it. Trait coercion from
   `reuOwn T` is rejected (`reuOwn T cannot be used as a trait value`).
   Extension receiver declarations cannot be `reuOwn`.
+- `Rc<T>` and `Rc<T>?` are accepted as parameter and return types; `Rc<T>`
+  copies retain and the callee releases its parameter at exit, and a return
+  retains the expression before local cleanup. `Rc<T>` widens to `Rc<T>?` with
+  the same nullable narrowing, default-value, and overload rules as `own T?`.
+  Passing an `Rc<T>` argument to `T^`/`var T^` borrows the payload pointer
+  (handle + 2) without changing the count. Two `Rc<T>` values do not compare
+  with `==`/`!=` (only nullable `== null`/`!= null`); trait coercion is
+  rejected (`Rc<T> cannot be used as a trait value`). Non-inlined function
+  types, closures, and extension receivers reject `Rc<T>`.
 - A capturing closure that captures a `T^` view cannot escape its borrow
   scope, and `this` cannot be captured by a non-inlined escaping closure.
 - `sizeOf<T>()` and `sizeOf(expr)` yield a compile-time `uword` byte size

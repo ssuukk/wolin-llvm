@@ -236,6 +236,8 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
         stmt.dropPinSymbols.forEach { declareOnce(it, "i16", "i32") }
         stmt.dropUnpinSymbols.forEach { declareOnce(it, "void", "i32") }
         stmt.dropReuFreeSymbols.forEach { declareOnce(it, "i1", "i32") }
+        stmt.dropRcRetainSymbols.forEach { declareOnce(it, "i16", "i16") }
+        stmt.dropRcReleaseSymbols.forEach { declareOnce(it, "i1", "i16") }
 
         usedInterpHelpers = stmt.expr.usedInterpHelpers.toSet()
         usesFloatInterpolation = stmt.expr.usesFloatInterpolation
@@ -462,7 +464,8 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
             val symbol = program.resolved[ref] as? Symbol.FunSymbol ?: continue
             // The owner bridge is emitted as a pointer conversion, not a call.
             if (symbol.decl.isExternal &&
-                (symbol.decl.name == "__ownFromUword" || symbol.decl.name == "__reuOwnFromUword")
+                (symbol.decl.name == "__ownFromUword" || symbol.decl.name == "__reuOwnFromUword" ||
+                    symbol.decl.name == "__rcFromUword")
             ) continue
             val effectivePrefix = symbol.prefix.ifEmpty { refOwnerPrefix }
             if (effectivePrefix == prefix || effectivePrefix.isEmpty()) continue

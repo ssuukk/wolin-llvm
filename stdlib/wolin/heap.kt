@@ -27,6 +27,7 @@ trait Drop {
  * arbitrary address.
  */
 internal external fun <T> __ownFromUword(addr: uword): own T
+internal external fun <T> __rcFromUword(addr: uword): Rc<T>
 
 internal external fun __heapStart(): uword
 internal external fun __stackBase(): uword
@@ -295,6 +296,55 @@ inline fun <T> heapWrite(addr: uword, body: (var view: T^) -> unit): bool {
     var view: T^addr
     body(view)
     return true
+}
+
+// --- Reference-counted shared blocks ---
+
+internal fun __rcRetain(handle: uword): uword {
+    if (handle != 0) {
+        val rc: uword = rdWord(handle)
+        if (rc != 0xffff) {
+            wrWord(handle, rc + 1)
+        }
+    }
+    return handle
+}
+
+internal fun __rcRelease(handle: uword): bool {
+    if (handle == 0) {
+        return false
+    }
+    val rc: uword = rdWord(handle)
+    if (rc <= 1) {
+        wrWord(handle, 0)
+        return true
+    }
+    wrWord(handle, rc - 1)
+    return false
+}
+
+inline fun <T> rcNew(body: (var view: T^) -> unit): Rc<T> {
+    val addr: uword = heapAllocZeroed(sizeOf<T>() + 2)
+    if (addr == 0) {
+        return __rcFromUword<T>(0)
+    }
+    wrWord(addr, 1)
+    val payload: uword = addr + 2
+    var view: T^payload
+    body(view)
+    return __rcFromUword<T>(addr)
+}
+
+inline fun <T> rcTryNew(body: (var view: T^) -> unit): Rc<T>? {
+    val addr: uword = heapAllocZeroed(sizeOf<T>() + 2)
+    if (addr == 0) {
+        return null
+    }
+    wrWord(addr, 1)
+    val payload: uword = addr + 2
+    var view: T^payload
+    body(view)
+    return __rcFromUword<T>(addr)
 }
 
 // --- Phase 2B escaping closure runtime ---

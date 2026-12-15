@@ -119,7 +119,7 @@ class ReuOwnTest {
     @Test fun `non-owner nullable types and nested owners are rejected`() {
         rejects(program("""
             fun main() { var x: ubyte? = null; while (true) {} }
-        """), "Only own T or reuOwn T can be nullable")
+        """), "Only own T, reuOwn T, or Rc<T> can be nullable")
         rejects(program("""
             fun main() { var x: own reuOwn E; while (true) {} }
         """), "Nested own type is not allowed")

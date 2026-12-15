@@ -174,9 +174,16 @@ and `util/screen_code.kt`.
   without running the body, so the caller can handle failure with `== null` /
   `!= null`. `heapAllocFor<T>()` returns a raw `uword` (zero on failure). The
   file also declares the `Drop` trait, the `internal __ownFromUword<T>`
-  bridge, and the compiler's `internal` heap-closure ABI (`__closureAllocEnv`,
-  `__closureFreeEnv`, `__closureBoxAlloc`, `__closureBoxRetain`,
-  `__closureBoxRelease`).
+  bridge, the `internal __rcFromUword<T>` bridge, and the compiler's
+  `internal` heap-closure ABI (`__closureAllocEnv`, `__closureFreeEnv`,
+  `__closureBoxAlloc`, `__closureBoxRetain`, `__closureBoxRelease`).
+  Reference-counted shared objects use `rcNew<T> { v -> … }` (returns
+  `Rc<T>`; zero handle on OOM, unrecoverable on use) and `rcTryNew<T> { v -> … }`
+  (returns `Rc<T>?`; null and skipped body on OOM). Both allocate a zeroed block
+  of `2 + sizeOf<T>()` bytes (`[count: uword][payload]`), store count `1`, and
+  run the body on the payload at `addr + 2`. Internal helpers `__rcRetain(handle)`
+  and `__rcRelease(handle): bool` increment/decrement the count; `__rcRelease`
+  returns `true` when the caller must drop the payload and call `heapFree`.
 
 - `reu_heap.kt` (requires `c64/reu.kt`) — 24-bit REU heap allocator and
   C64 RAM cache manager for 128 KiB–16 MiB REUs. `reuHeapInit(): bool`

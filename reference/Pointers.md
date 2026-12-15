@@ -108,7 +108,7 @@ fun main() {
   slices, `const`, trait values, interrupt handlers, non-inlined closures, or
   non-inlined function types are rejected
   (`own T? is only allowed as a local variable, parameter, or return type`).
-  Other types cannot be nullable (`Only own T or reuOwn T can be nullable`).
+  Other types cannot be nullable (`Only own T, reuOwn T, or Rc<T> can be nullable`).
 - `own T` widens to `own T?` in initializers, arguments, assignments, and
   returns. `null` is valid only where `own T?` is expected; a nullable local
   still requires an initializer.
@@ -183,6 +183,52 @@ fun main() {
 - Programs using `reuOwn` link `c64/reu.kt`, `wolin/reu_heap.kt`, and
   `wolin/heap.kt` (the `Drop` trait lives there). Missing pin/unpin/free
   symbols are reported as `reuOwn T requires wolin.reu_heap`.
+
+**Reference-counted shared owners (`Rc<T>`):**
+
+- `Rc<T>` is a 2-byte, copyable handle to a shared heap object. The heap block
+  is a 2-byte reference count followed by the `T` payload; the handle points at
+  the count and every field/method/borrow access uses `handle + 2`. `T` must be
+  a struct with a visible `impl T : Drop`. Copying a handle retains it; the
+  last release calls `T.drop`, recursively drops contained `own`/`Rc` fields
+  and arrays, then calls `heapFree`. Cycles are not collected and leak.
+- `Rc<T>` is allowed as a local, parameter, return, `var` struct field, and
+  local array element (`Rc<T>?` only as a local, parameter, or return).
+  Fields must be `var`, start null, and have no initializer. Nullable `Rc<T>?`
+  reuses the nullable-owner checks, widening, `== null`/`!= null` narrowing,
+  gates, overload matching, defaults, and temporary-check rejection.
+- `rcNew<T> { v -> ... }` allocates a zeroed block, stores count `1`, runs the
+  body on `T^(addr + 2)`, and returns `Rc<T>` (a zero handle on OOM is
+  unrecoverable on use). `rcTryNew<T> { ... }` returns `Rc<T>?`, returns
+  `null` and skips the body on OOM. `__rcFromUword<T>(addr)` is the
+  package-`wolin` bridge; `__rcRetain`/`__rcRelease` are compiler runtime
+  helpers. Using `Rc` requires `heapFree` and the Rc helpers from
+  `stdlib/wolin/heap.kt` (`Rc<T> requires wolin.heapFree`,
+  `Rc<T> requires wolin.rc runtime`).
+- Assigning or binding an `Rc` source (`var`, field, or array element) retains
+  it; a call returning `Rc<T>` (including `rcNew`/`rcTryNew`) transfers its
+  `+1` result without a second retain. Reassignment evaluates the RHS, retains
+  it, releases the old handle, then stores the new one (`x = x` is safe).
+  Field/element replacement follows the same retain/release/store order.
+  Local `Rc` arrays zero their slots and copy listed elements in by retaining;
+  scope exit releases them last-to-first through a counted loop.
+- `T^`/`var T^` borrows and field/method receivers use the payload pointer
+  without changing the count. Assigning to a borrowed `Rc` local while a call
+  borrows it is rejected (`cannot reassign X while it is borrowed`).
+  Composed `if`/`when` Rc selections, statement-position Rc calls, and
+  temporary receivers are rejected (`Rc<T> must come from a call or a
+  variable`, `Rc<T> must be bound to a local variable`); locals require an
+  initializer (`An Rc local declaration requires an initializer`).
+- `Rc` is rejected in globals, fixed/CPU/volatile storage, slices, `const`,
+  interrupt handlers, non-inlined closures and function types, trait values,
+  and extension receivers; a nullable `Rc<T>?` field/array reports
+  `Rc<T>? is only allowed as a local variable, parameter, or return type`.
+  Nested managed handles are rejected (`Nested own type is not allowed`), and
+  a self/mutual field cycle through `Rc` reports `Struct X contains itself
+  through Rc`. Trait coercion reports `Rc<T> cannot be used as a trait value`.
+- `Rc` fields/elements live only in C64 RAM; a struct containing `Rc` is not
+  allowed in globals or fixed/volatile/interrupt storage. Programs using `Rc`
+  link `wolin/heap.kt` (which also declares `Drop`).
 
 **Moves:**
 
@@ -292,6 +338,8 @@ fun main() {
   returns a zero handle on OOM (unrecoverable), while `reuTryNew` returns
   `null` and skips the body; see *REU-backed owners* above.
 
-See `../examples/own.kt` for early-return and loop-break cleanup, a mutable
-borrow, moves, reassignment, owner fields and arrays, nullable allocation with
-`heapTryNew`, and the final `heapBytesUsed() == 0` check.
+ See `../examples/own.kt` for early-return and loop-break cleanup, a mutable
+ borrow, moves, reassignment, owner fields and arrays, nullable allocation with
+ `heapTryNew`, and the final `heapBytesUsed() == 0` check. See
+ `../examples/rc.kt` for shared `Rc<T>` handles, field/array sharing,
+ `rcTryNew`, and the final heap-clean check.

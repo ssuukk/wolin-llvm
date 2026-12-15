@@ -56,6 +56,14 @@ fun main() {
   array whose element struct contains owner fields is zeroed and dropped per
   element the same way; its local list initialiser may move `own` field values
   in, while omitted owner fields stay null.
+- **Shared `Rc` elements (`Rc<T>[N]`).** A local array may have element type
+  `Rc<T>` (`Rc<T>[ubyte, 4]` or `Rc<T>[4]`). Slots start null; list initialisers
+  copy listed handles in by retaining them, and elements are released
+  last-to-first at scope exit via a counted loop. Replacement retains the RHS
+  before releasing the old element. Whole-array assignment, parameters,
+  returns, slices, globals, and fixed/volatile storage are rejected; nullable
+  `Rc<T>?` elements are rejected. Struct arrays containing `Rc` fields share
+  the same zeroing and release cleanup.
 - **Computed generators (`{ i -> ... }`).** Accepted on global arrays
   (`const val`, `val`, and `var`) with scalar element types. The parameter
   takes the array's index type and runs from `0` to `length - 1` at compile

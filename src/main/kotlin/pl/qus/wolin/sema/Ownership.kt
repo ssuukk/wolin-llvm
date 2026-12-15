@@ -84,7 +84,7 @@ class Ownership {
     }
 
     private fun isNullableOwner(symbol: Symbol.DataSymbol): Boolean =
-        symbol.type.isOwnerType && symbol.type.nullable
+        symbol.type.isManagedType && symbol.type.nullable
 
     private fun recordTouch(symbol: Symbol.DataSymbol) {
         if (touchSuppressed > 0 || !isNullableOwner(symbol)) return
@@ -177,7 +177,7 @@ class Ownership {
         borrowScopes.lastOrNull()?.add(symbol)
     }
 
-    private fun isBorrowed(symbol: Symbol.DataSymbol): Boolean =
+    fun isBorrowed(symbol: Symbol.DataSymbol): Boolean =
         borrowScopes.any { it.contains(symbol) }
 
     /**

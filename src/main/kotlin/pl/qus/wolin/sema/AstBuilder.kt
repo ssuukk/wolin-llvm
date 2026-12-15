@@ -1528,7 +1528,7 @@ class AstBuilder(private val baseDir: Path? = null) {
         }
         if (ctx.DYNAMIC() != null) unsupported("dynamic type")
         val userType = ctx.userType() ?: unsupported("type")
-        val base = baseType(qualifiedName(userType))
+        val base = parseRcTypeOrNull(userType, ctx.start.line) ?: baseType(qualifiedName(userType))
         val type = applyArrayDeclaration(base, ctx.arrayDeclaration())
         var location: Location? = null
         var isView = false
@@ -1551,7 +1551,28 @@ class AstBuilder(private val baseDir: Path? = null) {
             return Types.reuOwn(buildOwnedType(ctx.ownedType() ?: unsupported("reuOwn type")))
         }
         val userType = ctx.userType() ?: unsupported("own type")
-        return baseType(qualifiedName(userType))
+        return parseRcTypeOrNull(userType, ctx.start.line) ?: baseType(qualifiedName(userType))
+    }
+
+    /** Parses `Rc<T>` (one concrete type argument), or returns null for any other user type. */
+    private fun parseRcTypeOrNull(userType: KotlinParser.UserTypeContext, line: Int): WolinType? {
+        val simple = userType.simpleUserType()
+        if (simple.size != 1 || simple[0].simpleIdentifier().text != "Rc") return null
+        val args = simple[0].typeArguments()
+            ?: throw SemaException("Rc requires 1 type argument, got 0", line)
+        val projections = args.typeProjection()
+        if (projections.size != 1) {
+            throw SemaException("Rc requires 1 type argument, got ${projections.size}", line)
+        }
+        val proj = projections.single()
+        if (proj.typeProjectionModifierList() != null || proj.type() == null) {
+            throw SemaException("Rc expects a concrete type argument", line)
+        }
+        val info = buildType(proj.type()!!)
+        if (info.location != null || info.isView) {
+            throw SemaException("Rc type argument cannot have a location", line)
+        }
+        return Types.rc(info.type)
     }
 
     private fun applyArrayDeclaration(

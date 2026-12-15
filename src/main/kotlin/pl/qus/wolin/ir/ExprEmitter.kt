@@ -51,7 +51,9 @@ import pl.qus.wolin.sema.TypeKind
 import pl.qus.wolin.sema.Types
 import pl.qus.wolin.sema.WolinType
 import pl.qus.wolin.sema.arrayLength
+import pl.qus.wolin.sema.isManagedType
 import pl.qus.wolin.sema.isOwnerType
+import pl.qus.wolin.sema.isRcType
 
 /**
  * Where a variable lives.
@@ -297,8 +299,9 @@ class ExprEmitter(
                 rootPtr
             } else {
                 val addr = addressWithRoot(recv, root, rootPtr)
-                if (recv.type.kind == TypeKind.OWN) {
-                    b.instr(IrType.Ptr, "load ptr, ptr ${addr.name}")
+                if (recv.type.isManagedType) {
+                    val handle = b.instr(IrType.Ptr, "load ptr, ptr ${addr.name}")
+                    if (recv.type.isRcType) rcPayloadPtr(handle) else handle
                 } else {
                     addr
                 }
@@ -324,8 +327,9 @@ class ExprEmitter(
     private fun pinnedMemberBase(expr: Expr, info: ReuOwnerInfo, ptr: IrValue): IrValue {
         if (expr === info.root) return ptr
         val addr = addressWithRoot(expr, info.root, ptr)
-        return if (expr.type.kind == TypeKind.OWN) {
-            b.instr(IrType.Ptr, "load ptr, ptr ${addr.name}")
+        return if (expr.type.isManagedType) {
+            val handle = b.instr(IrType.Ptr, "load ptr, ptr ${addr.name}")
+            if (expr.type.isRcType) rcPayloadPtr(handle) else handle
         } else {
             addr
         }
@@ -844,6 +848,42 @@ class ExprEmitter(
         }
     }
 
+    /**
+     * Copies [e] into an owned Rc slot. Lvalue sources retain; a call result
+     * already carries its +1 reference and is transferred unchanged.
+     */
+    internal fun emitRcAcquire(e: Expr): IrValue {
+        if (e is NullLit) return IrValue("null", IrType.Ptr)
+        if (e is Call) return emit(e)
+        if (e !is VarRef && e !is MemberAccess && e !is ArrayAccess) {
+            error("Rc source must be a call or a variable")
+        }
+        val cleanup = rcCleanupFor(e) ?: error("Rc value has no retain cleanup")
+        val handle = emit(e)
+        return rcRetain(cleanup, handle)
+    }
+
+    private fun rcCleanupFor(e: Expr): OwnCleanup? = when (e) {
+        is VarRef -> {
+            val storage = resolveVarStorageOrNull(e) as? VarStorage.Owned
+            storage?.cleanup ?: (resolved[e] as? Symbol.DataSymbol)?.ownCleanup
+        }
+        is MemberAccess -> memberField(e).ownCleanup
+        is ArrayAccess -> ownerArrayCleanup(e.array)
+        else -> null
+    }
+
+    private fun rcRetain(cleanup: OwnCleanup, handle: IrValue): IrValue {
+        val retainSymbol = cleanup.retainSymbol ?: error("Rc cleanup has no retain symbol")
+        stmt.dropRcRetainSymbols += retainSymbol
+        val handle16 = b.instr(IrType.I16, "ptrtoint ptr ${handle.name} to i16")
+        val retained = b.instr(IrType.I16, "call i16 @\"$retainSymbol\"(i16 ${handle16.name})")
+        return b.instr(IrType.Ptr, "inttoptr i16 ${retained.name} to ptr")
+    }
+
+    private fun rcPayloadPtr(handle: IrValue): IrValue =
+        b.instr(IrType.Ptr, "getelementptr i8, ptr ${handle.name}, i16 2")
+
     /** Moves [e] out of an owner lvalue: loads the handle and zeroes the source. */
     fun emitMove(e: Expr): IrValue {
         if (e.type.isOwnerType) {
@@ -1099,8 +1139,8 @@ class ExprEmitter(
         if (e.op == "&&" || e.op == "||") return emitShortCircuit(e)
         if (e.op == "==" || e.op == "!=") {
             val ownerExpr = when {
-                e.left is NullLit && e.right.type.isOwnerType -> e.right
-                e.right is NullLit && e.left.type.isOwnerType -> e.left
+                e.left is NullLit && e.right.type.isManagedType -> e.right
+                e.right is NullLit && e.left.type.isManagedType -> e.left
                 else -> null
             }
             if (ownerExpr != null) {
@@ -1243,6 +1283,17 @@ class ExprEmitter(
                     storeVar(s, handle, TypeMapper.ir(a.type))
                     return handle
                 }
+                if (a.type.isRcType) {
+                    check(a.op == "=") { "compound assignment is not defined for ${a.type}" }
+                    val slot = (s as? VarStorage.Owned)?.slot
+                        ?: error("Rc ${target.name} has no handle slot")
+                    val handle = emitRcAcquire(a.value)
+                    val cleanup = (resolved[target] as? Symbol.DataSymbol)?.ownCleanup
+                        ?: error("Rc ${target.name} has no release cleanup")
+                    stmt.emitDropHandle(slot, cleanup)
+                    storeVar(s, handle, TypeMapper.ir(a.type))
+                    return handle
+                }
                 val ty = TypeMapper.ir(a.type)
                 val v = fitTargetWidth(emit(a.value), a)
                 if (a.op == "=") {
@@ -1264,6 +1315,16 @@ class ExprEmitter(
                     val handle = emitMove(a.value)
                     val cleanup = ownerArrayCleanup(target.array)
                         ?: error("Owner array ${target.array} has no cleanup")
+                    stmt.emitDropHandle(p, cleanup)
+                    b.instr(IrType.Void, "store ptr ${handle.name}, ptr ${p.name}")
+                    return handle
+                }
+                if (a.type.isRcType) {
+                    check(a.op == "=") { "compound assignment is not defined for ${a.type}" }
+                    val p = arrayElementPtr(target.array, target.index, IrType.Ptr)
+                    val handle = emitRcAcquire(a.value)
+                    val cleanup = ownerArrayCleanup(target.array)
+                        ?: error("Rc array ${target.array} has no cleanup")
                     stmt.emitDropHandle(p, cleanup)
                     b.instr(IrType.Void, "store ptr ${handle.name}, ptr ${p.name}")
                     return handle
@@ -1324,6 +1385,18 @@ class ExprEmitter(
                 val p = addressWithRoot(target, reu.root, ptr)
                 stmt.emitDropHandle(p, cleanup)
                 b.instr(IrType.Void, "store ${handleTy.llvmName()} ${handle.name}, ptr ${p.name}")
+                handle
+            }
+        }
+        if (a.type.isRcType) {
+            check(a.op == "=") { "compound assignment is not defined for ${a.type}" }
+            val handle = emitRcAcquire(a.value)
+            val cleanup = field.ownCleanup
+                ?: error("Rc field ${target.name} has no cleanup")
+            return withReuPin(reu.cleanup, true, reu.handle) { ptr ->
+                val p = addressWithRoot(target, reu.root, ptr)
+                stmt.emitDropHandle(p, cleanup)
+                b.instr(IrType.Void, "store ptr ${handle.name}, ptr ${p.name}")
                 handle
             }
         }
@@ -1391,6 +1464,15 @@ class ExprEmitter(
                 ?: error("Owner field ${target.name} has no cleanup")
             stmt.emitDropHandle(p, cleanup)
             b.instr(IrType.Void, "store ${handleTy.llvmName()} ${handle.name}, ptr ${p.name}")
+            return handle
+        }
+        if (a.type.isRcType) {
+            check(a.op == "=") { "compound assignment is not defined for ${a.type}" }
+            val handle = emitRcAcquire(a.value)
+            val cleanup = field.ownCleanup
+                ?: error("Rc field ${target.name} has no cleanup")
+            stmt.emitDropHandle(p, cleanup)
+            b.instr(IrType.Void, "store ptr ${handle.name}, ptr ${p.name}")
             return handle
         }
         // A trait field is a cell: the assignment writes the data
@@ -1523,7 +1605,8 @@ class ExprEmitter(
                     if (storage.cleanup?.isReu == true) {
                         throw error("reuOwn receiver must be pinned before access")
                     }
-                    loadVar(storage, IrType.Ptr)
+                    val handle = loadVar(storage, IrType.Ptr)
+                    if (storage.cleanup?.isRc == true) rcPayloadPtr(handle) else handle
                 }
                 is VarStorage.Fixed -> fixedPtr(storage.address, IrType.I8)
                 is VarStorage.Dynamic -> storage.ptr
@@ -1531,15 +1614,17 @@ class ExprEmitter(
                 else -> throw error("Unsupported struct storage for ${expr.name}")
             }
         }
-        is ArrayAccess -> if (expr.type.kind == TypeKind.OWN) {
+        is ArrayAccess -> if (expr.type.isManagedType) {
             val p = arrayElementPtr(expr.array, expr.index, IrType.Ptr)
-            b.instr(IrType.Ptr, "load ptr, ptr ${p.name}")
+            val handle = b.instr(IrType.Ptr, "load ptr, ptr ${p.name}")
+            if (expr.type.isRcType) rcPayloadPtr(handle) else handle
         } else {
             structElementPtr(expr)
         }
-        is MemberAccess -> if (expr.type.kind == TypeKind.OWN) {
+        is MemberAccess -> if (expr.type.isManagedType) {
             val p = memberAddress(expr)
-            b.instr(IrType.Ptr, "load ptr, ptr ${p.name}")
+            val handle = b.instr(IrType.Ptr, "load ptr, ptr ${p.name}")
+            if (expr.type.isRcType) rcPayloadPtr(handle) else handle
         } else {
             memberAddress(expr)
         }
@@ -2177,6 +2262,8 @@ class ExprEmitter(
                     emitStructFieldValues(value, fieldBase, structOf(field.type), fieldVolatile)
                 TypeKind.OWN ->
                     storeField(fieldBase, field.type, emitMove(value), fieldVolatile)
+                TypeKind.RC ->
+                    storeField(fieldBase, field.type, emitRcAcquire(value), fieldVolatile)
                 else -> storeField(fieldBase, field.type, emit(value), fieldVolatile)
             }
         }
@@ -2337,6 +2424,7 @@ class ExprEmitter(
         if (isBorrow) {
             return when (arg.type.kind) {
                 TypeKind.OWN -> PreparedCallArg.Ready(emit(arg))
+                TypeKind.RC -> PreparedCallArg.Ready(structBase(arg))
                 TypeKind.REU_OWN -> {
                     val info = reuOwnerInfo(arg)
                         ?: error("REU borrow argument is not a reuOwn variable")
@@ -2361,6 +2449,7 @@ class ExprEmitter(
         if (isOut) return PreparedCallArg.Ready(lvaluePtr(arg))
         if (arg.type.kind == TypeKind.STRUCT) return PreparedCallArg.Ready(structBase(arg))
         if (arg.type.isOwnerType) return PreparedCallArg.Ready(emitMove(arg))
+        if (arg.type.isRcType) return PreparedCallArg.Ready(emitRcAcquire(arg))
         return PreparedCallArg.Ready(emit(arg))
     }
 
@@ -2654,6 +2743,13 @@ class ExprEmitter(
         ) {
             // A udword REU handle becomes a reuOwn handle without conversion.
             return emit(e.args.single())
+        }
+        if (symbol is Symbol.FunSymbol && symbol.decl.isExternal &&
+            symbol.decl.name == "__rcFromUword"
+        ) {
+            // A raw heap address becomes an Rc handle pointer.
+            val addr = emit(e.args.single())
+            return b.instr(IrType.Ptr, "inttoptr i16 ${addr.name} to ptr")
         }
         val funParams = (symbol as? Symbol.FunSymbol)?.decl?.params
         val args = emitCallArgsInParamOrder(e, funParams, receiver = null)
