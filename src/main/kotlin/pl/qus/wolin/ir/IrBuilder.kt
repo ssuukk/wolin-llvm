@@ -137,6 +137,14 @@ class IrBuilder {
     /** Allocates a stack slot of [type] and returns the pointer to it. */
     fun alloca(type: IrType): IrValue = instr(IrType.Ptr, "alloca ${type.llvmName()}")
 
+    /** Allocates a static stack slot in the function's entry block (safe inside loops). */
+    fun entryAlloca(type: IrType): IrValue {
+        val fn = requireFunction()
+        val name = fn.freshValue()
+        fn.blocks.first().instructions.add(0, "$name = alloca ${type.llvmName()}")
+        return IrValue(name, IrType.Ptr)
+    }
+
     /**
      * Emits one instruction and returns the SSA name of its result.
      *

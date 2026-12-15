@@ -55,6 +55,7 @@ internal var slotDirty: bool[8]
 internal var slotByteSize: uword[8]
 internal var slotStamp: uword[8]
 internal var lruClock: uword = 0
+private var reuHeapIrqMask: bool^CPU.I
 
 // --- Internal address & block helpers ---
 
@@ -234,6 +235,9 @@ fun reuHeapInit(): bool {
 // --- Allocation and deallocation ---
 
 fun reuAlloc(bytes: uword): udword {
+    val savedI: bool = reuHeapIrqMask
+    reuHeapIrqMask = true
+    defer { reuHeapIrqMask = savedI }
     if (!heapAvailable || bytes == 0) {
         return REU_NULL
     }
@@ -329,6 +333,9 @@ internal fun evictSlotHead(head: ubyte) {
 }
 
 fun reuFree(handle: udword): bool {
+    val savedI: bool = reuHeapIrqMask
+    reuHeapIrqMask = true
+    defer { reuHeapIrqMask = savedI }
     if (!heapAvailable || handle == REU_NULL) {
         return false
     }
@@ -360,6 +367,9 @@ fun reuFree(handle: udword): bool {
 // --- Cache pinning, unpinning, and flushing ---
 
 internal fun pinInternal(handle: udword, isWrite: bool): uword {
+    val savedI: bool = reuHeapIrqMask
+    reuHeapIrqMask = true
+    defer { reuHeapIrqMask = savedI }
     if (!heapAvailable || handle == REU_NULL) {
         return 0
     }
@@ -454,6 +464,9 @@ fun reuPinWrite(handle: udword): uword {
 }
 
 fun reuUnpin(handle: udword) {
+    val savedI: bool = reuHeapIrqMask
+    reuHeapIrqMask = true
+    defer { reuHeapIrqMask = savedI }
     if (handle == REU_NULL) {
         return
     }
@@ -464,6 +477,9 @@ fun reuUnpin(handle: udword) {
 }
 
 fun reuFlush(handle: udword) {
+    val savedI: bool = reuHeapIrqMask
+    reuHeapIrqMask = true
+    defer { reuHeapIrqMask = savedI }
     if (!heapAvailable || handle == REU_NULL) {
         return
     }
@@ -479,6 +495,9 @@ fun reuFlush(handle: udword) {
 }
 
 fun reuFlushAll() {
+    val savedI: bool = reuHeapIrqMask
+    reuHeapIrqMask = true
+    defer { reuHeapIrqMask = savedI }
     if (!heapAvailable) {
         return
     }

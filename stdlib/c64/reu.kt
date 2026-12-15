@@ -79,6 +79,8 @@ enum ReuAddressControl {
 // before the first call when the REU already holds data at the default.
 var reuScratch: udword = 0x000000
 
+private var reuIrqMask: bool^CPU.I
+
 // --- Helpers ---
 
 // Set the three REU base-address registers. The low 24 bits of reuAddr are
@@ -93,6 +95,9 @@ fun setReuAddress(reuAddr: udword) {
 // This is the primitive the named helpers use; it is also the way to run
 // ReuCommand.SWAP or ReuCommand.COMPARE.
 fun transfer(c64Addr: uword, reuAddr: udword, length: uword, command: ReuCommand) {
+    val savedI: bool = reuIrqMask
+    reuIrqMask = true
+    defer { reuIrqMask = savedI }
     asm("") // the DMA reads the caller's memory: finish those writes first
     reuAddressControl = ReuAddressControl.COUNT_BOTH
     reuC64Base = c64Addr
@@ -117,6 +122,9 @@ fun swapOut(c64Addr: uword, reuAddr: udword, length: uword) {
 // The value is staged in the REU at reuScratch, then the REU address is
 // fixed so every transfer cycle reads that same byte.
 fun fill(c64Addr: uword, length: uword, value: ubyte) {
+    val savedI: bool = reuIrqMask
+    reuIrqMask = true
+    defer { reuIrqMask = savedI }
     volatile var staged: ubyte = value
     transfer(addrOf(staged), reuScratch, 1, ReuCommand.STASH)
     setReuAddress(reuScratch)
@@ -134,6 +142,9 @@ fun fill(c64Addr: uword, length: uword, value: ubyte) {
 // Because the whole block reaches the REU before it is written back, the
 // ranges may overlap: this is also a safe move.
 fun copy(dest: uword, src: uword, length: uword) {
+    val savedI: bool = reuIrqMask
+    reuIrqMask = true
+    defer { reuIrqMask = savedI }
     transfer(src, reuScratch, length, ReuCommand.STASH)
     transfer(dest, reuScratch, length, ReuCommand.FETCH)
 }

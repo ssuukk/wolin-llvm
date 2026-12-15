@@ -66,7 +66,10 @@ import pl.qus.wolin.sema.arrayLength
  * Float and string constants that the [ExprEmitter] registers while the functions
  * are emitted join the same global section.
  */
-class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
+class ModuleEmitter(
+    private val b: IrBuilder = IrBuilder(),
+    private val stackInterp: Boolean = false,
+) {
 
     /** The name of the file's init function, set by [emitFile]. */
     var initFnName: String? = null
@@ -99,7 +102,7 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
         val stmt = StmtEmitter(b, structs, program.heapClosureRuntime)
         stmt.expr = ExprEmitter(
             b, stmt, constants, mangledPrefix, program.resolved, program.globals, structs,
-            program.vtables, program.traits, program.heapClosureRuntime,
+            program.vtables, program.traits, program.heapClosureRuntime, stackInterp,
         )
 
         emitGlobals(program, mangledPrefix, constants)

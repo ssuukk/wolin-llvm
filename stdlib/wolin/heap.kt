@@ -39,6 +39,7 @@ internal var heapEndAddr: uword = 0
 internal var freeHead: uword = 0
 internal var bytesUsedCount: uword = 0
 internal var bytesFreeCount: uword = 0
+private var heapIrqMask: bool^CPU.I
 
 internal inline fun rdByte(addr: uword): ubyte {
     var p: ubyte^addr
@@ -59,6 +60,9 @@ internal inline fun wrWord(addr: uword, value: uword) {
 }
 
 noinline fun heapInitRange(startAddr: uword, endAddr: uword): bool {
+    val savedI: bool = heapIrqMask
+    heapIrqMask = true
+    defer { heapIrqMask = savedI }
     heapInitialized = true
     heapAvail = false
     heapStartAddr = 0
@@ -102,6 +106,9 @@ fun heapInit(): bool {
 }
 
 noinline fun heapAlloc(bytes: uword): uword {
+    val savedI: bool = heapIrqMask
+    heapIrqMask = true
+    defer { heapIrqMask = savedI }
     if (!heapInitialized) {
         heapInit()
     }
@@ -164,6 +171,9 @@ internal noinline fun heapAllocZeroed(bytes: uword): uword {
 }
 
 noinline fun heapIsAllocated(ptr: uword): bool {
+    val savedI: bool = heapIrqMask
+    heapIrqMask = true
+    defer { heapIrqMask = savedI }
     if (!heapAvail || ptr < heapStartAddr + 2 || ptr >= heapEndAddr || (ptr & 1) != 0) {
         return false
     }
@@ -187,6 +197,9 @@ noinline fun heapIsAllocated(ptr: uword): bool {
 }
 
 noinline fun heapFree(ptr: uword) {
+    val savedI: bool = heapIrqMask
+    heapIrqMask = true
+    defer { heapIrqMask = savedI }
     if (!heapIsAllocated(ptr)) {
         return
     }
@@ -239,6 +252,9 @@ fun heapBytesUsed(): uword {
 }
 
 noinline fun heapLargestFreeBlock(): uword {
+    val savedI: bool = heapIrqMask
+    heapIrqMask = true
+    defer { heapIrqMask = savedI }
     var best: uword = 0
     var cur: uword = freeHead
     while (cur != 0) {
@@ -301,6 +317,9 @@ inline fun <T> heapWrite(addr: uword, body: (var view: T^) -> unit): bool {
 // --- Reference-counted shared blocks ---
 
 internal fun __rcRetain(handle: uword): uword {
+    val savedI: bool = heapIrqMask
+    heapIrqMask = true
+    defer { heapIrqMask = savedI }
     if (handle != 0) {
         val rc: uword = rdWord(handle)
         if (rc != 0xffff) {
@@ -311,6 +330,9 @@ internal fun __rcRetain(handle: uword): uword {
 }
 
 internal fun __rcRelease(handle: uword): bool {
+    val savedI: bool = heapIrqMask
+    heapIrqMask = true
+    defer { heapIrqMask = savedI }
     if (handle == 0) {
         return false
     }
@@ -362,6 +384,9 @@ internal fun __closureBoxAlloc(payloadBytes: uword): uword {
 }
 
 internal fun __closureBoxRetain(boxPtr: uword) {
+    val savedI: bool = heapIrqMask
+    heapIrqMask = true
+    defer { heapIrqMask = savedI }
     if (boxPtr != 0) {
         val rc: ubyte = rdByte(boxPtr)
         if (rc < 255) {
@@ -371,6 +396,9 @@ internal fun __closureBoxRetain(boxPtr: uword) {
 }
 
 internal fun __closureBoxRelease(boxPtr: uword) {
+    val savedI: bool = heapIrqMask
+    heapIrqMask = true
+    defer { heapIrqMask = savedI }
     if (boxPtr == 0) {
         return
     }
@@ -383,6 +411,9 @@ internal fun __closureBoxRelease(boxPtr: uword) {
 }
 
 internal noinline fun __closureFreeEnv(env: uword) {
+    val savedI: bool = heapIrqMask
+    heapIrqMask = true
+    defer { heapIrqMask = savedI }
     if (!heapIsAllocated(env)) {
         return
     }

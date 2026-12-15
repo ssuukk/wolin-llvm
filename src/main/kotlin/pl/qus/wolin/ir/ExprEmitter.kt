@@ -204,6 +204,8 @@ class ExprEmitter(
     private val traits: List<TraitDecl> = emptyList(),
     /** Runtime helpers for Phase 2B heap-boxed escaping closures, if linked. */
     private val heapClosureRuntime: HeapClosureRuntime? = null,
+    /** Allocate string interpolation buffers on the soft stack instead of static .bss. */
+    private val stackInterp: Boolean = false,
 ) {
     private val floatConsts = LinkedHashMap<String, String>()
     private val stringConsts = LinkedHashMap<String, String>()
@@ -744,6 +746,13 @@ class ExprEmitter(
     }
 
     private fun interpolationBuffer(e: StringTemplate): IrValue {
+        if (stackInterp) {
+            val slot = b.entryAlloca(IrType.Array(IrType.I8, 256))
+            return b.instr(
+                IrType.Ptr,
+                "getelementptr inbounds [256 x i8], ptr ${slot.name}, i32 0, i32 0",
+            )
+        }
         val global = interpBuffers.getOrPut(e) {
             val name = "@__wolin_interp_${nextInterp++}"
             constants += "$name = private global [256 x i8] zeroinitializer"

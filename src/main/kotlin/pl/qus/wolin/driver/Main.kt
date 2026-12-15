@@ -153,7 +153,7 @@ private fun run(opts: Options): Int {
     output.parent?.let { Files.createDirectories(it) }
     val outDir = output.parent ?: Path.of(".")
     if (opts.emitIr) {
-        val compiled = compileFiles(opts.inputs) ?: return 1
+        val compiled = compileFiles(opts.inputs, opts.stackInterp) ?: return 1
         writeIrFiles(compiled, outDir)
         return 0
     }
@@ -203,7 +203,7 @@ internal fun compileToPrgFile(
     os: Boolean = false,
     stackInterp: Boolean = os,
 ): List<Path>? {
-    val compiled = compileFiles(inputs) ?: return null
+    val compiled = compileFiles(inputs, stackInterp) ?: return null
     val llFiles = writeIrFiles(compiled, workDir)
     val linker = Linker(sdk)
     try {
@@ -292,7 +292,7 @@ internal fun compileToPrgFile(
  * through an import; each file is then emitted into its own module. Null on
  * failure.
  */
-private fun compileFiles(inputs: List<Path>): List<CompiledFile>? {
+private fun compileFiles(inputs: List<Path>, stackInterp: Boolean = false): List<CompiledFile>? {
     val sources = mutableListOf<SourceFile>()
     for (input in inputs) {
         val source = try {
@@ -310,16 +310,16 @@ private fun compileFiles(inputs: List<Path>): List<CompiledFile>? {
         System.err.println("error: $msg")
         return null
     }
-    return emitFiles(program)
+    return emitFiles(program, stackInterp)
 }
 
 /**
  * Emits one module per file from the whole-program view.
  */
-private fun emitFiles(program: Ast.Program): List<CompiledFile>? {
+private fun emitFiles(program: Ast.Program, stackInterp: Boolean = false): List<CompiledFile>? {
     val compiled = mutableListOf<CompiledFile>()
     for (scope in program.files) {
-        val moduleEmitter = ModuleEmitter()
+        val moduleEmitter = ModuleEmitter(stackInterp = stackInterp)
         val moduleIr = moduleEmitter.emitFile(
             Ast.Program(
                 globals = scope.globals,
