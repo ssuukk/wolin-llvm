@@ -6181,7 +6181,11 @@ class TypeChecker {
             moveOwnValue(arg)
         }
         if (param.type.kind == TypeKind.STRUCT && (param.isVar || param.isOut)) {
-            checkMutableStructArg(arg, param)
+            if (!(arg.type.kind == TypeKind.REU_OWN &&
+                    sameType(arg.type.elementType ?: Types.unit, param.type))
+            ) {
+                checkMutableStructArg(arg, param)
+            }
         } else if (param.isOut) {
             checkOutArgument(arg, param.type)
         }
@@ -6353,7 +6357,15 @@ class TypeChecker {
                 param.isView -> checkBorrowArg(argument, param)
                 param.type.kind == TypeKind.STRUCT -> {
                     val argumentType = checkExpr(argument, param.type, allowStruct = true)
-                    if (param.isVar || param.isOut) {
+                    if (argumentType.kind == TypeKind.REU_OWN) {
+                        if (argumentType.nullable) {
+                            throw SemaException("nullable own T must be checked for null before use")
+                        }
+                        if (!sameType(argumentType.elementType ?: Types.unit, param.type)) {
+                            throw SemaException("Attempt reassign ${param.type} $argumentType")
+                        }
+                        borrowedOwnerRoot(argument)?.let(ownership::borrow)
+                    } else if (param.isVar || param.isOut) {
                         checkMutableStructArg(argument, param)
                     } else if (!isAssignable(argumentType, param.type)) {
                         throw SemaException("Attempt reassign ${param.type} $argumentType")
@@ -6398,13 +6410,19 @@ class TypeChecker {
     private fun exactParamMatch(argumentType: WolinType, param: Param): Boolean =
         if (param.isView && argumentType.isOwnerType) {
             viewArgMatches(argumentType, param.type)
+        } else if (param.type.kind == TypeKind.STRUCT && argumentType.kind == TypeKind.REU_OWN) {
+            viewArgMatches(argumentType, param.type)
         } else {
             sameType(argumentType, param.type)
         }
 
     /** Contextual overload match, with `own T` auto-borrow for view parameters. */
-    private fun contextualParamMatch(argumentType: WolinType, param: Param): Boolean =
-        if (param.isView) viewArgMatches(argumentType, param.type) else isAssignable(argumentType, param.type)
+    private fun contextualParamMatch(argumentType: WolinType, param: Param): Boolean = when {
+        param.isView -> viewArgMatches(argumentType, param.type)
+        param.type.kind == TypeKind.STRUCT && argumentType.kind == TypeKind.REU_OWN ->
+            viewArgMatches(argumentType, param.type)
+        else -> isAssignable(argumentType, param.type)
+    }
 
     /** Whether [argumentType] may be borrowed by a view of [viewType]. */
     private fun viewArgMatches(argumentType: WolinType, viewType: WolinType): Boolean = when (argumentType.kind) {

@@ -214,6 +214,116 @@ class ExprEmitter(
     /** The function literals of this module, emitted after the functions. */
     internal val lambda = LambdaEmitter(b, stmt, prefix)
 
+    private data class ReuOwnerInfo(val root: VarRef, val handle: IrValue, val cleanup: OwnCleanup)
+    private data class ReuPinRequest(val cleanup: OwnCleanup, val handle: IrValue)
+    private val reuCallPinScopes = ArrayDeque<MutableList<ReuPinRequest>>()
+
+    private fun reuRootVar(expr: Expr): VarRef? = when (expr) {
+        is VarRef -> expr
+        is MemberAccess -> reuRootVar(expr.receiver)
+        is ArrayAccess -> reuRootVar(expr.array)
+        else -> null
+    }
+
+    private fun reuOwnerInfo(expr: Expr): ReuOwnerInfo? {
+        val root = reuRootVar(expr) ?: return null
+        val symbol = resolved[root] as? Symbol.DataSymbol ?: return null
+        if (symbol.type.kind != TypeKind.REU_OWN) return null
+        val storage = resolveVarStorageOrNull(root) as? VarStorage.Owned ?: return null
+        val cleanup = storage.cleanup ?: symbol.ownCleanup ?: return null
+        if (!cleanup.isReu) return null
+        val handle = loadVar(storage, IrType.I32)
+        return ReuOwnerInfo(root, handle, cleanup)
+    }
+
+    private fun emitReuUnpin(cleanup: OwnCleanup, handle: IrValue) {
+        val symbol = cleanup.unpinSymbol ?: error("REU owner cleanup has no unpin symbol")
+        stmt.dropUnpinSymbols += symbol
+        b.instr(IrType.Void, "call void @\"$symbol\"(i32 ${handle.name})")
+    }
+
+    private fun emitReuPin(
+        cleanup: OwnCleanup,
+        write: Boolean,
+        handle: IrValue,
+        record: Boolean,
+    ): IrValue {
+        val symbol = (if (write) cleanup.pinWriteSymbol else cleanup.pinReadSymbol)
+            ?: error("REU owner cleanup has no pin symbol")
+        stmt.dropPinSymbols += symbol
+        cleanup.unpinSymbol?.let { stmt.dropUnpinSymbols += it }
+        val ptr16 = b.instr(IrType.I16, "call i16 @\"$symbol\"(i32 ${handle.name})")
+        if (record) {
+            val scope = reuCallPinScopes.lastOrNull() ?: error("REU pin outside a call scope")
+            scope += ReuPinRequest(cleanup, handle)
+        }
+        return b.instr(IrType.Ptr, "inttoptr i16 ${ptr16.name} to ptr")
+    }
+
+    private fun withReuPin(
+        cleanup: OwnCleanup,
+        write: Boolean,
+        handle: IrValue,
+        body: (IrValue) -> IrValue,
+    ): IrValue {
+        val ptr = emitReuPin(cleanup, write, handle, record = false)
+        val result = body(ptr)
+        emitReuUnpin(cleanup, handle)
+        return result
+    }
+
+    private fun pinReuArgument(expr: Expr, write: Boolean): IrValue {
+        val info = reuOwnerInfo(expr)
+            ?: error("REU borrow argument is not a reuOwn variable")
+        return emitReuPin(info.cleanup, write, info.handle, record = true)
+    }
+
+    private fun <T> withReuCallPins(block: () -> T): T {
+        val pins = mutableListOf<ReuPinRequest>()
+        reuCallPinScopes.addLast(pins)
+        try {
+            val result = block()
+            for (pin in pins.asReversed()) emitReuUnpin(pin.cleanup, pin.handle)
+            return result
+        } finally {
+            reuCallPinScopes.removeLast()
+        }
+    }
+
+    private fun memberAddressWithRoot(e: MemberAccess, root: VarRef, rootPtr: IrValue): IrValue {
+        val owner = e.owner ?: throw error("Member access has no owner")
+        val offset = owner.fieldOffsets[e.name]
+            ?: throw error("Unknown field ${e.name} in ${owner.name}")
+        val base = when (val recv = e.receiver) {
+            root -> rootPtr
+            is MemberAccess -> {
+                val field = memberField(recv)
+                val addr = memberAddressWithRoot(recv, root, rootPtr)
+                if (field.type.kind == TypeKind.OWN) {
+                    b.instr(IrType.Ptr, "load ptr, ptr ${addr.name}")
+                } else {
+                    addr
+                }
+            }
+            else -> structBase(recv)
+        }
+        return b.instr(IrType.Ptr, "getelementptr i8, ptr ${base.name}, i16 $offset")
+    }
+
+    private fun pinnedMemberBase(expr: Expr, info: ReuOwnerInfo, ptr: IrValue): IrValue = when (expr) {
+        is VarRef -> ptr
+        is MemberAccess -> {
+            val field = memberField(expr)
+            val addr = memberAddressWithRoot(expr, info.root, ptr)
+            if (field.type.kind == TypeKind.OWN) {
+                b.instr(IrType.Ptr, "load ptr, ptr ${addr.name}")
+            } else {
+                addr
+            }
+        }
+        else -> throw error("Unsupported reuOwn receiver ${expr::class.simpleName}")
+    }
+
     fun emit(e: Expr): IrValue = when (e) {
         is IntLit -> IrValue(e.value.toString(), TypeMapper.ir(e.type))
         is BoolLit -> IrValue(e.value.toString(), TypeMapper.ir(e.type))
@@ -723,6 +833,15 @@ class ExprEmitter(
                     }
                 }
                 is MemberAccess -> {
+                    val reu = reuOwnerInfo(e.receiver)
+                    if (reu != null) {
+                        return withReuPin(reu.cleanup, true, reu.handle) { ptr ->
+                            val p = memberAddressWithRoot(e, reu.root, ptr)
+                            val handle = b.instr(handleTy, "load ${handleTy.llvmName()}, ptr ${p.name}")
+                            b.instr(IrType.Void, "store ${handleTy.llvmName()} ${zero.name}, ptr ${p.name}")
+                            handle
+                        }
+                    }
                     val p = memberAddress(e)
                     val handle = b.instr(handleTy, "load ${handleTy.llvmName()}, ptr ${p.name}")
                     b.instr(IrType.Void, "store ${handleTy.llvmName()} ${zero.name}, ptr ${p.name}")
@@ -1122,41 +1241,14 @@ class ExprEmitter(
 
             is MemberAccess -> {
                 val field = memberField(target)
-                if (a.type.kind == TypeKind.OWN) {
-                    check(a.op == "=") { "compound assignment is not defined for ${a.type}" }
-                    val p = memberAddress(target)
-                    val handle = emitMove(a.value)
-                    val cleanup = field.ownCleanup
-                        ?: error("Owner field ${target.name} has no cleanup")
-                    stmt.emitDropHandle(p, cleanup)
-                    b.instr(IrType.Void, "store ptr ${handle.name}, ptr ${p.name}")
-                    return handle
-                }
-                // A trait field is a cell: the assignment writes the data
-                // pointer and the vtable pointer into it, the same way a
-                // trait local and a trait array element are written.
-                if (a.type.kind == TypeKind.TRAIT || a.type.kind == TypeKind.FUNCTION) {
-                    check(a.op == "=") { "compound assignment is not defined for ${a.type}" }
-                    val cell = memberAddress(target)
-                    if (a.type.kind == TypeKind.FUNCTION) {
-                        storeClosureCell(cell, a.type, a.value)
-                    } else {
-                        storeTraitRef(cell, a.type, a.value)
+                val reu = reuOwnerInfo(target.receiver)
+                if (reu != null) {
+                    return withReuPin(reu.cleanup, true, reu.handle) { ptr ->
+                        val p = memberAddressWithRoot(target, reu.root, ptr)
+                        assignMemberAt(target, field, p, a)
                     }
-                    return cell
                 }
-                val ty = TypeMapper.ir(field.type)
-                val p = memberAddress(target)
-                val vol = if (isVolatileStorage(target)) "volatile " else ""
-                val v = fitTargetWidth(emit(a.value), a)
-                if (a.op == "=") {
-                    b.instr(IrType.Void, "store $vol${ty.llvmName()} ${v.name}, ptr ${p.name}")
-                    return v
-                }
-                val t = b.instr(ty, "load $vol${ty.llvmName()}, ptr ${p.name}")
-                val r = compoundResult(a, t, v)
-                b.instr(IrType.Void, "store $vol${ty.llvmName()} ${r.name}, ptr ${p.name}")
-                r
+                assignMemberAt(target, field, memberAddress(target), a)
             }
 
             else -> throw error("Invalid assignment target")
@@ -1168,6 +1260,43 @@ class ExprEmitter(
      * target [t] and the value [v]. `.=` clears the mask's bits: `and` the
      * target with the `NOT` of the mask.
      */
+    private fun assignMemberAt(target: MemberAccess, field: GlobalDecl, p: IrValue, a: Assign): IrValue {
+        if (a.type.isOwnerType) {
+            check(a.op == "=") { "compound assignment is not defined for ${a.type}" }
+            val handleTy = TypeMapper.ir(a.type)
+            val zero = if (handleTy == IrType.I32) "0" else "null"
+            val handle = emitMove(a.value)
+            val cleanup = field.ownCleanup
+                ?: error("Owner field ${target.name} has no cleanup")
+            stmt.emitDropHandle(p, cleanup)
+            b.instr(IrType.Void, "store ${handleTy.llvmName()} ${handle.name}, ptr ${p.name}")
+            return handle
+        }
+        // A trait field is a cell: the assignment writes the data
+        // pointer and the vtable pointer into it, the same way a
+        // trait local and a trait array element are written.
+        if (a.type.kind == TypeKind.TRAIT || a.type.kind == TypeKind.FUNCTION) {
+            check(a.op == "=") { "compound assignment is not defined for ${a.type}" }
+            if (a.type.kind == TypeKind.FUNCTION) {
+                storeClosureCell(p, a.type, a.value)
+            } else {
+                storeTraitRef(p, a.type, a.value)
+            }
+            return p
+        }
+        val ty = TypeMapper.ir(field.type)
+        val vol = if (isVolatileStorage(target)) "volatile " else ""
+        val v = fitTargetWidth(emit(a.value), a)
+        if (a.op == "=") {
+            b.instr(IrType.Void, "store $vol${ty.llvmName()} ${v.name}, ptr ${p.name}")
+            return v
+        }
+        val t = b.instr(ty, "load $vol${ty.llvmName()}, ptr ${p.name}")
+        val r = compoundResult(a, t, v)
+        b.instr(IrType.Void, "store $vol${ty.llvmName()} ${r.name}, ptr ${p.name}")
+        return r
+    }
+
     private fun compoundResult(a: Assign, t: IrValue, v: IrValue): IrValue {
         val ty = TypeMapper.ir(a.type)
         return when (a.op) {
@@ -1702,7 +1831,15 @@ class ExprEmitter(
         if (field.type.kind == TypeKind.STRUCT) {
             throw error("A struct value is not first class; access a field")
         }
+        val reu = reuOwnerInfo(e.receiver)
         val ty = TypeMapper.ir(field.type)
+        if (reu != null) {
+            return withReuPin(reu.cleanup, false, reu.handle) { ptr ->
+                val p = memberAddressWithRoot(e, reu.root, ptr)
+                val vol = if (isVolatileStorage(e)) "volatile " else ""
+                b.instr(ty, "load $vol${ty.llvmName()}, ptr ${p.name}")
+            }
+        }
         val p = memberAddress(e)
         val vol = if (isVolatileStorage(e)) "volatile " else ""
         return b.instr(ty, "load $vol${ty.llvmName()}, ptr ${p.name}")
@@ -1980,6 +2117,9 @@ class ExprEmitter(
         arg: Expr,
         isOut: Boolean = false,
         isBorrow: Boolean = false,
+        borrowWrite: Boolean = false,
+        structParam: Boolean = false,
+        structWrite: Boolean = false,
     ): IrValue {
         val traitTarget = call.argTraitTargets.getOrNull(index)
         if (traitTarget != null) {
@@ -1989,11 +2129,18 @@ class ExprEmitter(
             return cell
         }
         return when {
-            // A borrow passes the object's address, never a move. An owner
-            // evaluates to its handle; struct storage, a field, an element,
-            // and a dynamic view yield their address.
-            isBorrow -> if (arg.type.kind == TypeKind.OWN) emit(arg) else lvaluePtr(arg)
+            // A borrow passes the object's address, never a move. A heap owner
+            // evaluates to its handle; a REU owner is pinned for the call.
+            // Struct storage, a field, an element, and a dynamic view yield
+            // their address.
+            isBorrow -> when (arg.type.kind) {
+                TypeKind.OWN -> emit(arg)
+                TypeKind.REU_OWN -> pinReuArgument(arg, write = borrowWrite)
+                else -> lvaluePtr(arg)
+            }
             isOut -> lvaluePtr(arg)
+            structParam && arg.type.kind == TypeKind.REU_OWN ->
+                pinReuArgument(arg, write = structWrite)
             arg.type.kind == TypeKind.STRUCT -> structBase(arg)
             arg.type.isOwnerType -> emitMove(arg)
             else -> emit(arg)
@@ -2020,7 +2167,14 @@ class ExprEmitter(
         if (call.argMapping == null && call.defaultArgs.isEmpty()) {
             return call.args.mapIndexed { index, arg ->
                 val param = params?.getOrNull(index)
-                emitCallArg(call, index, arg, isOut = param?.isOut == true, isBorrow = param?.isView == true)
+                emitCallArg(
+                    call, index, arg,
+                    isOut = param?.isOut == true,
+                    isBorrow = param?.isView == true,
+                    borrowWrite = param?.isVar == true,
+                    structParam = param?.type?.kind == TypeKind.STRUCT,
+                    structWrite = param?.isVar == true || param?.isOut == true,
+                )
             }
         }
         val paramCount = params?.size ?: call.args.size
@@ -2035,6 +2189,9 @@ class ExprEmitter(
                 arg,
                 isOut = param?.isOut == true,
                 isBorrow = param?.isView == true,
+                borrowWrite = param?.isVar == true,
+                structParam = param?.type?.kind == TypeKind.STRUCT,
+                structWrite = param?.isVar == true || param?.isOut == true,
             )
         }
         if (call.defaultArgs.isNotEmpty() && params != null) {
@@ -2047,7 +2204,13 @@ class ExprEmitter(
             stmt.withDefaultEvalScope(call, receiver, initialBindings) {
                 for ((paramIdx, defExpr) in call.defaultArgs) {
                     val param = params[paramIdx]
-                    val value = emitCallArg(call, paramIdx, defExpr, isOut = false, isBorrow = false)
+                    val value = emitCallArg(
+                        call, paramIdx, defExpr,
+                        isOut = false,
+                        isBorrow = false,
+                        structParam = param?.type?.kind == TypeKind.STRUCT,
+                        structWrite = param?.isVar == true || param?.isOut == true,
+                    )
                     slotValues[paramIdx] = value
                     val name = call.defaultParamNames.getOrElse(paramIdx) { param.name }
                     stmt.vars.declare(name, paramStorageForDefault(param, value))
@@ -2106,6 +2269,9 @@ class ExprEmitter(
                     arg,
                     isOut = isOut,
                     isBorrow = param?.isView == true,
+                    borrowWrite = param?.isVar == true,
+                    structParam = param?.type?.kind == TypeKind.STRUCT,
+                    structWrite = param?.isVar == true || param?.isOut == true,
                 )
             }
         }
@@ -2121,7 +2287,13 @@ class ExprEmitter(
                     if (defExpr is FunctionLit && defExpr.isInlined) {
                         forwardedLambdas[paramIdx] = stmt.bindDefaultInlinedLambda(defExpr, param.type.paramModes)
                     } else {
-                        val value = emitCallArg(call, paramIdx, defExpr, isOut = false, isBorrow = false)
+                        val value = emitCallArg(
+                            call, paramIdx, defExpr,
+                            isOut = false,
+                            isBorrow = false,
+                            structParam = param?.type?.kind == TypeKind.STRUCT,
+                            structWrite = param?.isVar == true || param?.isOut == true,
+                        )
                         valueArgs[paramIdx] = value
                         val name = call.defaultParamNames.getOrElse(paramIdx) { param.name }
                         stmt.vars.declare(name, paramStorageForDefault(param, value))
@@ -2132,7 +2304,9 @@ class ExprEmitter(
         return stmt.emitInlinedCall(call, fn, valueArgs, lambdaArgs, forwardedLambdas, receiverValue = receiverValue)
     }
 
-    private fun emitCall(e: Call): IrValue {
+    private fun emitCall(e: Call): IrValue = withReuCallPins { emitCallInner(e) }
+
+    private fun emitCallInner(e: Call): IrValue {
         e.inlinedCallee?.let { inlined ->
             return emitInlinedHigherOrderCall(e, inlined)
         }
@@ -2166,7 +2340,13 @@ class ExprEmitter(
         val method = e.resolvedMethod
         if (method != null) {
             val member = e.callee as? MemberAccess ?: throw error("Method call without a receiver")
-            val self = structBase(member.receiver)
+            val reu = reuOwnerInfo(member.receiver)
+            val self = if (reu != null) {
+                val ptr = emitReuPin(reu.cleanup, true, reu.handle, record = true)
+                pinnedMemberBase(member.receiver, reu, ptr)
+            } else {
+                structBase(member.receiver)
+            }
             val receiverForDefault = if (method.traitName == null) self else null
             val args = listOf(self) + emitCallArgsInParamOrder(e, method.params, receiver = receiverForDefault)
             return callWithResult(e, Mangler.methodSymbol(e.methodPrefix, method), args)

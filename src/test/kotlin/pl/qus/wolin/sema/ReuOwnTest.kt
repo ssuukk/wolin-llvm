@@ -318,6 +318,22 @@ class ReuOwnTest {
         """), "reuOwn T cannot be used as a trait value")
     }
 
+
+    @Test fun `reuOwn temporary dereference and un-narrowed borrow are rejected`() {
+        rejects(program("""
+            fun main() {
+                val x: ubyte = mk().hp
+                while (true) {}
+            }
+        """), "own T must be bound to a local variable")
+        rejects(program("""
+            fun bad(e: reuOwn E?): ubyte {
+                return hpOf(e)
+            }
+            fun main() {}
+        """), "nullable own T must be checked for null before use")
+    }
+
     private fun rejectsProgram(files: List<SourceFile>, fragment: String) {
         val e = assertThrows<SemaException> { ProgramBuilder().build(files) }
         assertTrue(e.message!!.contains(fragment), "expected message to contain '$fragment', got: ${e.message}")
