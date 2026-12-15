@@ -50,6 +50,14 @@ noinline fun heavy(x: ubyte): ubyte { return x * 3 }
   contained owners at its scope exit. A `var` struct parameter may assign or
   replace owner fields (dropping the old handle); moving out of an owner field
   through a read-only struct parameter is rejected.
+- `own T?` is accepted as a parameter or return type. Passing or returning an
+  owner moves the handle and zeroes the source, including when widening
+  `own T` to `own T?`. `null` matches an `own T?` parameter only during
+  contextual overload matching; comparing or passing an un-narrowed nullable
+  owner where `own T` is required is rejected (`nullable own T must be checked
+  for null before use`). Nullable owners may be narrowed inside the callee with
+  `if (e != null)` and default parameters (`e: own T? = null`) work like other
+  parameter defaults.
 - A capturing closure that captures a `T^` view cannot escape its borrow
   scope, and `this` cannot be captured by a non-inlined escaping closure.
 - `sizeOf<T>()` and `sizeOf(expr)` yield a compile-time `uword` byte size
@@ -124,7 +132,7 @@ noinline fun heavy(x: ubyte): ubyte { return x * 3 }
   splicing, generics (`fun <T : Trait> T.f()`), default parameters, named
   arguments, and overloading. They cannot be declared inside `trait`/`impl`
   bodies or combined with `external`, `interrupt`, `naked`, fixed addresses,
-  `unit`, `own T`, or `T^` receivers.
+  `unit`, `own T`, `own T?`, or `T^` receivers.
 
 Two distinct function-value forms exist:
 

@@ -85,6 +85,20 @@ fun replaced(): ubyte {
     return e.hp
 }
 
+// Recoverable allocation: heapTryNew returns own Entity? and skips the body
+// when the heap cannot allocate. Narrowing makes the owner usable after the check.
+fun trySpawn(id: ubyte): ubyte {
+    val e: own Entity? = heapTryNew<Entity> { v ->
+        v.id = id
+        v.hp = 65
+    }
+    if (e == null) {
+        return 0
+    }
+    damage(e, 5)
+    return e.hp
+}
+
 // Owning struct field: replacement drops the old child, move-out clears the field.
 fun fieldLifecycle(): ubyte {
     var h: Holder
@@ -115,6 +129,7 @@ fun main() {
     val loopTotal: ubyte = scan()
     val movedHp: ubyte = moved()
     val replacedHp: ubyte = replaced()
+    val tryHp: ubyte = trySpawn(12)
     val fieldHp: ubyte = fieldLifecycle()
     val arrayHp: ubyte = arrayLifecycle()
 
@@ -122,6 +137,7 @@ fun main() {
     printAt(3, 0, "LOOP TOTAL: ${loopTotal}", Color.YELLOW)
     printAt(4, 0, "MOVED HP: ${movedHp}", Color.YELLOW)
     printAt(5, 0, "REASSIGNED HP: ${replacedHp}", Color.YELLOW)
+    printAt(7, 0, "TRY NEW HP: ${tryHp}", Color.YELLOW)
     printAt(11, 0, "FIELD HP: ${fieldHp}", Color.YELLOW)
     printAt(12, 0, "ARRAY HP: ${arrayHp}", Color.YELLOW)
 

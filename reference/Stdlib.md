@@ -166,13 +166,17 @@ and `util/screen_code.kt`.
   uninitialised payload bytes. `heapAllocFor<T>()` and `heapNew<T>` use the
   internal `heapAllocZeroed` helper and therefore return a zeroed block (so
   `own` fields start null before any body/assignment runs). Generic helpers
-  `heapAllocFor<T>()`, `heapNew<T> { v -> … }`, `heapRead<T>(addr) { … }`
-  and `heapWrite<T>(addr) { … }` are `inline fun`s with no call overhead.
-  `heapNew<T>` returns `own T`; a failed allocation returns a zero owner whose
-  drop is a no-op. The file also declares the `Drop` trait, the `internal
-  __ownFromUword<T>` bridge, and the compiler's `internal` heap-closure ABI
-  (`__closureAllocEnv`, `__closureFreeEnv`, `__closureBoxAlloc`,
-  `__closureBoxRetain`, `__closureBoxRelease`).
+  `heapAllocFor<T>()`, `heapNew<T> { v -> … }`, `heapTryNew<T> { v -> … }`,
+  `heapRead<T>(addr) { … }` and `heapWrite<T>(addr) { … }` are `inline fun`s
+  with no call overhead. `heapNew<T>` returns `own T`; a failed allocation
+  returns a zero owner whose drop is a no-op, and dereferencing it is
+  unrecoverable. `heapTryNew<T>` returns `own T?`; on OOM it returns `null`
+  without running the body, so the caller can handle failure with `== null` /
+  `!= null`. `heapAllocFor<T>()` returns a raw `uword` (zero on failure). The
+  file also declares the `Drop` trait, the `internal __ownFromUword<T>`
+  bridge, and the compiler's `internal` heap-closure ABI (`__closureAllocEnv`,
+  `__closureFreeEnv`, `__closureBoxAlloc`, `__closureBoxRetain`,
+  `__closureBoxRelease`).
 
 - `reu_heap.kt` (requires `c64/reu.kt`) — 24-bit REU heap allocator and
   C64 RAM cache manager for 128 KiB–16 MiB REUs. `reuHeapInit(): bool`

@@ -43,7 +43,8 @@ fun main() {
 
 - `own T` is a scalar type stored in a 2-byte slot. `T` must be a struct with
   a visible `impl T : Drop`; scalars, traits, slices, type parameters, nested
-  `own own T`, `own T?`, and an explicit fixed/CPU address are rejected.
+  `own own T`, and an explicit fixed/CPU address are rejected. `own T?` is the
+  nullable form described below.
 - `own` binds to the element type: `own T[N]` is an array of `N` owner
   handles, and `own T[ubyte, 4]` is the same with an explicit index type and
   length. Owning an array (`own` of an array) cannot be spelled.
@@ -59,6 +60,8 @@ fun main() {
   stored, or passed to a `uword` parameter, and there is no implicit
   conversion between `own T` and `uword`.
 - `heapNew<T> { v -> ... }` returns `own T` from a zeroed block.
+  `heapTryNew<T> { v -> ... }` returns `own T?`, returns `null` and skips the
+  body on allocation failure, and otherwise runs the body on a zeroed block.
   `heapAllocFor<T>()` also returns a zeroed block; plain `heapAlloc` is
   unzeroed. `__ownFromUword<T>(addr)` is the package-private bridge from a raw
   address to an owner; it is callable only from package `wolin`.
@@ -96,6 +99,40 @@ fun main() {
   non-inlined closures, or non-inlined function types. A `T^expr` dynamic view
   of an owning struct (as used inside `heapNew`/`heapRead`/`heapWrite`) is a
   borrow view and registers no automatic cleanup.
+
+**Nullable owners (`own T?`):**
+
+- `own T?` is the nullable form of an owning handle. Together with `own T`, it
+  is allowed only as a local variable, parameter, or return type; nullable
+  owners in struct fields, arrays, globals, fixed/CPU/volatile storage,
+  slices, `const`, trait values, interrupt handlers, non-inlined closures, or
+  non-inlined function types are rejected
+  (`own T? is only allowed as a local variable, parameter, or return type`).
+  Other types cannot be nullable (`Only own T can be nullable`).
+- `own T` widens to `own T?` in initializers, arguments, assignments, and
+  returns. `null` is valid only where `own T?` is expected; a nullable local
+  still requires an initializer.
+- Use `== null` / `!= null` with either operand order to test a nullable
+  owner. The tested value must be a named local or parameter, not a temporary
+  (`nullable owner must be bound to a local variable before checking`).
+  Comparing two owners, or comparing non-null `own T` with `null`, is still
+  rejected.
+- **Flow narrowing:** after `if (e != null)`, `if (e == null) { ... } else`
+  and guards (`while`, `when`, `&&`, `||`), a named nullable owner is treated
+  as non-null where the check proves it. Early `return`/`break`/`continue`/
+  `return@` also narrow the following statements. Assigning `null` or an
+  un-narrowed nullable owner clears the fact; assigning a non-null `own T`
+  sets it. Mutations inside loops, `defer`, and inlined lambdas conservatively
+  clear facts for touched symbols after those constructs.
+- Dereferencing (`e.hp`, `e.method()`), auto-borrowing (`e` to `T^`/`var T^`),
+  moving into an `own T` binding/parameter/return, or passing an un-narrowed
+  nullable owner where `own T` is required is rejected
+  (`nullable own T must be checked for null before use`). Moving an
+  un-narrowed `own T?` into another `own T?` context is allowed and zeroes the
+  source handle; moving a narrowed owner works like an `own T` move.
+- Drop cleanup is the same null-safe path as `own T`: a null handle skips
+  `T.drop()` and `heapFree`. Moving out, reassigning, or assigning `null`
+  zeroes the moved source and drops the old non-null handle first.
 
 **Moves:**
 
@@ -193,12 +230,14 @@ fun main() {
 
 **Allocation failure:**
 
-- `own T` cannot be null in the type system. If `heapNew` cannot allocate, it
-  returns an owner whose handle is `0`. v1 treats this as unrecoverable:
-  dereferencing the handle faults, while leaving scope is harmless because the
-  drop's null test skips both the `drop` call and `heapFree`. Recoverable OOM
-  would require a future `own T?`.
+- `heapNew<T>` still returns a non-null `own T`. If it cannot allocate, the
+  handle is `0`; treating that as a valid owner is unrecoverable: dereferencing
+  faults, while leaving scope is harmless because the drop's null test skips
+  both the `drop` call and `heapFree`.
+- Use `heapTryNew<T> { ... }` to get `own T?` and handle failure explicitly:
+  `null` means allocation failed, the body was not run, and no drop/free is
+  needed. `heapAllocFor<T>()` still returns a raw `uword` (zero on failure).
 
 See `../examples/own.kt` for early-return and loop-break cleanup, a mutable
-borrow, moves, reassignment, owner fields and arrays, and the final
-`heapBytesUsed() == 0` check.
+borrow, moves, reassignment, owner fields and arrays, nullable allocation with
+`heapTryNew`, and the final `heapBytesUsed() == 0` check.
