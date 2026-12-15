@@ -36,7 +36,14 @@ Errors are `SemaException`s with a message that names the problem:
 | `Struct X has no method Y` | a method-style call whose name is not implemented for `X` |
 | `Unknown trait X` | an `impl X : Y` naming no visible trait |
 | `Trait X has no method Y` | a call on a trait value naming no trait method |
-| `Struct X does not implement trait Y` | returning or assigning a struct that does not implement the trait |
+| `Type test requires a trait value, not X` | left operand of `is` / `!is` is not a trait value |
+| `Type cast requires a trait value, not X` | left operand of `as` is not a trait value |
+| `Type test target must be a trait or struct, not X` | right side of `is` / `!is` is not a trait or struct |
+| `Type cast target must be a trait or struct, not X` | right side of `as` is not a trait or struct |
+| `Downcast from trait T to trait U is not supported` | a trait test/cast targeting a subtrait of the source trait |
+| `Trait U is not a supertrait of T` | a trait test/cast targeting an unrelated trait |
+| `Safe cast 'as?' is not supported (use 'is' and 'as')` | `as?` cast |
+| `Struct X does not implement trait Y` | returning, assigning, or downcasting to a struct that does not implement the trait |
 | `Impl of trait X for Y is missing method Z` | a required trait method has no implementation |
 | `Method X does not match trait Y` | the implementation's parameter or return types differ |
 | `Trait X does not declare method Y` | an extra method in a trait impl |

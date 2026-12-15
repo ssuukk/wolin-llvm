@@ -597,4 +597,35 @@ class TraitTest {
         assertEquals(20, bytes[1].toInt() and 0xFF)
         assertEquals(11, bytes[2].toInt() and 0xFF) // 5 + 3 + 1 + 2
     }
+
+    @Test fun `a trait downcast checks concrete types and reads and writes cast fields`() {
+        val bytes = runProgram(
+            """
+            trait Shape { fun area(): ubyte }
+            struct Rect { var w: ubyte; var h: ubyte }
+            impl Rect : Shape { fun area(): ubyte { return this.w * this.h } }
+            struct Square { var side: ubyte }
+            impl Square : Shape { fun area(): ubyte { return this.side * this.side } }
+            var r: Rect
+            var sq: Square
+            fun main() {
+                r.w = 3
+                r.h = 4
+                sq.side = 5
+                var a: Shape = r
+                var b: Shape = sq
+                var out: ubyte^0x400 = 0
+                if (a is Rect) {
+                    (a as Rect).w = 7
+                }
+                out = (a as Rect).area()
+                if (b !is Rect) {
+                    out = out + (b as Square).side
+                }
+                while (true) {}
+            }
+            """
+        )
+        assertEquals(33, bytes[0].toInt() and 0xFF) // 7 * 4 + 5
+    }
 }

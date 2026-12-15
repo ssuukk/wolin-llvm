@@ -23,11 +23,12 @@ catalogue in `UnsupportedTest`, and a code audit of 2026-11-15.
 - [x] **Nullable owners (`own T?`)** — recoverable OOM via `heapTryNew<T>`,
       null checks, and flow narrowing. Allowed only as locals, parameters, or
       returns; `heapNew` still returns a zero `own T` and is unrecoverable.
+- [x] **Downcasting** — `is` / `!is` / `as` on trait values. Struct checks
+      compare the cell's vtable pointer with the static `(struct, trait)`
+      vtable symbol; `as S` faults with `brk` on mismatch and yields a
+      non-owning struct view. Same-trait and supertrait targets are static;
+      subtrait downcasts and `as?` are rejected.
 
-- [ ] **Downcasting** — `as` / `is` on trait values. The grammar already
-      parses both; the analyser rejects them. Needs a runtime type identity;
-      the vtable address is the cheapest one available. Depends on the
-      vtable shape the hierarchy item settles.
 - [ ] **Associated types and constants** — `trait S { type Item }` and
       `trait S { const val K: ubyte }`. Independent of the items above.
 

@@ -108,8 +108,9 @@ fun main() {
   declare `volatile struct Name { ... }` so all field accesses — including
   `this` inside `impl` methods and `val` read-only registers — emit LLVM
   `volatile`.
-- Not supported: trait bounds or generics, downcasting,
-  methods on arrays or scalars, and methods that return a struct.
+- Not supported: trait bounds or generics, methods on arrays or scalars, and
+  methods that return a struct. Concrete-struct downcasting is supported; see
+  *Downcasting* below.
 
 ### Trait methods on a concrete receiver
 
@@ -145,10 +146,40 @@ A bounded type parameter (`fun <T : Shape>`) keeps that static resolution
 inside a generic body when the argument is a struct; an unbounded `T` has no
 methods at all. See *Generic functions* in `Functions.md`.
 
-There is no downcast syntax: a trait value carries only a data pointer and a
-vtable pointer, and the language has no runtime type information to check a
-conversion to a subtrait or to a struct. The struct→trait and
-subtrait→supertrait conversions are static and cannot fail.
+### Downcasting
+
+A trait value can be checked and cast back to a concrete struct that
+implements the trait:
+
+```kotlin
+if (shapes[0] is Rect) {
+    var w: ubyte = (shapes[0] as Rect).w
+}
+if (shapes[1] !is Rect) {
+    var side: ubyte = (shapes[1] as Square).side
+}
+```
+
+- `s is S` and `s !is S` return `bool`. The check compares the trait cell's
+  vtable pointer with the static `(S, T)` vtable symbol
+  `@"vt.<prefix>.<S>.<T>"` for the source trait `T`. This also works when the
+  value was upcast through a supertrait: the cell already holds the `(S, T)`
+  vtable for the trait's static type.
+- `s as S` performs the same check. On mismatch it faults (`brk`); there is no
+  exception mechanism and no fallback value. On success it yields an `S`
+  struct view backed by the trait cell's data pointer.
+- The struct view is non-owning and does not copy or drop `S`. It can be used
+  for field reads and writes, method calls, and read-only struct parameters.
+  Structs are not first class, so the view cannot be stored in a variable,
+  returned, or assigned as a struct value.
+- A trait target is allowed only for the same trait (`s as T` is identity) or
+  a supertrait (`s as U` upcasts through the existing supertrait vtable slot
+  into a fresh trait cell). Downcasting to a subtrait is rejected
+  (`Downcast from trait T to trait U is not supported`), as is an unrelated
+  trait target.
+- `as?` is rejected (`Safe cast 'as?' is not supported (use 'is' and 'as')`).
+  General nullable trait/struct types do not exist, so check with `is` first.
+  There are no smart casts and no `when` type-test entries.
 
 ### Trait values
 

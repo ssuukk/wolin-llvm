@@ -131,5 +131,15 @@ fun main() {
     var held: Shape = holders[0].held()
     println("held=${held.name()} ${held.area()}")
 
+    // Downcasting compares the trait cell's vtable with the concrete
+    // struct's static vtable symbol. `as` yields a non-owning struct view
+    // usable for fields and methods.
+    if (shapes[0] is Rect) {
+        println("rect width=${(shapes[0] as Rect).w}")
+    }
+    if (shapes[1] !is Rect) {
+        println("square side=${(shapes[1] as Square).side}")
+    }
+
     while (true) {}
 }
