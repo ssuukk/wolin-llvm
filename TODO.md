@@ -7,29 +7,6 @@ gaps moved from the code audit (2026-11-15).
 Sources: spec §3 (v1 non-goals), §12 (out of scope), the diagnostic
 catalogue in `UnsupportedTest`, and a code audit of 2026-11-15.
 
-## References and owners
-
-- [x] **Reference counting (`Rc<T>`)** — shared ownership as a separate
-      copyable handle for the cases a single owner cannot express, via
-      `rcNew`/`rcTryNew`, automatic retain/release, nullable `Rc<T>?`, `var`
-      struct fields and local arrays. Cycles are not collected and leak.
-- [x] **`own T` in struct fields and arrays** — move-only outer structs,
-      including drop recursion for nested owners. `own` now also lives in
-      `var` struct fields and local arrays; globals and recursive ownership
-      are rejected.
-- [x] **REU-backed owners (`reuOwn T`)** — ownership for
-      `stdlib/wolin/reu_heap.kt` objects via `reuNew`/`reuTryNew`, with implicit
-      pin/unpin on access and borrow and nullable `reuOwn T?`. Allowed only as
-      locals, parameters, or returns; `reuAlloc` still returns `udword`.
-- [x] **Nullable owners (`own T?`)** — recoverable OOM via `heapTryNew<T>`,
-      null checks, and flow narrowing. Allowed only as locals, parameters, or
-      returns; `heapNew` still returns a zero `own T` and is unrecoverable.
-- [x] **Downcasting** — `is` / `!is` / `as` on trait values. Struct checks
-      compare the cell's vtable pointer with the static `(struct, trait)`
-      vtable symbol; `as S` faults with `brk` on mismatch and yields a
-      non-owning struct view. Same-trait and supertrait targets are static;
-      subtrait downcasts and `as?` are rejected.
-
 ## Others
 
 - [ ] **Associated types and constants** — `trait S { type Item }` and
