@@ -857,4 +857,165 @@ class OwnRunTest {
         assertEquals(1, bytes[5], "the normal owner drops once")
         assertEquals(0, bytes[6] or (bytes[7] shl 8), "the normal heap is empty after the drop")
     }
+
+    @Test fun `heapTryNew returns null on OOM without running the body and recovers on 6502`() {
+        val mem = runProgram("""
+            package app
+            import wolin.*
+
+            var arena: ubyte[16]
+            var out: ubyte[16]^0x0400
+            var drops: ubyte = 0
+            var bodyRuns: ubyte = 0
+
+            struct Big { var raw: ubyte[64] }
+            impl Big : Drop { fun drop() { drops++ } }
+
+            fun tinyTry(): ubyte {
+                val base: uword = addrOf(arena)
+                heapInitRange(base, base + 16)
+                val e: own Big? = heapTryNew<Big> { v ->
+                    bodyRuns++
+                    v.raw[0] = 0x5a
+                }
+                if (e == null) { return 1 }
+                return 0
+            }
+
+            fun normalTry(): ubyte {
+                heapInit()
+                val e: own Big? = heapTryNew<Big> { v -> v.raw[0] = 0x66 }
+                if (e == null) { return 0 }
+                return e.raw[0]
+            }
+
+            fun main() {
+                out[0] = tinyTry()
+                out[1] = bodyRuns
+                out[2] = drops
+                out[3] = heapBytesUsed().lo
+                out[4] = heapBytesUsed().hi
+                out[5] = normalTry()
+                out[6] = drops
+                out[7] = heapBytesUsed().lo
+                out[8] = heapBytesUsed().hi
+                out[9] = 0x51
+                while (true) {}
+            }
+        """.trimIndent())
+
+        val bytes = mem.take(12).map { it.toInt() and 0xff }
+        assertEquals(0x51, bytes[9], "mem=$bytes")
+        assertEquals(1, bytes[0], "heapTryNew reports null on OOM")
+        assertEquals(0, bytes[1], "the lambda body is skipped on OOM")
+        assertEquals(0, bytes[2], "a null owner has nothing to drop")
+        assertEquals(0, bytes[3] or (bytes[4] shl 8), "tiny arena has no used bytes")
+        assertEquals(0x66, bytes[5], "normal heapTryNew returns the assigned value")
+        assertEquals(1, bytes[6], "the successful nullable owner drops once")
+        assertEquals(0, bytes[7] or (bytes[8] shl 8), "the normal heap is empty after the drop")
+    }
+
+    @Test fun `nullable locals recover from OOM, narrow, move, and clear on 6502`() {
+        val mem = runProgram("""
+            package app
+            import wolin.*
+
+            var out: ubyte[16]^0x0400
+            var drops: ubyte = 0
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() { drops++ } }
+
+            fun make(hp: ubyte): own E { return heapNew<E> { v -> v.hp = hp } }
+
+            fun recover(): ubyte {
+                val e: own E? = heapTryNew<E> { v -> v.hp = 40 }
+                if (e == null) { return 0 }
+                e.hp -= 10
+                val c: own E = e
+                return c.hp
+            }
+
+            fun clearAfterAssign(): ubyte {
+                var e: own E? = null
+                e = make(70)
+                e = null
+                return 0
+            }
+
+            fun main() {
+                out[0] = recover()
+                out[1] = drops
+                out[2] = clearAfterAssign()
+                out[3] = drops
+                out[4] = heapBytesUsed().lo
+                out[5] = heapBytesUsed().hi
+                out[6] = 0x2d
+                while (true) {}
+            }
+        """.trimIndent())
+
+        val bytes = mem.take(8).map { it.toInt() and 0xff }
+        assertEquals(0x2d, bytes[6], "mem=$bytes")
+        assertEquals(30, bytes[0], "narrowed nullable mutation and move work")
+        assertEquals(1, bytes[1], "the moved-out owner drops once")
+        assertEquals(0, bytes[2], "clearAfterAssign returns")
+        assertEquals(2, bytes[3], "assigning null drops the old object")
+        assertEquals(0, bytes[4] or (bytes[5] shl 8), "heap is empty after nullable cleanup")
+    }
+
+    @Test fun `nullable parameters returns and delegating moves run on 6502`() {
+        val mem = runProgram("""
+            package app
+            import wolin.*
+
+            var out: ubyte[16]^0x0400
+            var drops: ubyte = 0
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() { drops++ } }
+
+            fun make(hp: ubyte): own E { return heapNew<E> { v -> v.hp = hp } }
+
+            fun take(e: own E?): ubyte {
+                if (e == null) { return 0 }
+                return e.hp
+            }
+
+            fun giveNull(): own E? { return null }
+            fun giveOwn(): own E? { return make(60) }
+
+            fun moveIt(): ubyte {
+                val a: own E? = make(50)
+                val b: own E? = a
+                return take(b)
+            }
+
+            fun main() {
+                out[0] = take(null)
+                out[1] = drops
+                val n: own E? = giveNull()
+                out[2] = drops
+                out[3] = take(giveOwn())
+                out[4] = drops
+                out[5] = moveIt()
+                out[6] = drops
+                out[7] = heapBytesUsed().lo
+                out[8] = heapBytesUsed().hi
+                out[9] = 0x69
+                while (true) {}
+            }
+        """.trimIndent())
+
+        val bytes = mem.take(12).map { it.toInt() and 0xff }
+        assertEquals(0x69, bytes[9], "mem=$bytes")
+        assertEquals(0, bytes[0], "null parameter returns zero")
+        assertEquals(0, bytes[1], "null parameter has no drop")
+        assertEquals(0, bytes[2], "null return has no drop")
+        assertEquals(60, bytes[3], "non-null nullable return works")
+        assertEquals(1, bytes[4], "parameter owner drops after the call")
+        assertEquals(50, bytes[5], "delegating nullable move keeps the value")
+        assertEquals(2, bytes[6], "moved nullable owner drops once")
+        assertEquals(0, bytes[7] or (bytes[8] shl 8), "heap is empty after nullable calls")
+    }
 }
