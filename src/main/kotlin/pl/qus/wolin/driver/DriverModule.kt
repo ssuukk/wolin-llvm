@@ -4,6 +4,7 @@ import pl.qus.wolin.ir.InterpRuntime
 import pl.qus.wolin.ir.IrBuilder
 import pl.qus.wolin.ir.IrType
 import pl.qus.wolin.ir.IrValue
+import pl.qus.wolin.ir.OsSwitchRuntime
 
 /**
  * One input file, compiled.
@@ -95,7 +96,12 @@ class DriverModule(private val b: IrBuilder) {
                 add(linkerSymGetter("wolin.os.kernel.__osStackTop", "__stack"))
             }
         }.joinToString("\n\n")
-        val body = listOf(runtime, linkerIntrinsics, declares.joinToString("\n"), b.render())
+        val osSwitchRuntime = if (OsSwitchRuntime.TRIGGER_SYMBOL in externals) {
+            OsSwitchRuntime.emit()
+        } else {
+            ""
+        }
+        val body = listOf(runtime, linkerIntrinsics, osSwitchRuntime, declares.joinToString("\n"), b.render())
             .filter { it.isNotEmpty() }
             .joinToString("\n\n")
         return "target triple = \"mos-c64\"\n\n" + body
