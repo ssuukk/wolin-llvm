@@ -216,24 +216,24 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
         // A drop calls the `T.drop` impl and `heapFree` directly. When either
         // lives in another module, this one declares it; `heapFree` is never
         // reached through a VarRef, so the foreign-declaration scan misses it.
+        // REU pin/unpin/free may already be declared from call-site scanning.
         fun localSymbol(symbol: String): Boolean =
             if (mangledPrefix.isEmpty()) !symbol.contains('.')
             else symbol.startsWith("$mangledPrefix.")
-        stmt.dropMethodSymbols.filterNot(::localSymbol).forEach { symbol ->
-            constants += "declare void @\"$symbol\"(ptr)"
+        val declaredSymbols = constants
+            .filter { it.startsWith("declare ") }
+            .mapNotNull { Regex("@\"([^\"]+)\"").find(it)?.groupValues?.get(1) }
+            .toMutableSet()
+        fun declareOnce(symbol: String, ret: String, args: String) {
+            if (!localSymbol(symbol) && declaredSymbols.add(symbol)) {
+                constants += "declare $ret @\"$symbol\"($args)"
+            }
         }
-        stmt.dropFreeSymbols.filterNot(::localSymbol).forEach { symbol ->
-            constants += "declare void @\"$symbol\"(i16)"
-        }
-        stmt.dropPinSymbols.filterNot(::localSymbol).forEach { symbol ->
-            constants += "declare i16 @\"$symbol\"(i32)"
-        }
-        stmt.dropUnpinSymbols.filterNot(::localSymbol).forEach { symbol ->
-            constants += "declare void @\"$symbol\"(i32)"
-        }
-        stmt.dropReuFreeSymbols.filterNot(::localSymbol).forEach { symbol ->
-            constants += "declare i1 @\"$symbol\"(i32)"
-        }
+        stmt.dropMethodSymbols.forEach { declareOnce(it, "void", "ptr") }
+        stmt.dropFreeSymbols.forEach { declareOnce(it, "void", "i16") }
+        stmt.dropPinSymbols.forEach { declareOnce(it, "i16", "i32") }
+        stmt.dropUnpinSymbols.forEach { declareOnce(it, "void", "i32") }
+        stmt.dropReuFreeSymbols.forEach { declareOnce(it, "i1", "i32") }
 
         usedInterpHelpers = stmt.expr.usedInterpHelpers.toSet()
         usesFloatInterpolation = stmt.expr.usesFloatInterpolation
