@@ -20,6 +20,8 @@ import c64.reu.*
 
 const val REU_NULL: udword = 0
 const val REU_BLOCK_SIZE: uword = 256
+
+internal external fun <T> __reuOwnFromUword(handle: udword): reuOwn T
 const val REU_CACHE_SLOTS: ubyte = 8
 const val REU_CACHE_BYTES: uword = 2048
 
@@ -547,6 +549,31 @@ inline fun <T> reuAllocInit(body: (var view: T^) -> unit): udword {
         return REU_NULL
     }
     return h
+}
+
+inline fun <T> reuTryNew(body: (var view: T^) -> unit): reuOwn T? {
+    val h: udword = reuAlloc(sizeOf<T>())
+    if (h == REU_NULL) {
+        return null
+    }
+    val addr: uword = reuPinWrite(h)
+    if (addr == 0) {
+        reuFree(h)
+        return null
+    }
+    defer { reuUnpin(h) }
+    fill(addr, sizeOf<T>(), 0)
+    var view: T^addr
+    body(view)
+    return __reuOwnFromUword<T>(h)
+}
+
+inline fun <T> reuNew(body: (var view: T^) -> unit): reuOwn T {
+    val e: reuOwn T? = reuTryNew<T>(body)
+    if (e == null) {
+        return __reuOwnFromUword<T>(REU_NULL)
+    }
+    return e
 }
 
 inline fun <T> reuForEach(handles: udword[], count: ubyte, body: (ubyte, val view: T^) -> unit): ubyte {

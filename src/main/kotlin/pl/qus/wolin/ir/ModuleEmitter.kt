@@ -225,6 +225,15 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
         stmt.dropFreeSymbols.filterNot(::localSymbol).forEach { symbol ->
             constants += "declare void @\"$symbol\"(i16)"
         }
+        stmt.dropPinSymbols.filterNot(::localSymbol).forEach { symbol ->
+            constants += "declare i16 @\"$symbol\"(i32)"
+        }
+        stmt.dropUnpinSymbols.filterNot(::localSymbol).forEach { symbol ->
+            constants += "declare void @\"$symbol\"(i32)"
+        }
+        stmt.dropReuFreeSymbols.filterNot(::localSymbol).forEach { symbol ->
+            constants += "declare i1 @\"$symbol\"(i32)"
+        }
 
         usedInterpHelpers = stmt.expr.usedInterpHelpers.toSet()
         usesFloatInterpolation = stmt.expr.usesFloatInterpolation
@@ -450,7 +459,9 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
         for ((ref, refOwnerPrefix) in refs) {
             val symbol = program.resolved[ref] as? Symbol.FunSymbol ?: continue
             // The owner bridge is emitted as a pointer conversion, not a call.
-            if (symbol.decl.isExternal && symbol.decl.name == "__ownFromUword") continue
+            if (symbol.decl.isExternal &&
+                (symbol.decl.name == "__ownFromUword" || symbol.decl.name == "__reuOwnFromUword")
+            ) continue
             val effectivePrefix = symbol.prefix.ifEmpty { refOwnerPrefix }
             if (effectivePrefix == prefix || effectivePrefix.isEmpty()) continue
             foreign[Mangler.functionSymbol(effectivePrefix, symbol.decl)] = symbol.decl

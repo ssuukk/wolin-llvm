@@ -49,6 +49,7 @@ import pl.qus.wolin.sema.TypeKind
 import pl.qus.wolin.sema.Types
 import pl.qus.wolin.sema.WolinType
 import pl.qus.wolin.sema.arrayLength
+import pl.qus.wolin.sema.isOwnerType
 
 /**
  * Where a variable lives.
@@ -75,7 +76,11 @@ sealed interface VarStorage {
      * An `own T`: the 2-byte handle lives in [slot] (an `alloca ptr`), and
      * every load of the handle is the object's address.
      */
-    data class Owned(val slot: IrValue, val isVolatile: Boolean = false) : VarStorage
+    data class Owned(
+        val slot: IrValue,
+        val isVolatile: Boolean = false,
+        val cleanup: OwnCleanup? = null,
+    ) : VarStorage
 
     /** A runtime-computed address view (`var x: T^expr`): [ptr] from `inttoptr`. */
     data class Dynamic(val ptr: IrValue) : VarStorage
@@ -213,7 +218,7 @@ class ExprEmitter(
         is IntLit -> IrValue(e.value.toString(), TypeMapper.ir(e.type))
         is BoolLit -> IrValue(e.value.toString(), TypeMapper.ir(e.type))
         is CharLit -> IrValue(e.value.toString(), TypeMapper.ir(e.type))
-        is NullLit -> IrValue("null", IrType.Ptr)
+        is NullLit -> if (e.type.kind == TypeKind.REU_OWN) IrValue("0", IrType.I32) else IrValue("null", IrType.Ptr)
         is RealLit -> emitRealLit(e)
         is StringLit -> emitStringLit(e)
         is StringTemplate -> emitStringTemplate(e)
@@ -703,28 +708,30 @@ class ExprEmitter(
         }
     }
 
-    /** Moves [e] out of an `own` lvalue: loads the handle and nulls the source. */
+    /** Moves [e] out of an owner lvalue: loads the handle and zeroes the source. */
     fun emitMove(e: Expr): IrValue {
-        if (e.type.kind == TypeKind.OWN) {
+        if (e.type.isOwnerType) {
+            val handleTy = TypeMapper.ir(e.type)
+            val zero = if (handleTy == IrType.I32) IrValue("0", IrType.I32) else IrValue("null", IrType.Ptr)
             when (e) {
                 is VarRef -> {
                     val storage = resolveVarStorage(e)
                     if (storage is VarStorage.Owned) {
-                        val handle = loadVar(storage, IrType.Ptr)
-                        storeVar(storage, IrValue("null", IrType.Ptr), IrType.Ptr)
+                        val handle = loadVar(storage, handleTy)
+                        storeVar(storage, zero, handleTy)
                         return handle
                     }
                 }
                 is MemberAccess -> {
                     val p = memberAddress(e)
-                    val handle = b.instr(IrType.Ptr, "load ptr, ptr ${p.name}")
-                    b.instr(IrType.Void, "store ptr null, ptr ${p.name}")
+                    val handle = b.instr(handleTy, "load ${handleTy.llvmName()}, ptr ${p.name}")
+                    b.instr(IrType.Void, "store ${handleTy.llvmName()} ${zero.name}, ptr ${p.name}")
                     return handle
                 }
                 is ArrayAccess -> {
-                    val p = arrayElementPtr(e.array, e.index, IrType.Ptr)
-                    val handle = b.instr(IrType.Ptr, "load ptr, ptr ${p.name}")
-                    b.instr(IrType.Void, "store ptr null, ptr ${p.name}")
+                    val p = arrayElementPtr(e.array, e.index, handleTy)
+                    val handle = b.instr(handleTy, "load ${handleTy.llvmName()}, ptr ${p.name}")
+                    b.instr(IrType.Void, "store ${handleTy.llvmName()} ${zero.name}, ptr ${p.name}")
                     return handle
                 }
                 else -> Unit
@@ -922,14 +929,17 @@ class ExprEmitter(
         if (e.op == "&&" || e.op == "||") return emitShortCircuit(e)
         if (e.op == "==" || e.op == "!=") {
             val ownerExpr = when {
-                e.left is NullLit && e.right.type.kind == TypeKind.OWN -> e.right
-                e.right is NullLit && e.left.type.kind == TypeKind.OWN -> e.left
+                e.left is NullLit && e.right.type.isOwnerType -> e.right
+                e.right is NullLit && e.left.type.isOwnerType -> e.left
                 else -> null
             }
             if (ownerExpr != null) {
                 val handle = emit(ownerExpr)
-                val h16 = b.instr(IrType.I16, "ptrtoint ptr ${handle.name} to i16")
                 val pred = if (e.op == "==") "eq" else "ne"
+                if (ownerExpr.type.kind == TypeKind.REU_OWN) {
+                    return b.instr(IrType.I1, "icmp $pred i32 ${handle.name}, 0")
+                }
+                val h16 = b.instr(IrType.I16, "ptrtoint ptr ${handle.name} to i16")
                 return b.instr(IrType.I1, "icmp $pred i16 ${h16.name}, 0")
             }
         }
@@ -1050,7 +1060,7 @@ class ExprEmitter(
                 }
                 val s = resolveVarStorage(target)
                 require(s !is VarStorage.Param) { "Cannot assign to parameter ${target.name}" }
-                if (a.type.kind == TypeKind.OWN) {
+                if (a.type.isOwnerType) {
                     check(a.op == "=") { "compound assignment is not defined for ${a.type}" }
                     val slot = (s as? VarStorage.Owned)?.slot
                         ?: error("Owner ${target.name} has no handle slot")
@@ -1060,7 +1070,7 @@ class ExprEmitter(
                     val cleanup = (resolved[target] as? Symbol.DataSymbol)?.ownCleanup
                         ?: error("Owner ${target.name} has no Drop cleanup")
                     stmt.emitDropHandle(slot, cleanup)
-                    storeVar(s, handle, IrType.Ptr)
+                    storeVar(s, handle, TypeMapper.ir(a.type))
                     return handle
                 }
                 val ty = TypeMapper.ir(a.type)
@@ -1985,7 +1995,7 @@ class ExprEmitter(
             isBorrow -> if (arg.type.kind == TypeKind.OWN) emit(arg) else lvaluePtr(arg)
             isOut -> lvaluePtr(arg)
             arg.type.kind == TypeKind.STRUCT -> structBase(arg)
-            arg.type.kind == TypeKind.OWN -> emitMove(arg)
+            arg.type.isOwnerType -> emitMove(arg)
             else -> emit(arg)
         }
     }
@@ -2188,6 +2198,12 @@ class ExprEmitter(
             // compiler-recognised, so no symbol is emitted for the call.
             val addr = emit(e.args.single())
             return b.instr(IrType.Ptr, "inttoptr i16 ${addr.name} to ptr")
+        }
+        if (symbol is Symbol.FunSymbol && symbol.decl.isExternal &&
+            symbol.decl.name == "__reuOwnFromUword"
+        ) {
+            // A udword REU handle becomes a reuOwn handle without conversion.
+            return emit(e.args.single())
         }
         val funParams = (symbol as? Symbol.FunSymbol)?.decl?.params
         val args = emitCallArgsInParamOrder(e, funParams, receiver = null)

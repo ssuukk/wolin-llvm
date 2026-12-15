@@ -65,6 +65,7 @@ import pl.qus.wolin.sema.TypeKind
 import pl.qus.wolin.sema.Types
 import pl.qus.wolin.sema.WolinType
 import pl.qus.wolin.sema.arrayLength
+import pl.qus.wolin.sema.isOwnerType
 import pl.qus.wolin.sema.sizeOf
 import pl.qus.wolin.sema.typeContainsOwn
 import java.util.Collections
@@ -224,6 +225,15 @@ class StmtEmitter(
 
     /** Mangled `heapFree` symbols the module calls; declared when defined in another file. */
     internal val dropFreeSymbols = LinkedHashSet<String>()
+
+    /** REU pin helpers called by owner drops/borrows: `(i32) -> i16`. */
+    internal val dropPinSymbols = LinkedHashSet<String>()
+
+    /** REU unpin helpers: `(i32) -> void`. */
+    internal val dropUnpinSymbols = LinkedHashSet<String>()
+
+    /** REU free helpers: `(i32) -> i1`. */
+    internal val dropReuFreeSymbols = LinkedHashSet<String>()
     /** Enclosing/preceding `DeferStmt` / heap-boxed `LocalDecl` nodes at each label's definition point. */
     private val labelDeferScopes = mutableMapOf<String, Set<Any>>()
 
@@ -412,7 +422,7 @@ class StmtEmitter(
         collectLabelNames(fn.body).forEach { name -> labelBlocks[name] = reserveLabel(name) }
         // An own parameter's cleanup is outermost, but it is still active at
         // every label: a jump within the function must not drop it.
-        collectLabelDeferScopes(fn.body, fn.params.filter { it.type.kind == TypeKind.OWN }.toSet())
+        collectLabelDeferScopes(fn.body, fn.params.filter { it.type.isOwnerType }.toSet())
 
         if (captures.isNotEmpty() && envParam != null) {
             if (isInlineEnv) {
@@ -509,7 +519,7 @@ class StmtEmitter(
     private fun emitReturnValue(value: Expr): IrValue = emitCoercedReturnValue(value, currentReturnTrait)
 
     private fun emitCoercedReturnValue(value: Expr, targetTrait: String?): IrValue = when {
-        value.type.kind == TypeKind.OWN ->
+        value.type.isOwnerType ->
             // A return moves the handle: the callee must not drop it.
             expr.emitMove(value)
         value.type.kind == TypeKind.STRUCT && targetTrait != null ->
@@ -529,15 +539,16 @@ class StmtEmitter(
      */
     private fun spillOwnParameters(fn: FunDecl, params: List<IrValue>) {
         fn.params.forEach { param ->
-            if (param.type.kind != TypeKind.OWN) return@forEach
+            if (!param.type.isOwnerType) return@forEach
             val cleanup = param.ownCleanup
                 ?: error("own parameter ${param.name} has no Drop cleanup")
-            val slot = b.alloca(IrType.Ptr)
+            val handleTy = TypeMapper.ir(param.type)
+            val slot = b.alloca(handleTy)
             // A method's parameter list starts with the hidden receiver.
             val value = params.firstOrNull { it.name.removePrefix("%") == param.name }
                 ?: error("own parameter ${param.name} has no IR value")
-            b.instr(IrType.Void, "store ptr ${value.name}, ptr ${slot.name}")
-            vars.declare(param.name, VarStorage.Owned(slot))
+            b.instr(IrType.Void, "store ${handleTy.llvmName()} ${value.name}, ptr ${slot.name}")
+            vars.declare(param.name, VarStorage.Owned(slot, cleanup = cleanup))
             activeDefers.addLast(
                 DeferScope(
                     kind = dropKind(slot, cleanup),
@@ -825,16 +836,17 @@ class StmtEmitter(
                     )
                     return
                 }
-                if (d.type.kind == TypeKind.OWN) {
+                if (d.type.isOwnerType) {
                     val ptr = localSlots[d]
                         ?: throw error("Owner local ${d.name} has no slot")
                     val init = d.init
                         ?: error("Owner local ${d.name} has no initializer")
                     val cleanup = d.ownCleanup
                         ?: error("Owner local ${d.name} has no Drop cleanup")
+                    val handleTy = TypeMapper.ir(d.type)
                     val handle = expr.emitMove(init)
-                    b.instr(IrType.Void, "store ptr ${handle.name}, ptr ${ptr.name}")
-                    vars.declare(d.name, VarStorage.Owned(ptr))
+                    b.instr(IrType.Void, "store ${handleTy.llvmName()} ${handle.name}, ptr ${ptr.name}")
+                    vars.declare(d.name, VarStorage.Owned(ptr, cleanup = cleanup))
                     activeDefers.addLast(
                         DeferScope(
                             kind = dropKind(ptr, cleanup),
@@ -1445,8 +1457,8 @@ class StmtEmitter(
                             try {
                                 val child = frame.children.getOrPut(e) { SlotFrame() }
                                 inlined.params.forEach { param ->
-                                    if (param.type.kind == TypeKind.OWN && param !in child.inlineParamSlots) {
-                                        child.inlineParamSlots[param] = b.alloca(IrType.Ptr)
+                                    if (param.type.isOwnerType && param !in child.inlineParamSlots) {
+                                        child.inlineParamSlots[param] = b.alloca(TypeMapper.ir(param.type))
                                     }
                                 }
                                 allocateFrameSlots(inlined.body, child, activeInlines, activeDefaults)
@@ -1459,13 +1471,13 @@ class StmtEmitter(
                 is FunctionLit -> {
                     if (e.isInlined) {
                         val ownIndices = e.paramTypes.indices.filter { i ->
-                            e.paramTypes[i].kind == TypeKind.OWN
+                            e.paramTypes[i].isOwnerType
                         }
                         if (ownIndices.isNotEmpty()) {
                             val slots = frame.inlineLambdaParamSlots.getOrPut(e) { mutableMapOf() }
                             ownIndices.forEach { i ->
                                 val name = e.params[i]
-                                if (name !in slots) slots[name] = b.alloca(IrType.Ptr)
+                                if (name !in slots) slots[name] = b.alloca(TypeMapper.ir(e.paramTypes[i]))
                             }
                         }
                         allocateFrameSlots(e.body, frame, activeInlines)
@@ -1714,6 +1726,33 @@ class StmtEmitter(
      */
     internal fun emitDropHandle(handleSlot: IrValue, cleanup: OwnCleanup) {
         dropMethodSymbols += cleanup.dropSymbol
+        if (cleanup.isReu) {
+            val pinSymbol = cleanup.pinWriteSymbol
+                ?: error("REU owner cleanup has no pinWrite symbol")
+            val unpinSymbol = cleanup.unpinSymbol
+                ?: error("REU owner cleanup has no unpin symbol")
+            dropPinSymbols += pinSymbol
+            dropUnpinSymbols += unpinSymbol
+            dropReuFreeSymbols += cleanup.freeSymbol
+            val handle = b.instr(IrType.I32, "load i32, ptr ${handleSlot.name}")
+            val nonNull = b.instr(IrType.I1, "icmp ne i32 ${handle.name}, 0")
+            val dropL = reserveLabel("own.drop")
+            val afterL = reserveLabel("own.after")
+            conditionalBranch(nonNull, dropL, afterL)
+            openReserved(dropL)
+            val ptr16 = b.instr(IrType.I16, "call i16 @\"$pinSymbol\"(i32 ${handle.name})")
+            val ptr = b.instr(IrType.Ptr, "inttoptr i16 ${ptr16.name} to ptr")
+            b.instr(IrType.Void, "call void @\"${cleanup.dropSymbol}\"(ptr ${ptr.name})")
+            val element = cleanup.elementType
+            if (element != null && element.kind == TypeKind.STRUCT && containsOwn(element)) {
+                emitAggregateDrop(ptr, element)
+            }
+            b.instr(IrType.Void, "call void @\"$unpinSymbol\"(i32 ${handle.name})")
+            b.instr(IrType.I1, "call i1 @\"${cleanup.freeSymbol}\"(i32 ${handle.name})")
+            unconditionalBranch(afterL)
+            openReserved(afterL)
+            return
+        }
         dropFreeSymbols += cleanup.freeSymbol
         val handle = b.instr(IrType.Ptr, "load ptr, ptr ${handleSlot.name}")
         val handle16 = b.instr(IrType.I16, "ptrtoint ptr ${handle.name} to i16")
@@ -2016,12 +2055,13 @@ class StmtEmitter(
         val ownParamDrops = mutableListOf<Triple<Param, IrValue, OwnCleanup>>()
         for ((idx, value) in valueArgs) {
             val param = fn.params[idx]
-            if (param.type.kind == TypeKind.OWN) {
+            if (param.type.isOwnerType) {
                 val cleanup = param.ownCleanup
                     ?: error("own parameter ${param.name} of inlined ${fn.name} has no Drop cleanup")
                 val slot = childSlotFrame.inlineParamSlots.getValue(param)
-                b.instr(IrType.Void, "store ptr ${value.name}, ptr ${slot.name}")
-                paramBindings[param.name] = VarStorage.Owned(slot)
+                val handleTy = TypeMapper.ir(param.type)
+                b.instr(IrType.Void, "store ${handleTy.llvmName()} ${value.name}, ptr ${slot.name}")
+                paramBindings[param.name] = VarStorage.Owned(slot, cleanup = cleanup)
                 ownParamDrops += Triple(param, slot, cleanup)
             } else {
                 paramBindings[param.name] = when {
@@ -2121,14 +2161,15 @@ class StmtEmitter(
             newLambdas.remove(paramName)
             val mode = bound.paramModes.getOrNull(idx)
             argVals.getOrNull(idx)?.let { value ->
-                val storage = if (bound.lit.paramTypes.getOrNull(idx)?.kind == TypeKind.OWN) {
+                val storage = if (bound.lit.paramTypes.getOrNull(idx)?.isOwnerType == true) {
                     val cleanup = bound.lit.paramOwnCleanups.getOrNull(idx)
                         ?: error("own lambda parameter $paramName has no Drop cleanup")
                     val slot = lambdaSlotFrame.inlineLambdaParamSlots
                         .getValue(bound.lit).getValue(paramName)
-                    b.instr(IrType.Void, "store ptr ${value.name}, ptr ${slot.name}")
+                    val handleTy = TypeMapper.ir(bound.lit.paramTypes[idx])
+                    b.instr(IrType.Void, "store ${handleTy.llvmName()} ${value.name}, ptr ${slot.name}")
                     ownLambdaDrops += Triple(paramName, slot, cleanup)
-                    VarStorage.Owned(slot)
+                    VarStorage.Owned(slot, cleanup = cleanup)
                 } else if (mode?.isView == true) {
                     VarStorage.Dynamic(value)
                 } else {
@@ -2179,7 +2220,7 @@ class StmtEmitter(
                             val cell = savedSlotFrame.traitCells[call] ?: error("No cell for struct-to-trait inlined lambda result")
                             expr.unpackTraitCell(packed, cell)
                             cell
-                        } else if (expectedType.kind == TypeKind.OWN) {
+                        } else if (expectedType.isOwnerType) {
                             // The spliced lambda's result may be a caller
                             // owner: move it so the source handle is zeroed.
                             expr.emitMove(last.expr)
@@ -2217,7 +2258,7 @@ class StmtEmitter(
                 is LocalDecl -> {
                     (s.location as? DynamicAddress)?.expr?.let { collectLabelDeferScopesInExpr(it, cur) }
                     s.init?.let { collectLabelDeferScopesInExpr(it, cur) }
-                    if (s.isHeapBoxed || s.type.kind == TypeKind.OWN) cur += s
+                    if (s.isHeapBoxed || s.type.isOwnerType) cur += s
                 }
                 is BlockStmt -> collectLabelDeferScopes(s.body, cur)
                 is IfStmt -> {
