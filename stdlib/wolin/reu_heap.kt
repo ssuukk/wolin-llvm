@@ -364,6 +364,38 @@ fun reuFree(handle: udword): bool {
     return true
 }
 
+// Reserve a contiguous range of REU 256-byte blocks [startBlock .. startBlock + count - 1]
+// in the BAM so `reuAlloc`/`reuNew` never hand them out (e.g. for `wolin.os` task
+// context slots at Bank 1 = blocks 256..511). Atomic: returns false without modifying
+// the BAM if unavailable, out of bounds, or any block in the range is already allocated.
+fun reuReserveBlocks(startBlock: uword, count: uword): bool {
+    val savedI: bool = reuHeapIrqMask
+    reuHeapIrqMask = true
+    defer { reuHeapIrqMask = savedI }
+    if (!heapAvailable || count == 0) {
+        return false
+    }
+    if (startBlock.toUdword() + count.toUdword() > totalBlocksCount) {
+        return false
+    }
+    var i: uword = 0
+    while (i < count) {
+        val blk: uword = startBlock + i
+        val page: ubyte = (blk shr 11).toUbyte()
+        val inPage: uword = blk & 0x07ff
+        val byteIdx: ubyte = (inPage shr 3).toUbyte()
+        val bitIdx: ubyte = (inPage & 0x0007).toUbyte()
+        loadBamPage(page)
+        if ((bamBuf[byteIdx] & BAM_BIT_MASKS[bitIdx]) != 0) {
+            return false
+        }
+        i++
+    }
+    setBamBlocks(startBlock, count, true)
+    freeBlocksCount -= count.toUdword()
+    return true
+}
+
 // --- Cache pinning, unpinning, and flushing ---
 
 internal fun pinInternal(handle: udword, isWrite: bool): uword {

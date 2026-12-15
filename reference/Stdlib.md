@@ -205,9 +205,14 @@ and `util/screen_code.kt`.
   `reuTryNew<T> { v -> … }` returns `reuOwn T?` (null and skipped body on OOM
   or pin failure). The `internal __reuOwnFromUword<T>` bridge is callable only
   from package `wolin`; `reuOwn` programs link `c64/reu.kt`,
-  `wolin/reu_heap.kt`, and `wolin/heap.kt` for `Drop`. Constants: `REU_NULL`,
-  `REU_BLOCK_SIZE` (256), `REU_CACHE_SLOTS` (8), `REU_CACHE_BYTES` (2048).
-  Not IRQ-reentrant.
+  `wolin/reu_heap.kt`, and `wolin/heap.kt` for `Drop`.
+  `reuReserveBlocks(startBlock: uword, count: uword): bool` atomically reserves
+  a contiguous block range in the BAM so `reuAlloc`/`reuNew` never hand it out
+  (used with `wolin.os` to reserve Bank 1 via
+  `reuReserveBlocks(256, OS_REU_SLOT_BLOCKS)` after `reuHeapInit()`).
+  Constants: `REU_NULL`, `REU_BLOCK_SIZE` (256), `REU_CACHE_SLOTS` (8),
+  `REU_CACHE_BYTES` (2048). Preemption-safe across `wolin.os` tasks (masks
+  `CPU.I` during BAM/cache updates); do not block while holding an explicit pin.
 
 ### Hardware (`c64/`)
 

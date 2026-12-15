@@ -17,6 +17,7 @@ const val MAX_TASKS: ubyte = 16
 const val TASK_NONE: ubyte = 0xff
 const val NUM_PRIORITIES: ubyte = 8
 const val TASK_SLOT_SIZE: uword = 4096
+const val OS_REU_SLOT_BLOCKS: uword = 256         // 16 tasks x 4 KiB = 64 KiB = 256 REU blocks
 const val DEFAULT_SLICE_TICKS: ubyte = 2
 const val DEFAULT_TICK_LATCH_PAL: uword = 19704   // ~50 Hz on PAL C64 (985,248 Hz)
 const val DEFAULT_TICK_LATCH_NTSC: uword = 20454  // ~50 Hz on NTSC C64 (1,022,727 Hz)
@@ -651,4 +652,9 @@ fun osTicks(): uword {
 
 fun osCurrentTask(): ubyte {
     return osCurTask
+}
+
+// Start 256-byte REU block index of the OS task-slot region (default 256 = Bank 1).
+fun osReuStartBlock(): uword {
+    return (osReuBaseAddr shr 8).toUword()
 }

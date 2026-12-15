@@ -109,7 +109,18 @@ full `$0002-$008F` region to LLVM-MOS and `$0090-$00FA` to the C64 KERNAL.
 3. **Use `--os` (or `--stack-interp`)** when formatting `"${expr}"` strings
    across tasks so interpolation buffers live on each task's soft stack instead
    of shared static `.bss`.
-4. **Do not block while holding a `reuRead`/`reuWrite` cache pin** so tasks
-   cannot starve the shared 8-slot REU cache.
+4. **Reserve the OS REU bank when combining `wolin.os` with `wolin/reu_heap.kt`.**
+   Call `reuHeapInit()` first (it probes REU banks for wraparound), reserve the
+   OS's 64 KiB bank in the shared BAM, and then call `osInit()`:
+
+   ```kotlin
+   reuHeapInit()
+   reuReserveBlocks(256, OS_REU_SLOT_BLOCKS)   // reserve Bank 1 ($010000-$01FFFF)
+   osInit(reuBase = 0x010000)
+   ```
+
+   Also do not block (`osSleep`/`wait`) while holding an explicit
+   `reuRead`/`reuWrite` cache pin so tasks cannot starve the shared 8-slot REU
+   cache.
 
 See `../examples/multitask_os.kt` for a complete 4-task C64 screen demo.

@@ -554,4 +554,157 @@ class OsRunTest {
         assertEquals(1.toByte(), mem[0], "OsError.STACK_OVERFLOW == 1, mem=$dump")
         assertEquals(0xaa.toByte(), mem[1], "custom panic handler ran, mem=$dump")
     }
+
+    @Test fun `reuReserveBlocks protects OS Bank 1 from reuAlloc and reuOwn on a 128KB REU`() {
+        val dir = Files.createTempDirectory("wolinc-os-reu-reserve")
+        val main = dir.resolve("main.kt")
+        main.writeText(
+            """
+            package app
+            import wolin.*
+            import wolin.os.*
+
+            var out: ubyte[16]^0x0400
+            var doneSem: Semaphore
+            volatile var violation: ubyte = 0
+
+            struct ReuRec {
+                var tag: ubyte
+                var payload: uword
+            }
+
+            impl ReuRec : Drop {
+                fun drop() {}
+            }
+
+            fun reuWorker(arg: uword) {
+                val tag: ubyte = arg.lo
+                var ok: ubyte = 0
+                var i: ubyte = 0
+                while (i < 6) {
+                    val r: reuOwn ReuRec = reuNew<ReuRec> { v ->
+                        v.tag = tag
+                        v.payload = i.toUword() + 100
+                    }
+                    if (r.tag == tag && r.payload == i.toUword() + 100) {
+                        ok++
+                    }
+                    i++
+                }
+                // Also allocate raw REU blocks and confirm none ever land in Bank 1 (>= 256).
+                var handles: udword[8]
+                var count: ubyte = 0
+                while (count < 8) {
+                    val h: udword = reuAlloc(4096)
+                    if (h == REU_NULL) {
+                        break
+                    }
+                    if (h.lo >= 256) {
+                        violation = 1
+                    }
+                    handles[count] = h
+                    count++
+                }
+                var k: ubyte = 0
+                while (k < count) {
+                    reuFree(handles[k])
+                    k++
+                }
+                out[tag] = ok
+                doneSem.signal()
+            }
+
+            fun coordinator(arg: uword) {
+                doneSem.wait()
+                doneSem.wait()
+                // Exhaust all remaining free blocks in Bank 0 -> must NEVER spill into Bank 1!
+                var blocks: udword[32]
+                var n: ubyte = 0
+                while (n < 32) {
+                    val h: udword = reuAlloc(4096)
+                    if (h == REU_NULL) {
+                        break
+                    }
+                    if (h.lo >= 256) {
+                        violation = 2
+                    }
+                    blocks[n] = h
+                    n++
+                }
+                // Confirm Bank 0 was actually exhausted (< 16 blocks free) while Bank 1 stayed intact.
+                val extraOk: bool = reuAlloc(4096) == REU_NULL
+                var j: ubyte = 0
+                while (j < n) {
+                    reuFree(blocks[j])
+                    j++
+                }
+                val freeAfter: udword = reuFreeBlocks()
+                out[3] = violation
+                out[4] = if (extraOk) 1 else 0
+                out[5] = freeAfter.lo.lo
+                out[6] = freeAfter.lo.hi
+                out[7] = 0x5a
+            }
+
+            fun main() {
+                val heapOk: bool = reuHeapInit()
+                // Reserve Bank 1 (blocks 256..511) for wolin.os task slots.
+                val resOk: bool = reuReserveBlocks(256, OS_REU_SLOT_BLOCKS)
+                val dupFail: bool = !reuReserveBlocks(256, 1)
+                out[0] = if (heapOk && resOk && dupFail) 1 else 0
+                if (osInit(reuBase = 0x010000, useKernalIrq = false, tickLatch = 3500, quantum = 1)) {
+                    doneSem.init(0)
+                    osSpawn(reuWorker, 1, 2)
+                    osSpawn(reuWorker, 2, 2)
+                    osSpawn(coordinator, 0, 3)
+                    osStart()
+                }
+            }
+            """.trimIndent(),
+        )
+        val stdlib = Path.of("stdlib")
+        val output = dir.resolve("out.prg").toAbsolutePath()
+        val sdk = SdkLocator.locate(
+            env = System.getenv(),
+            globRoots = listOf(Path.of(System.getProperty("user.home"), ".local/share/rust-mos")),
+        )
+        val workDir = Files.createTempDirectory("wolinc-os-reu-reserve-ir")
+        val mem = try {
+            compileToPrgFile(
+                inputs = listOf(
+                    stdlib.resolve("c64/cia.kt"),
+                    stdlib.resolve("c64/reu.kt"),
+                    stdlib.resolve("wolin/heap.kt"),
+                    stdlib.resolve("wolin/reu_heap.kt"),
+                    stdlib.resolve("wolin/os/kernel.kt"),
+                    stdlib.resolve("wolin/os/sync.kt"),
+                    stdlib.resolve("wolin/os/mailbox.kt"),
+                    main,
+                ),
+                output = output,
+                sdk = sdk,
+                workDir = workDir,
+                os = true,
+            ) ?: error("wolinc failed to compile OS + REU reserve test")
+            ViceRunner().run(
+                output,
+                0x0400,
+                0x041F,
+                4_000L,
+                listOf("-reu", "-reusize", "128"),
+            )
+        } finally {
+            workDir.toFile().deleteRecursively()
+        }
+        val dump = mem.take(8).map { it.toInt() and 0xff }
+        assertEquals(1.toByte(), mem[0], "reuHeapInit + reuReserveBlocks + duplicate reject, mem=$dump")
+        assertEquals(6.toByte(), mem[1], "reuWorker 1 all 6 reuOwn iterations ok, mem=$dump")
+        assertEquals(6.toByte(), mem[2], "reuWorker 2 all 6 reuOwn iterations ok, mem=$dump")
+        assertEquals(0.toByte(), mem[3], "no allocation ever touched Bank 1 (>= 256), mem=$dump")
+        assertEquals(1.toByte(), mem[4], "Bank 0 exhausted cleanly without spilling into Bank 1, mem=$dump")
+        // 128 KiB REU = 512 blocks - 2 (scratch + 1 BAM page) - 256 (OS Bank 1) = 254 free blocks!
+        assertEquals(254.toByte(), mem[5], "free blocks lo == 254 after freeing, mem=$dump")
+        assertEquals(0.toByte(), mem[6], "free blocks hi == 0 after freeing, mem=$dump")
+        assertEquals(0x5a.toByte(), mem[7], "coordinator finished intact, mem=$dump")
+    }
 }
