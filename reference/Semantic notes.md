@@ -129,6 +129,7 @@ Errors are `SemaException`s with a message that names the problem:
 | `own T has no Drop impl` | an `own T`, owner field, or owner-array element where `T` has no visible `impl T : Drop` |
 | `reuOwn T has no Drop impl` | a `reuOwn T`/`reuOwn T?` element where `T` has no visible `impl T : Drop` |
 | `reuOwn T size must fit the REU cache (1..2048 bytes)` | a `reuOwn` element whose struct size is 0 or exceeds `REU_CACHE_BYTES` |
+| `reuOwn T cannot contain trait or function fields` | a `reuOwn` element struct with a trait or closure field, directly or through a nested struct/array; the pinned C64 view pointer must not escape |
 | `reuOwn T cannot be used as a trait value` | coercing a `reuOwn T` receiver to a trait value |
 | `use of moved value X` / `X may have been moved` | an owner used after a move, or after a branch join or loop back edge that may have moved it |
 | `cannot move X while it is borrowed` | moving an owner through a later argument or an inlined lambda body while a call borrows it |

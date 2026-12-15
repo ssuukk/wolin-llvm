@@ -115,7 +115,8 @@ class ReuOwnRunTest {
             impl E : Drop { fun drop() { drops++ } }
 
             fun exercise(): ubyte {
-                var keep: reuOwn E = reuNew<E> { v -> v.hp = 77 }
+                var keep: reuOwn E = reuNew<E> { v -> v.hp = 1 }
+                keep.hp = 77
                 for (i: ubyte in 0 until 12) {
                     handles[i] = reuAllocInit<E> { v -> v.hp = i }
                 }

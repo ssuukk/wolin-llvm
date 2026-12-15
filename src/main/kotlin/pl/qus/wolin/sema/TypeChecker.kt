@@ -126,11 +126,6 @@ class TypeChecker {
     /** The program's `heapFree`, resolved once for `own T` cleanups. */
     private var ownHeapFree: Symbol.FunSymbol? = null
 
-    /** REU runtime helpers resolved once for `reuOwn T` cleanups/access. */
-    private var reuPinReadFn: Symbol.FunSymbol? = null
-    private var reuPinWriteFn: Symbol.FunSymbol? = null
-    private var reuUnpinFn: Symbol.FunSymbol? = null
-    private var reuFreeFn: Symbol.FunSymbol? = null
 
     /** Package of the file whose declarations are being checked. */
     private var currentPackage: String = ""
@@ -221,10 +216,6 @@ class TypeChecker {
         taintedLitsByLocal.clear()
         heapClosureRuntime = null
         ownHeapFree = null
-        reuPinReadFn = null
-        reuPinWriteFn = null
-        reuUnpinFn = null
-        reuFreeFn = null
         currentPackage = ""
         currentFile = null
         funPackages.clear()
@@ -5261,6 +5252,9 @@ class TypeChecker {
         if (callee is MemberAccess) {
             val receiverType = checkExpr(callee.receiver, null, allowStruct = true)
             checkOwnReceiver(callee.receiver, receiverType)
+            if (receiverType.isOwnerType) {
+                borrowedOwnerRoot(callee.receiver)?.let(ownership::borrow)
+            }
             if (expr.typeArgs.isNotEmpty()) {
                 tryResolveExtensionCall(expr, callee, receiverType)?.let { return it }
             }
@@ -6180,17 +6174,58 @@ class TypeChecker {
             validateOwnMoveSource(arg)
             moveOwnValue(arg)
         }
-        if (param.type.kind == TypeKind.STRUCT && (param.isVar || param.isOut)) {
-            if (!(arg.type.kind == TypeKind.REU_OWN &&
-                    sameType(arg.type.elementType ?: Types.unit, param.type))
-            ) {
-                checkMutableStructArg(arg, param)
-            }
+        if (param.type.kind == TypeKind.STRUCT) {
+            checkStructParamArg(arg, arg.type, param)
         } else if (param.isOut) {
             checkOutArgument(arg, param.type)
         }
         if (param.type.isSlice) {
             checkSliceArg(arg, param)
+        }
+    }
+
+    private fun checkStructParamArg(argument: Expr, argumentType: WolinType, param: Param) {
+        if (argumentType.kind == TypeKind.REU_OWN) {
+            if (argumentType.nullable) {
+                throw SemaException("nullable own T must be checked for null before use")
+            }
+            if (!sameType(argumentType.elementType ?: Types.unit, param.type)) {
+                throw SemaException("Attempt reassign ${param.type} $argumentType")
+            }
+            borrowedOwnerRoot(argument)?.let(ownership::borrow)
+            return
+        }
+        val root = reuOwnerRootExpr(argument)
+        if (root != null && (param.isVar || param.isOut)) {
+            if (!sameType(argumentType, param.type)) {
+                throw SemaException("Attempt reassign ${param.type} $argumentType")
+            }
+            val roField = valFieldOf(argument)
+            if (roField != null) {
+                val kindLabel = if (param.isOut) "out" else "mutable struct"
+                throw SemaException("Cannot pass val field ${roField.name} to $kindLabel parameter")
+            }
+            return
+        }
+        if (param.isVar || param.isOut) {
+            checkMutableStructArg(argument, param)
+        } else if (!isAssignable(argumentType, param.type)) {
+            throw SemaException("Attempt reassign ${param.type} $argumentType")
+        }
+    }
+
+    private fun reuOwnerRootExpr(expr: Expr): Symbol.DataSymbol? {
+        var current: Expr = expr
+        while (true) {
+            current = when (current) {
+                is VarRef -> {
+                    val symbol = resolved[current] as? Symbol.DataSymbol
+                    return symbol?.takeIf { it.type.kind == TypeKind.REU_OWN }
+                }
+                is MemberAccess -> current.receiver
+                is ArrayAccess -> current.array
+                else -> return null
+            }
         }
     }
 
@@ -6357,19 +6392,7 @@ class TypeChecker {
                 param.isView -> checkBorrowArg(argument, param)
                 param.type.kind == TypeKind.STRUCT -> {
                     val argumentType = checkExpr(argument, param.type, allowStruct = true)
-                    if (argumentType.kind == TypeKind.REU_OWN) {
-                        if (argumentType.nullable) {
-                            throw SemaException("nullable own T must be checked for null before use")
-                        }
-                        if (!sameType(argumentType.elementType ?: Types.unit, param.type)) {
-                            throw SemaException("Attempt reassign ${param.type} $argumentType")
-                        }
-                        borrowedOwnerRoot(argument)?.let(ownership::borrow)
-                    } else if (param.isVar || param.isOut) {
-                        checkMutableStructArg(argument, param)
-                    } else if (!isAssignable(argumentType, param.type)) {
-                        throw SemaException("Attempt reassign ${param.type} $argumentType")
-                    }
+                    checkStructParamArg(argument, argumentType, param)
                 }
                 param.type.kind == TypeKind.TRAIT -> {
                     val argumentType = checkExpr(argument, param.type, allowStruct = true)
@@ -7157,6 +7180,9 @@ class TypeChecker {
         )
         val dropSymbol = Mangler.methodSymbol(binding.prefix, binding.decl)
         if (type.isReuOwner) {
+            if (containsTraitOrFunctionField(element)) {
+                throw SemaException("reuOwn T cannot contain trait or function fields", line)
+            }
             val size = typeSize(element)
             if (size !in 1..2048) {
                 throw SemaException("reuOwn T size must fit the REU cache (1..2048 bytes)", line)
@@ -7185,6 +7211,25 @@ class TypeChecker {
             freeSymbol = Mangler.functionSymbol(free.prefix, free.decl),
             elementType = element,
         )
+    }
+
+    private fun containsTraitOrFunctionField(type: WolinType): Boolean {
+        val visited = java.util.Collections.newSetFromMap(
+            java.util.IdentityHashMap<StructDecl, Boolean>(),
+        )
+        fun walk(t: WolinType): Boolean {
+            return when (t.kind) {
+                TypeKind.TRAIT, TypeKind.FUNCTION -> true
+                TypeKind.ARRAY -> t.elementType?.let(::walk) == true
+                TypeKind.STRUCT -> {
+                    val decl = structDeclOf(t) ?: return false
+                    if (!visited.add(decl)) return false
+                    decl.fields.any { walk(it.type) }
+                }
+                else -> false
+            }
+        }
+        return walk(type)
     }
 
     private fun wolinFunctionOrNull(

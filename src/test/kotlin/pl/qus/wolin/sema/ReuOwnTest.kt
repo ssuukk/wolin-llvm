@@ -319,6 +319,49 @@ class ReuOwnTest {
     }
 
 
+    @Test fun `reuOwn overloaded struct parameter checks nullable and borrow`() {
+        rejects(program("""
+            fun pick(a: ubyte, s: E) {}
+            fun pick(a: uword, s: E) {}
+            fun bad(e: reuOwn E?): ubyte {
+                pick(1, e)
+                return 0
+            }
+            fun main() {}
+        """), "nullable own T must be checked for null before use")
+        rejects(program("""
+            fun pick(a: ubyte, s: E, t: reuOwn E) {}
+            fun pick(a: uword, s: E, t: reuOwn E) {}
+            fun main() {
+                val e: reuOwn E = mk()
+                pick(1, e, e)
+                while (true) {}
+            }
+        """), "cannot move e while it is borrowed")
+    }
+
+    @Test fun `reuOwn element structs reject trait and function fields`() {
+        rejects(program("""
+            trait Show { fun show() }
+            struct Bad { var s: Show }
+            impl Bad : Drop {}
+            external fun mkBad(): reuOwn Bad
+            fun main() { val b: reuOwn Bad = mkBad(); while (true) {} }
+        """), "reuOwn T cannot contain trait or function fields")
+    }
+
+    @Test fun `reuOwn method receiver is borrowed while checking arguments`() {
+        rejects(program("""
+            impl E { fun hit(n: ubyte): ubyte { return this.hp } }
+            fun consume(x: reuOwn E): ubyte { return 1 }
+            fun main() {
+                val e: reuOwn E = mk()
+                val r: ubyte = e.hit(consume(e))
+                while (true) {}
+            }
+        """), "cannot move e while it is borrowed")
+    }
+
     @Test fun `reuOwn temporary dereference and un-narrowed borrow are rejected`() {
         rejects(program("""
             fun main() {

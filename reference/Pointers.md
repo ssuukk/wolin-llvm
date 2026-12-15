@@ -152,7 +152,9 @@ fun main() {
   `sizeOf<T>()` in `1..2048` bytes (`REU_CACHE_BYTES`); larger or empty
   elements are rejected (`reuOwn T size must fit the REU cache (1..2048
   bytes)`). `T` may contain ordinary C64 `own` fields/arrays, which are
-  released while the REU object is pinned for its drop.
+  released while the REU object is pinned for its drop. Trait and closure
+  fields are rejected (`reuOwn T cannot contain trait or function fields`),
+  because a trait cell stores a raw C64 pointer that must not escape the pin.
 - `reuNew<T> { v -> ... }` allocates a zeroed REU block and returns `reuOwn T`;
   a failed allocation returns the zero handle and is unrecoverable on use.
   `reuTryNew<T> { v -> ... }` returns `reuOwn T?`, returns `null` and skips

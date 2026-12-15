@@ -16,10 +16,13 @@ catalogue in `UnsupportedTest`, and a code audit of 2026-11-15.
       including drop recursion for nested owners. `own` now also lives in
       `var` struct fields and local arrays; globals and recursive ownership
       are rejected.
-- [ ] **REU-backed owners (`reuOwn T`)** — ownership for `stdlib/wolin/reu_heap.kt`
-      objects, with pin/unpin on borrow. `reuAlloc` still returns `udword`.
-- [ ] **Nullable owners (`own T?`)** — recoverable OOM. v1 treats a zero
-      owner from `heapNew` as unrecoverable, with a fault on dereference.
+- [x] **REU-backed owners (`reuOwn T`)** — ownership for
+      `stdlib/wolin/reu_heap.kt` objects via `reuNew`/`reuTryNew`, with implicit
+      pin/unpin on access and borrow and nullable `reuOwn T?`. Allowed only as
+      locals, parameters, or returns; `reuAlloc` still returns `udword`.
+- [x] **Nullable owners (`own T?`)** — recoverable OOM via `heapTryNew<T>`,
+      null checks, and flow narrowing. Allowed only as locals, parameters, or
+      returns; `heapNew` still returns a zero `own T` and is unrecoverable.
 
 - [ ] **Downcasting** — `as` / `is` on trait values. The grammar already
       parses both; the analyser rejects them. Needs a runtime type identity;

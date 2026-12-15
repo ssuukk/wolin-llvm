@@ -102,7 +102,11 @@ and destruction.
   - `sizeOf<T>()` must be `1..REU_CACHE_BYTES` (1..2048 bytes), because every
     access requires a contiguous cache pin;
   - may contain ordinary C64 `own` fields/arrays (existing recursive drop
-    applies while `T` is pinned).
+    applies while `T` is pinned);
+  - must not contain trait or function fields, directly or through nested
+    structs/arrays (`reuOwn T cannot contain trait or function fields`):
+    trait cells carry raw C64 pointers, and closure calls cannot cross a pin
+    boundary safely.
 - Generic inline templates resolve `reuOwn T` after substitution, with the
   same element/size checks at monomorphisation.
 - `reuOwn` programs require the REU runtime symbols from
@@ -212,6 +216,8 @@ inline fun <T> reuNew(body: (var view: T^) -> unit): reuOwn T
   are not visible.
 - `reuOwn T size must fit the REU cache (1..2048 bytes)` — element too large
   or empty.
+- `reuOwn T cannot contain trait or function fields` — element contains a
+  trait or closure field directly, or through a nested struct/array.
 - `reuOwnFromUword is only available in package wolin` — user bridge call.
 - `reuOwn T cannot be used as a trait value` — trait coercion of a REU owner.
 - All unsupported storage/position uses of `reuOwn T` (fields, arrays,

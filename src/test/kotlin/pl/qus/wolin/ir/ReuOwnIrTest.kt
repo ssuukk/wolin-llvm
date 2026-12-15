@@ -401,6 +401,141 @@ class ReuOwnIrTest {
         assertTrue(childDrop > unpin, "moved-out field must drop after unpin:\n$fn")
     }
 
+    @Test fun `reuOwn array field reads writes and increments pin and unpin`() {
+        val out = irForMain("""
+            package app
+            import wolin.*
+
+            struct E { var arr: ubyte[2] }
+            impl E : Drop { fun drop() {} }
+
+            fun read(e: reuOwn E): ubyte { return e.arr[0] }
+            fun write(e: reuOwn E) { e.arr[0] = 5 }
+            fun inc(e: reuOwn E) { e.arr[0]++ }
+        """.trimIndent())
+        val read = irFunction(out, "app.main.read\$R_S1_E")
+        val rp = read.indexOf("reuPinRead")
+        val rl = read.indexOf("load i8", rp)
+        val ru = read.indexOf("reuUnpin", rl)
+        assertTrue(rp >= 0 && rl > rp && ru > rl, "array field read must pinRead, load, unpin:\n$read")
+        val write = irFunction(out, "app.main.write\$R_S1_E")
+        val wp = write.indexOf("reuPinWrite")
+        val ws = write.indexOf("store i8", wp)
+        val wu = write.indexOf("reuUnpin", ws)
+        assertTrue(wp >= 0 && ws > wp && wu > ws, "array field write must pinWrite, store, unpin:\n$write")
+        val inc = irFunction(out, "app.main.inc\$R_S1_E")
+        val ip = inc.indexOf("reuPinWrite")
+        val il = inc.indexOf("load i8", ip)
+        val is1 = inc.indexOf("store i8", il)
+        val iu = inc.indexOf("reuUnpin", is1)
+        assertTrue(ip >= 0 && il > ip && is1 > il && iu > is1,
+            "array field increment must pinWrite, load, store, unpin:\n$inc")
+    }
+
+    @Test fun `field increment pins write and does not pin read`() {
+        val out = irForMain("""
+            package app
+            import wolin.*
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() {} }
+
+            fun bump(e: reuOwn E) { e.hp++ }
+        """.trimIndent())
+        val fn = irFunction(out, "app.main.bump\$R_S1_E")
+        val p = fn.indexOf("reuPinWrite")
+        val l = fn.indexOf("load i8", p)
+        val s = fn.indexOf("store i8", l)
+        val u = fn.indexOf("reuUnpin", s)
+        assertTrue(p >= 0 && l > p && s > l && u > s, "field ++ must pinWrite, load, store, unpin:\n$fn")
+        assertTrue(!fn.contains("reuPinRead"), "field ++ must not pinRead:\n$fn")
+    }
+
+    @Test fun `nested struct field passed as struct parameter pins for the call`() {
+        val out = irForMain("""
+            package app
+            import wolin.*
+
+            struct Inner { var hp: ubyte }
+            struct E { var inner: Inner }
+            impl E : Drop { fun drop() {} }
+
+            fun inspect(s: Inner): ubyte { return s.hp }
+            fun run(e: reuOwn E): ubyte { return inspect(e.inner) }
+        """.trimIndent())
+        val fn = irFunction(out, "app.main.run\$R_S1_E")
+        val pin = fn.indexOf("reuPinRead")
+        val call = fn.indexOf("app.main.inspect\$S5_Inner", pin)
+        val unpin = fn.indexOf("reuUnpin", call)
+        assertTrue(pin >= 0 && call > pin && unpin > call,
+            "nested struct field argument must pinRead, call, unpin:\n$fn")
+    }
+
+    @Test fun `out struct parameter on reuOwn pins write for the call`() {
+        val out = irForMain("""
+            package app
+            import wolin.*
+
+            struct Inner { var hp: ubyte }
+            struct E { var inner: Inner; var hp: ubyte }
+            impl E : Drop { fun drop() {} }
+
+            fun reset(out s: E) { s.hp = 9 }
+            fun run(e: reuOwn E) { reset(e) }
+            fun resetInner(out s: Inner) { s.hp = 9 }
+            fun runNested(e: reuOwn E) { resetInner(e.inner) }
+        """.trimIndent())
+        val fn = irFunction(out, "app.main.run\$R_S1_E")
+        val pin = fn.indexOf("reuPinWrite")
+        val call = fn.indexOf("app.main.reset\$out_S1_E", pin)
+        val unpin = fn.indexOf("reuUnpin", call)
+        assertTrue(pin >= 0 && call > pin && unpin > call,
+            "out struct parameter must pinWrite, call, unpin:\n$fn")
+        val nested = irFunction(out, "app.main.runNested\$R_S1_E")
+        val np = nested.indexOf("reuPinWrite")
+        val nc = nested.indexOf("app.main.resetInner\$out_S5_Inner", np)
+        val nu = nested.indexOf("reuUnpin", nc)
+        assertTrue(np >= 0 && nc > np && nu > nc,
+            "nested out struct field must pinWrite, call, unpin:\n$nested")
+    }
+
+    @Test fun `field assignment evaluates RHS before pinning write`() {
+        val out = irForMain("""
+            package app
+            import wolin.*
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() {} }
+
+            fun remote(e: E^): ubyte { return e.hp }
+            fun set(e: reuOwn E) { e.hp = remote(e) }
+        """.trimIndent())
+        val fn = irFunction(out, "app.main.set\$R_S1_E")
+        val call = fn.indexOf("app.main.remote\$view_S1_E")
+        val pinWrite = fn.indexOf("reuPinWrite")
+        assertTrue(call >= 0 && pinWrite > call,
+            "field assignment must evaluate RHS call before pinning write:\n$fn")
+    }
+
+    @Test fun `method receiver pin is acquired after argument evaluation`() {
+        val out = irForMain("""
+            package app
+            import wolin.*
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() {} }
+            impl E { fun hit(n: ubyte): ubyte { return this.hp } }
+
+            fun remote(e: E^): ubyte { return e.hp }
+            fun run(e: reuOwn E): ubyte { return e.hit(remote(e)) }
+        """.trimIndent())
+        val fn = irFunction(out, "app.main.run\$R_S1_E")
+        val call = fn.indexOf("app.main.remote\$view_S1_E")
+        val pinWrite = fn.indexOf("reuPinWrite")
+        assertTrue(call >= 0 && pinWrite > call,
+            "method receiver pin must be acquired after argument evaluation:\n$fn")
+    }
+
     @Test fun `narrowed nullable reuOwn field access pins after the null check`() {
         val out = irForMain("""
             package app
