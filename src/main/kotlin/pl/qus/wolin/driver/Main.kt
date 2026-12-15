@@ -25,6 +25,8 @@ wolinc [options] <file.kt>...
       --keep-ir           keep the .ll next to the .prg
       --hires             link with the hi-res memory map
       --all-ram           link with the all-RAM memory map (${'$'}0801-${'$'}FFFF)
+      --os                link with the REU multitasking OS memory map (enables --stack-interp)
+      --stack-interp      allocate string interpolation buffers on the soft stack
   -T, --linker-script <f> use a custom linker script
       --rust-archive <f>  link a Rust archive into the program (repeatable)
       --rust-map <file>   symbol map: '<wolin symbol> = <rust symbol>' per line
@@ -46,6 +48,10 @@ private data class Options(
     val hires: Boolean = false,
     /** Link with the all-RAM memory map. */
     val allRam: Boolean = false,
+    /** Link with the REU multitasking OS memory map (and reentrant stack interpolation). */
+    val os: Boolean = false,
+    /** Allocate string interpolation buffers on the soft stack instead of static .bss. */
+    val stackInterp: Boolean = false,
     /** Custom linker script path. */
     val linkerScript: Path? = null,
 )
@@ -85,6 +91,8 @@ private fun parseArgs(args: List<String>): Options? {
     var keepIr = false
     var hires = false
     var allRam = false
+    var os = false
+    var stackInterp = false
     var linkerScript: Path? = null
     var rustMap: Path? = null
     var i = 0
@@ -99,6 +107,8 @@ private fun parseArgs(args: List<String>): Options? {
             "--keep-ir" -> keepIr = true
             "--hires" -> hires = true
             "--all-ram" -> allRam = true
+            "--os" -> os = true
+            "--stack-interp" -> stackInterp = true
             "-T", "--linker-script" -> { if (i + 1 >= args.size) return null; i++; linkerScript = Path.of(args[i]) }
             "--rust-archive" -> {
                 if (i + 1 >= args.size) return null
@@ -113,7 +123,10 @@ private fun parseArgs(args: List<String>): Options? {
         }
         i++
     }
-    return Options(inputs, output, debug, emitIr, sdk, target, keepIr, rustArchives, rustMap, hires, allRam, linkerScript)
+    return Options(
+        inputs, output, debug, emitIr, sdk, target, keepIr, rustArchives, rustMap,
+        hires, allRam, os, stackInterp || os, linkerScript,
+    )
 }
 
 private fun run(opts: Options): Int {
@@ -145,14 +158,14 @@ private fun run(opts: Options): Int {
         return 0
     }
     val workDir = Files.createTempDirectory("wolinc")
-    val profileCount = listOf(opts.hires, opts.allRam, opts.linkerScript != null).count { it }
+    val profileCount = listOf(opts.hires, opts.allRam, opts.os, opts.linkerScript != null).count { it }
     if (profileCount > 1) {
-        System.err.println("error: --hires, --all-ram, and --linker-script are mutually exclusive")
+        System.err.println("error: --hires, --all-ram, --os, and --linker-script are mutually exclusive")
         return 1
     }
     val llFiles = compileToPrgFile(
         opts.inputs, output, sdk, workDir, opts.rustArchives, opts.rustMap,
-        opts.hires, opts.allRam, opts.linkerScript,
+        opts.hires, opts.allRam, opts.linkerScript, opts.os, opts.stackInterp,
     )
     if (llFiles == null) {
         workDir.deleteRecursively()
@@ -187,6 +200,8 @@ internal fun compileToPrgFile(
     hires: Boolean = false,
     allRam: Boolean = false,
     linkerScript: Path? = null,
+    os: Boolean = false,
+    stackInterp: Boolean = os,
 ): List<Path>? {
     val compiled = compileFiles(inputs) ?: return null
     val llFiles = writeIrFiles(compiled, workDir)
@@ -244,6 +259,14 @@ internal fun compileToPrgFile(
             val script = Path.of("stdlib/link/c64-allram.ld")
             if (!Files.exists(script)) {
                 System.err.println("error: all-ram linker script not found: $script")
+                return null
+            }
+            script
+        }
+        os -> {
+            val script = Path.of("stdlib/link/c64-os.ld")
+            if (!Files.exists(script)) {
+                System.err.println("error: OS linker script not found: $script")
                 return null
             }
             script

@@ -61,33 +61,41 @@ class DriverModule(private val b: IrBuilder) {
             includeFloat = files.any { it.usesFloatInterp },
         )
         val externals = files.flatMap { it.externalSymbols }.toSet()
-        val heapBounds = buildList {
+        val declaredLinkerSyms = mutableSetOf<String>()
+        fun linkerSymGetter(wolinSym: String, linkerSym: String): String {
+            val decl = if (declaredLinkerSyms.add(linkerSym)) "@$linkerSym = external global i8\n" else ""
+            return """
+                ${decl}define i16 @"$wolinSym"() {
+                entry:
+                  %p = ptrtoint ptr @$linkerSym to i16
+                  ret i16 %p
+                }
+            """.trimIndent()
+        }
+        val linkerIntrinsics = buildList {
             if ("wolin.heap.__heapStart" in externals) {
-                add(
-                    """
-                    @__heap_start = external global i8
-                    define i16 @"wolin.heap.__heapStart"() {
-                    entry:
-                      %p = ptrtoint ptr @__heap_start to i16
-                      ret i16 %p
-                    }
-                    """.trimIndent(),
-                )
+                add(linkerSymGetter("wolin.heap.__heapStart", "__heap_start"))
             }
             if ("wolin.heap.__stackBase" in externals) {
-                add(
-                    """
-                    @__stack = external global i8
-                    define i16 @"wolin.heap.__stackBase"() {
-                    entry:
-                      %p = ptrtoint ptr @__stack to i16
-                      ret i16 %p
-                    }
-                    """.trimIndent(),
-                )
+                add(linkerSymGetter("wolin.heap.__stackBase", "__stack"))
+            }
+            if ("wolin.os.kernel.__zpNoinitStart" in externals) {
+                add(linkerSymGetter("wolin.os.kernel.__zpNoinitStart", "__zp_noinit_start"))
+            }
+            if ("wolin.os.kernel.__zpNoinitSize" in externals) {
+                add(linkerSymGetter("wolin.os.kernel.__zpNoinitSize", "__zp_noinit_size"))
+            }
+            if ("wolin.os.kernel.__noinitStart" in externals) {
+                add(linkerSymGetter("wolin.os.kernel.__noinitStart", "__noinit_start"))
+            }
+            if ("wolin.os.kernel.__noinitSize" in externals) {
+                add(linkerSymGetter("wolin.os.kernel.__noinitSize", "__noinit_size"))
+            }
+            if ("wolin.os.kernel.__osStackTop" in externals) {
+                add(linkerSymGetter("wolin.os.kernel.__osStackTop", "__stack"))
             }
         }.joinToString("\n\n")
-        val body = listOf(runtime, heapBounds, declares.joinToString("\n"), b.render())
+        val body = listOf(runtime, linkerIntrinsics, declares.joinToString("\n"), b.render())
             .filter { it.isNotEmpty() }
             .joinToString("\n\n")
         return "target triple = \"mos-c64\"\n\n" + body
