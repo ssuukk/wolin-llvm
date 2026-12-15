@@ -87,6 +87,15 @@ full `$0002-$008F` region to LLVM-MOS and `$0090-$00FA` to the C64 KERNAL.
   nestable IRQ-masked critical sections.
 - `osSetPanicHandler(handler: uword)`, `osLastPanicCode(): ubyte`,
   `osPanic(code: ubyte)`.
+- **Process-window swap hook (Phase 2 preparation):**
+  `PROC_RESIDENT = 0`, `OS_PROC_WINDOW_BASE = 0x3000`,
+  `OS_SYSCALL_TABLE_BASE = 0x0900`, and
+  `osSetTaskProcess(tid, procBank, baseHi, pages): bool` associate a task with
+  a REU-backed RAM window (`[baseHi<<8 .. +pages<<8)` in `procBank`). When
+  switching between tasks with different `procBank`s, `OsSwitchRuntime` swaps
+  the window automatically; resident threads (`0`) and threads sharing the same
+  `procBank` skip it in ~12 cycles. See
+  `../docs/superpowers/specs/2026-12-15-reu-process-swapping-design.md`.
 
 ### Synchronization & IPC (`sync.kt`, `mailbox.kt`)
 

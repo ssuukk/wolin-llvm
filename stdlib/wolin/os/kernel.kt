@@ -19,6 +19,9 @@ const val TASK_NONE: ubyte = 0xff
 const val NUM_PRIORITIES: ubyte = 8
 const val TASK_SLOT_SIZE: uword = 4096
 const val OS_REU_SLOT_BLOCKS: uword = 256         // 16 tasks x 4 KiB = 64 KiB = 256 REU blocks
+const val PROC_RESIDENT: ubyte = 0                // resident task (no process RAM window swap)
+const val OS_PROC_WINDOW_BASE: uword = 0x3000     // reserved Phase 2 user-process load base
+const val OS_SYSCALL_TABLE_BASE: uword = 0x0900   // reserved Phase 2 fixed syscall jump table
 const val DEFAULT_SLICE_TICKS: ubyte = 2
 const val DEFAULT_TICK_LATCH_PAL: uword = 19704   // ~50 Hz on PAL C64 (985,248 Hz)
 const val DEFAULT_TICK_LATCH_NTSC: uword = 20454  // ~50 Hz on NTSC C64 (1,022,727 Hz)
@@ -95,12 +98,18 @@ internal const val OS_HIGHEST_BIT: ubyte[256] = { i ->
 @zeropage internal var osNextWakeHi: ubyte = 0
 @zeropage internal var osTicksLo: ubyte = 0
 @zeropage internal var osTicksHi: ubyte = 0
+@zeropage internal var osActiveProcBank: ubyte = PROC_RESIDENT
+@zeropage internal var osActiveProcBaseHi: ubyte = 0
+@zeropage internal var osActiveProcPages: ubyte = 0
 
 // --- Switcher-shared TCB arrays (.bss, NEVER swapped!) ---
 
 internal var osTcbHwSp: ubyte[16]
 internal var osTcbReuHi: ubyte[16]
 internal var osTcbReuBank: ubyte[16]
+internal var osTcbProcBank: ubyte[16]
+internal var osTcbProcBaseHi: ubyte[16]
+internal var osTcbProcPages: ubyte[16]
 
 // --- Scheduler-only SoA TCB arrays (.bss, NEVER swapped!) ---
 
@@ -432,6 +441,9 @@ fun osInit(
     osNextWakeLo = 0
     osNextWakeHi = 0
     osReadyMask = 0
+    osActiveProcBank = PROC_RESIDENT
+    osActiveProcBaseHi = 0
+    osActiveProcPages = 0
     osPanicCode = 0
     osUseKernalIrq = useKernalIrq
     osTickLatch = tickLatch
@@ -474,6 +486,9 @@ fun osInit(
         osTcbHwSp[i] = 0xff
         osTcbReuHi[i] = slotAddr.lo.hi
         osTcbReuBank[i] = slotAddr.hi.toUbyte()
+        osTcbProcBank[i] = PROC_RESIDENT
+        osTcbProcBaseHi[i] = 0
+        osTcbProcPages[i] = 0
         osTcbState[i] = TaskState.FREE
         osTcbPrio[i] = 0
         osTcbNext[i] = TASK_NONE
@@ -553,6 +568,9 @@ fun osSpawn(entryAddr: uword, arg: uword = 0, prio: ubyte = 1): ubyte {
     swapOut(addrOf(osStageBuf), slotAddr + 0x0100, 32)
 
     osTcbPrio[tid] = clampedPrio
+    osTcbProcBank[tid] = PROC_RESIDENT
+    osTcbProcBaseHi[tid] = 0
+    osTcbProcPages[tid] = 0
     osTcbHasTimeout[tid] = false
     osTcbWaitQueue[tid] = 0
     osTcbWaitResult[tid] = WaitResult.OK
@@ -642,6 +660,9 @@ fun osTaskExit() {
     val tid: ubyte = osCurTask
     osTcbHasTimeout[tid] = false
     osTcbWaitQueue[tid] = 0
+    osTcbProcBank[tid] = PROC_RESIDENT
+    osTcbProcBaseHi[tid] = 0
+    osTcbProcPages[tid] = 0
     osTcbState[tid] = TaskState.FREE
     osLockDepth = 0
     __osSoftSwitch()
@@ -667,4 +688,19 @@ fun osCurrentTask(): ubyte {
 // Start 256-byte REU block index of the OS task-slot region (default 256 = Bank 1).
 fun osReuStartBlock(): uword {
     return (osReuBaseAddr shr 8).toUword()
+}
+
+// Associate task [tid] with a REU-backed process RAM window `[baseHi<<8 .. +pages<<8)`
+// mirrored in REU bank [procBank] (0 = PROC_RESIDENT, no window swap).
+// Prepared hook for Phase 2 REU-swapped executable processes and overlays.
+fun osSetTaskProcess(tid: ubyte, procBank: ubyte, baseHi: ubyte, pages: ubyte): bool {
+    if (!osInitialized || tid >= MAX_TASKS || osTcbState[tid] == TaskState.FREE) {
+        return false
+    }
+    osLock()
+    osTcbProcBank[tid] = procBank
+    osTcbProcBaseHi[tid] = baseHi
+    osTcbProcPages[tid] = pages
+    osUnlock()
+    return true
 }

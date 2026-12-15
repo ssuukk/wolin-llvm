@@ -709,4 +709,68 @@ class OsRunTest {
         assertEquals(0.toByte(), mem[6], "free blocks hi == 0 after freeing, mem=$dump")
         assertEquals(0x5a.toByte(), mem[7], "coordinator finished intact, mem=$dump")
     }
+
+    @Test fun `osSetTaskProcess isolates shared C64 RAM window across REU banks`() {
+        val mem = runOsProgram(
+            """
+            package app
+            import c64.reu.*
+            import wolin.os.*
+
+            var out: ubyte[16]^0x0400
+            // Both tasks read and write the EXACT SAME C64 RAM window ($8000-$81FF),
+            // backed by REU Bank 2 for task A and REU Bank 3 for task B.
+            var procWin: ubyte[uword]^0x8000
+
+            fun procTaskA(arg: uword) {
+                var ok: ubyte = 0
+                var i: ubyte = 0
+                while (i < 6) {
+                    procWin[0] = 0x10 + i
+                    procWin[511] = 0xa0 + i
+                    osYield()
+                    if (procWin[0] == (0x10 + i) && procWin[511] == (0xa0 + i)) {
+                        ok++
+                    }
+                    i++
+                }
+                out[0] = ok
+            }
+
+            fun procTaskB(arg: uword) {
+                var ok: ubyte = 0
+                var i: ubyte = 0
+                while (i < 6) {
+                    procWin[0] = 0x20 + i
+                    procWin[511] = 0xb0 + i
+                    osYield()
+                    if (procWin[0] == (0x20 + i) && procWin[511] == (0xb0 + i)) {
+                        ok++
+                    }
+                    i++
+                }
+                out[1] = ok
+            }
+
+            fun main() {
+                if (osInit(useKernalIrq = false, tickLatch = 19704, quantum = 20)) {
+                    // Pre-zero the 2-page window in both Bank 2 ($028000) and Bank 3 ($038000).
+                    fill(0x8000, 512, 0)
+                    swapOut(0x8000, 0x028000, 512)
+                    swapOut(0x8000, 0x038000, 512)
+
+                    val tidA: ubyte = osSpawn(procTaskA, 0, 2)
+                    val tidB: ubyte = osSpawn(procTaskB, 0, 2)
+                    val okA: bool = osSetTaskProcess(tidA, 2, 0x80, 2)
+                    val okB: bool = osSetTaskProcess(tidB, 3, 0x80, 2)
+                    out[2] = if (okA && okB) 1 else 0
+                    osStart()
+                }
+            }
+            """.trimIndent(),
+        )
+        assertEquals(6.toByte(), mem[0], "procTaskA kept its isolated $8000-$81FF bank across yields")
+        assertEquals(6.toByte(), mem[1], "procTaskB kept its isolated $8000-$81FF bank across yields")
+        assertEquals(1.toByte(), mem[2], "osSetTaskProcess succeeded for both tasks")
+    }
 }

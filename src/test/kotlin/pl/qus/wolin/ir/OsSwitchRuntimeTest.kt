@@ -68,11 +68,17 @@ class OsSwitchRuntimeTest {
             @zeropage internal var osNextWakeHi: ubyte = 0
             @zeropage internal var osTicksLo: ubyte = 0
             @zeropage internal var osTicksHi: ubyte = 0
+            @zeropage internal var osActiveProcBank: ubyte = 0
+            @zeropage internal var osActiveProcBaseHi: ubyte = 0
+            @zeropage internal var osActiveProcPages: ubyte = 0
 
             internal var osTcbHwSp: ubyte[16]
             internal var osTcbReuLo: ubyte[16]
             internal var osTcbReuHi: ubyte[16]
             internal var osTcbReuBank: ubyte[16]
+            internal var osTcbProcBank: ubyte[16]
+            internal var osTcbProcBaseHi: ubyte[16]
+            internal var osTcbProcPages: ubyte[16]
 
             internal noinline fun osSchedule() {
                 osSliceLeft = 2

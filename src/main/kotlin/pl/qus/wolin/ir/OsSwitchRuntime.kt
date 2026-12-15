@@ -261,6 +261,54 @@ object OsSwitchRuntime {
             ".Los_fetch_and_resume:",
             "  lda #\$3f",
             "  sta \$df0a",
+            "",
+            // 0. Process RAM window swap (Phase 2 hook): skipped in ~12 cycles when
+            //    incoming procBank == osActiveProcBank (all resident threads share 0).
+            "  ldy \"wolin.os.kernel.osCurTask\"",
+            "  lda \"wolin.os.kernel.osTcbProcBank\",y",
+            "  cmp \"wolin.os.kernel.osActiveProcBank\"",
+            "  beq .Los_proc_done",
+            "  lda \"wolin.os.kernel.osActiveProcBank\"",
+            "  beq .Los_proc_fetch",
+            "  ldx \"wolin.os.kernel.osActiveProcPages\"",
+            "  beq .Los_proc_fetch",
+            "  lda #\$00",
+            "  sta \$df02",
+            "  sta \$df04",
+            "  sta \$df07",
+            "  lda \"wolin.os.kernel.osActiveProcBaseHi\"",
+            "  sta \$df03",
+            "  sta \$df05",
+            "  lda \"wolin.os.kernel.osActiveProcBank\"",
+            "  sta \$df06",
+            "  stx \$df08",
+            "  lda #\$90",
+            "  sta \$df01",
+            ".Los_proc_fetch:",
+            "  ldy \"wolin.os.kernel.osCurTask\"",
+            "  lda \"wolin.os.kernel.osTcbProcBank\",y",
+            "  sta \"wolin.os.kernel.osActiveProcBank\"",
+            "  lda \"wolin.os.kernel.osTcbProcBaseHi\",y",
+            "  sta \"wolin.os.kernel.osActiveProcBaseHi\"",
+            "  lda \"wolin.os.kernel.osTcbProcPages\",y",
+            "  sta \"wolin.os.kernel.osActiveProcPages\"",
+            "  tax",
+            "  beq .Los_proc_done",
+            "  lda \"wolin.os.kernel.osActiveProcBank\"",
+            "  beq .Los_proc_done",
+            "  lda #\$00",
+            "  sta \$df02",
+            "  sta \$df04",
+            "  sta \$df07",
+            "  lda \"wolin.os.kernel.osActiveProcBaseHi\"",
+            "  sta \$df03",
+            "  sta \$df05",
+            "  lda \"wolin.os.kernel.osActiveProcBank\"",
+            "  sta \$df06",
+            "  stx \$df08",
+            "  lda #\$91",
+            "  sta \$df01",
+            ".Los_proc_done:",
             "  ldy \"wolin.os.kernel.osCurTask\"",
             "  lda \"wolin.os.kernel.osTcbReuHi\",y",
             "  sta \$fb",
@@ -428,10 +476,16 @@ object OsSwitchRuntime {
             @"wolin.os.kernel.osNextWakeHi" = external global i8
             @"wolin.os.kernel.osTicksLo" = external global i8
             @"wolin.os.kernel.osTicksHi" = external global i8
+            @"wolin.os.kernel.osActiveProcBank" = external global i8
+            @"wolin.os.kernel.osActiveProcBaseHi" = external global i8
+            @"wolin.os.kernel.osActiveProcPages" = external global i8
             @"wolin.os.kernel.osTcbHwSp" = external global [16 x i8]
             @"wolin.os.kernel.osTcbReuHi" = external global [16 x i8]
             @"wolin.os.kernel.osTcbReuBank" = external global [16 x i8]
-            @llvm.used = appending global [14 x ptr] [
+            @"wolin.os.kernel.osTcbProcBank" = external global [16 x i8]
+            @"wolin.os.kernel.osTcbProcBaseHi" = external global [16 x i8]
+            @"wolin.os.kernel.osTcbProcPages" = external global [16 x i8]
+            @llvm.used = appending global [20 x ptr] [
               ptr @"wolin.os.kernel.osSchedule$",
               ptr @"wolin.os.kernel.osPanic${'$'}u8",
               ptr @"wolin.os.kernel.osCurTask",
@@ -443,9 +497,15 @@ object OsSwitchRuntime {
               ptr @"wolin.os.kernel.osNextWakeHi",
               ptr @"wolin.os.kernel.osTicksLo",
               ptr @"wolin.os.kernel.osTicksHi",
+              ptr @"wolin.os.kernel.osActiveProcBank",
+              ptr @"wolin.os.kernel.osActiveProcBaseHi",
+              ptr @"wolin.os.kernel.osActiveProcPages",
               ptr @"wolin.os.kernel.osTcbHwSp",
               ptr @"wolin.os.kernel.osTcbReuHi",
-              ptr @"wolin.os.kernel.osTcbReuBank"
+              ptr @"wolin.os.kernel.osTcbReuBank",
+              ptr @"wolin.os.kernel.osTcbProcBank",
+              ptr @"wolin.os.kernel.osTcbProcBaseHi",
+              ptr @"wolin.os.kernel.osTcbProcPages"
             ], section "llvm.metadata"
         """.trimIndent()
 
