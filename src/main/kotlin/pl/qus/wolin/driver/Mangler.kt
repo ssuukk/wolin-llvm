@@ -42,6 +42,10 @@ object Mangler {
             val elem = type.elementType?.let { typeTag(it) } ?: "unit"
             "O_$elem"
         }
+        TypeKind.REU_OWN -> {
+            val elem = type.elementType?.let { typeTag(it) } ?: "unit"
+            "R_$elem"
+        }
         TypeKind.STRUCT -> {
             val name = type.structName ?: ""
             "S${name.length}_$name"

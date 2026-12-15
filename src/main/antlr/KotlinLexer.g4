@@ -114,6 +114,7 @@ OBJECT: 'object' ;
 VAL: 'val' ;
 VAR: 'var' ;
 OWN: 'own' ;
+REUOWN: 'reuOwn' ;
 TYPE_ALIAS: 'typealias' ;
 CONSTRUCTOR: 'constructor' ;
 BY: 'by' ;
@@ -411,6 +412,7 @@ Inside_TRIPLE_QUOTE_OPEN: TRIPLE_QUOTE_OPEN -> pushMode(MultiLineString), type(T
 Inside_VAL: VAL -> type(VAL) ;
 Inside_VAR: VAR -> type(VAR) ;
 Inside_OWN: OWN -> type(OWN) ;
+Inside_REUOWN: REUOWN -> type(REUOWN) ;
 Inside_OBJECT: OBJECT -> type(OBJECT) ;
 Inside_STRUCT: STRUCT -> type(STRUCT) ;
 Inside_TRAIT: TRAIT -> type(TRAIT) ;

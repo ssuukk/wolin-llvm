@@ -353,6 +353,10 @@ sealed interface Ast {
         val dropSymbol: String,
         val freeSymbol: String,
         val elementType: WolinType? = null,
+        val isReu: Boolean = false,
+        val pinReadSymbol: String? = null,
+        val pinWriteSymbol: String? = null,
+        val unpinSymbol: String? = null,
     )
     data class ReturnAt(val address: Int) : Ast
 

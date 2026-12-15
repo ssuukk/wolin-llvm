@@ -84,7 +84,7 @@ class Ownership {
     }
 
     private fun isNullableOwner(symbol: Symbol.DataSymbol): Boolean =
-        symbol.type.kind == TypeKind.OWN && symbol.type.nullable
+        symbol.type.isOwnerType && symbol.type.nullable
 
     private fun recordTouch(symbol: Symbol.DataSymbol) {
         if (touchSuppressed > 0 || !isNullableOwner(symbol)) return

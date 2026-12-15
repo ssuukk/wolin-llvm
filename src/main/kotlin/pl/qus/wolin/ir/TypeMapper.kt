@@ -20,8 +20,9 @@ object TypeMapper {
         TypeKind.STRING -> IrType.Ptr
         TypeKind.ARRAY -> IrType.Ptr
         TypeKind.FUNCTION -> IrType.Ptr
-        // An owner is a 2-byte pointer to heap storage.
+        // A heap owner is a 2-byte pointer; a REU owner is a 4-byte handle.
         TypeKind.OWN -> IrType.Ptr
+        TypeKind.REU_OWN -> IrType.I32
         // A trait value is addressed: the expression emits the cell address.
         TypeKind.TRAIT -> IrType.Ptr
         TypeKind.STRUCT ->

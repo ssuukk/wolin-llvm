@@ -1500,8 +1500,15 @@ class AstBuilder(private val baseDir: Path? = null) {
     private fun buildTypeReference(ctx: KotlinParser.TypeReferenceContext): TypeInfo {
         if (ctx.OWN() != null) {
             val inner = buildOwnedType(ctx.ownedType() ?: unsupported("own type"))
-            val own = Types.own(inner)
-            return TypeInfo(applyArrayDeclaration(own, ctx.arrayDeclaration()), null)
+            val type = applyArrayDeclaration(Types.own(inner), ctx.arrayDeclaration())
+            val location = ctx.locationReference()?.let { buildLocation(it, type) }
+            return TypeInfo(type, location)
+        }
+        if (ctx.REUOWN() != null) {
+            val inner = buildOwnedType(ctx.ownedType() ?: unsupported("reuOwn type"))
+            val type = applyArrayDeclaration(Types.reuOwn(inner), ctx.arrayDeclaration())
+            val location = ctx.locationReference()?.let { buildLocation(it, type) }
+            return TypeInfo(type, location)
         }
         if (ctx.DYNAMIC() != null) unsupported("dynamic type")
         val userType = ctx.userType() ?: unsupported("type")
@@ -1523,6 +1530,9 @@ class AstBuilder(private val baseDir: Path? = null) {
     private fun buildOwnedType(ctx: KotlinParser.OwnedTypeContext): WolinType {
         if (ctx.OWN() != null) {
             return Types.own(buildOwnedType(ctx.ownedType() ?: unsupported("own type")))
+        }
+        if (ctx.REUOWN() != null) {
+            return Types.reuOwn(buildOwnedType(ctx.ownedType() ?: unsupported("reuOwn type")))
         }
         val userType = ctx.userType() ?: unsupported("own type")
         return baseType(qualifiedName(userType))
