@@ -82,6 +82,21 @@ class DowncastTest {
         assertRejected(mainBody("var s: Shape = rect; var u: Unrelated = s as Unrelated"), "Trait Unrelated is not a supertrait of Shape")
     }
 
+    @Test fun `cast struct view cannot be passed to mutable or out struct parameters`() {
+        assertRejected(
+            base +
+                "fun bump(var r: Rect) { r.w = 1 }\n" +
+                "fun main() { var s: Shape = rect; bump(s as Rect) }\n",
+            "Argument to mutable struct parameter must be mutable struct storage",
+        )
+        assertRejected(
+            base +
+                "fun reset(out r: Rect) { r.w = 1 }\n" +
+                "fun main() { var s: Shape = rect; reset(s as Rect) }\n",
+            "Argument to out parameter must be mutable struct storage",
+        )
+    }
+
     @Test fun `safe cast is rejected`() {
         assertRejected(mainBody("var s: Shape = rect; val r = s as? Rect"), "Safe cast 'as?' is not supported (use 'is' and 'as')")
     }

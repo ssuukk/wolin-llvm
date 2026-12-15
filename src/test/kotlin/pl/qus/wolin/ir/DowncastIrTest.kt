@@ -50,9 +50,10 @@ class DowncastIrTest {
         assertTrue(width.contains("@\"vt.t.Rect.Shape\""), out)
         val brk = width.indexOf("asm sideeffect \"brk\"")
         val unreach = width.indexOf("unreachable", brk)
+        val dataLoad = width.indexOf("load ptr, ptr", unreach)
         assertTrue(brk >= 0, out)
         assertTrue(unreach > brk, out)
-        assertTrue(width.contains("load ptr, ptr"), out)
+        assertTrue(dataLoad > unreach, "data load must follow the failure block:\n$width")
     }
 
     @Test fun `static trait identity and supertrait checks keep one evaluation and no vtable compare`() {
