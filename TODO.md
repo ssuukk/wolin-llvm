@@ -6,8 +6,8 @@ gaps moved from the code audit (2026-11-15).
 
 Sources: spec §3 (v1 non-goals), §12 (out of scope), the diagnostic
 catalogue in `UnsupportedTest`, and a code audit of 2026-11-15.
-\
-## This cycle — open
+
+## References and owners
 
 - [ ] **Reference counting (`Rc<T>`)** — shared ownership as a separate
       library/type for the cases a single owner cannot express. Cycles and
@@ -29,8 +29,11 @@ catalogue in `UnsupportedTest`, and a code audit of 2026-11-15.
       non-owning struct view. Same-trait and supertrait targets are static;
       subtrait downcasts and `as?` are rejected.
 
+## Others
+
 - [ ] **Associated types and constants** — `trait S { type Item }` and
-      `trait S { const val K: ubyte }`. Independent of the items above.
+  `trait S { const val K: ubyte }`.
+
 
 ## Design-level v2 items (spec §3 and §12)
 
