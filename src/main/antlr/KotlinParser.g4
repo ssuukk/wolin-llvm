@@ -425,7 +425,7 @@ multiplicativeExpression
     ;
 
 typeRHS
-    : prefixUnaryExpression (NL* typeOperation prefixUnaryExpression)*
+    : prefixUnaryExpression (NL* typeOperation NL* type)*
     ;
 
 prefixUnaryExpression

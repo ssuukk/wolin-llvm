@@ -4,6 +4,7 @@ import pl.qus.wolin.ast.Ast
 import pl.qus.wolin.ast.AddrOf
 import pl.qus.wolin.ast.ArrayAccess
 import pl.qus.wolin.ast.ArrayLiteral
+import pl.qus.wolin.ast.AsCast
 import pl.qus.wolin.ast.AsmExpr
 import pl.qus.wolin.ast.Assign
 import pl.qus.wolin.ast.BinaryOp
@@ -26,6 +27,7 @@ import pl.qus.wolin.ast.FunDecl
 import pl.qus.wolin.ast.FunctionLit
 import pl.qus.wolin.ast.GlobalDecl
 import pl.qus.wolin.ast.IfExpr
+import pl.qus.wolin.ast.IsCheck
 import pl.qus.wolin.ast.IfStmt
 import pl.qus.wolin.ast.JoinWordsExpr
 import pl.qus.wolin.ast.LabelStmt
@@ -585,6 +587,8 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
                 }
             }
             is MemberAccess -> collectVarRefs(expr.receiver, out, visitedInlines, visitedDefaults, ownerPrefix, extOut)
+            is IsCheck -> collectVarRefs(expr.value, out, visitedInlines, visitedDefaults, ownerPrefix, extOut)
+            is AsCast -> collectVarRefs(expr.value, out, visitedInlines, visitedDefaults, ownerPrefix, extOut)
             is FunctionLit -> expr.body.forEach { collectStmtVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix, extOut) }
             is Convert -> collectVarRefs(expr.value, out, visitedInlines, visitedDefaults, ownerPrefix, extOut)
             is AsmExpr -> expr.args.forEach { collectVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix, extOut) }
@@ -855,6 +859,8 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
                     e.entries.any { entry -> entry.conditions.any(::usesStackExpr) || usesStack(entry.body) }
             is UnaryOp -> usesStackExpr(e.operand)
             is BinaryOp -> usesStackExpr(e.left) || usesStackExpr(e.right)
+            is IsCheck -> usesStackExpr(e.value)
+            is AsCast -> usesStackExpr(e.value)
             is Call ->
                 e.receiverTraitTarget != null ||
                     e.argTraitTargets.any { it != null } ||
@@ -910,6 +916,8 @@ class ModuleEmitter(private val b: IrBuilder = IrBuilder()) {
             e.entries.any { containsReturnStmt(it.body) }
         is UnaryOp -> containsReturnInExpr(e.operand)
         is BinaryOp -> containsReturnInExpr(e.left) || containsReturnInExpr(e.right)
+        is IsCheck -> containsReturnInExpr(e.value)
+        is AsCast -> containsReturnInExpr(e.value)
         is Call -> containsReturnInExpr(e.callee) || e.args.any { containsReturnInExpr(it) } ||
             e.defaultArgs.any { containsReturnInExpr(it.second) }
         is Assign -> containsReturnInExpr(e.target) || containsReturnInExpr(e.value)

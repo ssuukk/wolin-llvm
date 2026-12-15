@@ -403,6 +403,8 @@ Inside_EXCL_EQEQ: EXCL_EQEQ  -> type(EXCL_EQEQ) ;
 Inside_NOT_IS: NOT_IS -> type(NOT_IS) ;
 Inside_NOT_IN: NOT_IN -> type(NOT_IN) ;
 Inside_AS_SAFE: AS_SAFE  -> type(AS_SAFE) ;
+Inside_AS: AS  -> type(AS) ;
+Inside_IS: IS  -> type(IS) ;
 Inside_EQEQ: EQEQ  -> type(EQEQ) ;
 Inside_EQEQEQ: EQEQEQ  -> type(EQEQEQ) ;
 Inside_SINGLE_QUOTE: SINGLE_QUOTE  -> type(SINGLE_QUOTE) ;

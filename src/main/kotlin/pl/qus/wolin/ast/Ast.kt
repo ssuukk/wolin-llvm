@@ -385,6 +385,19 @@ sealed interface Ast {
     data class VarRef(val name: String, override var type: WolinType) : Expr
     data class UnaryOp(val op: String, val operand: Expr, override var type: WolinType, val prefix: Boolean = false) : Expr
     data class BinaryOp(val op: String, val left: Expr, val right: Expr, override var type: WolinType) : Expr
+    /** `value is Target` / `value !is Target`. */
+    data class IsCheck(
+        val value: Expr,
+        var targetType: WolinType,
+        val negated: Boolean,
+        override var type: WolinType,
+    ) : Expr
+    /** `value as Target`; struct targets produce a non-first-class struct view. */
+    data class AsCast(
+        val value: Expr,
+        var targetType: WolinType,
+        override var type: WolinType,
+    ) : Expr
     data class Call(
         val callee: Expr,
         val args: List<Expr>,
@@ -699,6 +712,8 @@ typealias StringPart = Ast.StringTemplate.Part
 typealias VarRef = Ast.VarRef
 typealias UnaryOp = Ast.UnaryOp
 typealias BinaryOp = Ast.BinaryOp
+typealias IsCheck = Ast.IsCheck
+typealias AsCast = Ast.AsCast
 typealias Call = Ast.Call
 typealias ThisRef = Ast.ThisRef
 typealias MemberAccess = Ast.MemberAccess

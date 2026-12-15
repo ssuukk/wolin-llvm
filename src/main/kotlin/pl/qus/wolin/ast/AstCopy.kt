@@ -156,6 +156,17 @@ private fun copyExpr(e: Expr, typeMap: Map<String, WolinType>, replaceThis: Stri
     is VarRef -> VarRef(e.name, substituteType(e.type, typeMap))
     is UnaryOp -> UnaryOp(e.op, copyExpr(e.operand, typeMap, replaceThis), substituteType(e.type, typeMap), e.prefix)
     is BinaryOp -> BinaryOp(e.op, copyExpr(e.left, typeMap, replaceThis), copyExpr(e.right, typeMap, replaceThis), substituteType(e.type, typeMap))
+    is IsCheck -> IsCheck(
+        copyExpr(e.value, typeMap, replaceThis),
+        substituteType(e.targetType, typeMap),
+        e.negated,
+        substituteType(e.type, typeMap),
+    )
+    is AsCast -> AsCast(
+        copyExpr(e.value, typeMap, replaceThis),
+        substituteType(e.targetType, typeMap),
+        substituteType(e.type, typeMap),
+    )
     is Call -> Call(
         copyExpr(e.callee, typeMap, replaceThis),
         e.args.map { copyExpr(it, typeMap, replaceThis) },

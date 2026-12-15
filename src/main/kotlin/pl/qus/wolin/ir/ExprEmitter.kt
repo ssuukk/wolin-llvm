@@ -6,6 +6,7 @@ import pl.qus.wolin.ast.Ast
 import pl.qus.wolin.ast.ArrayAccess
 import pl.qus.wolin.ast.AddrOf
 import pl.qus.wolin.ast.ArrayLiteral
+import pl.qus.wolin.ast.AsCast
 import pl.qus.wolin.ast.AsmExpr
 import pl.qus.wolin.ast.Assign
 import pl.qus.wolin.ast.BinaryOp
@@ -23,6 +24,7 @@ import pl.qus.wolin.ast.FunDecl
 import pl.qus.wolin.ast.HeapClosureRuntime
 import pl.qus.wolin.ast.IfExpr
 import pl.qus.wolin.ast.IntLit
+import pl.qus.wolin.ast.IsCheck
 import pl.qus.wolin.ast.JoinWordsExpr
 import pl.qus.wolin.ast.MemberAccess
 import pl.qus.wolin.ast.NullLit
@@ -362,6 +364,8 @@ class ExprEmitter(
         }
         is UnaryOp -> emitUnary(e)
         is BinaryOp -> emitBinary(e)
+        is IsCheck -> emitIsCheck(e)
+        is AsCast -> emitAsCast(e)
         is Assign -> emitAssign(e)
         is ArrayAccess -> emitArrayAccess(e)
         is MemberAccess -> emitMemberAccess(e)
@@ -431,6 +435,7 @@ class ExprEmitter(
             }
         }
         is MemberAccess -> memberAddress(t)
+        is AsCast -> emitAsCast(t)
         is ArrayAccess -> when (t.type.kind) {
             TypeKind.STRUCT -> structElementPtr(t)
             TypeKind.TRAIT, TypeKind.FUNCTION -> traitElementPtr(t)
@@ -1539,7 +1544,66 @@ class ExprEmitter(
             memberAddress(expr)
         }
         is ThisRef -> stmt.thisValue ?: throw error("this outside an impl method")
+        is AsCast -> emitAsCast(expr)
         else -> throw error("Unsupported struct receiver")
+    }
+
+    /** Loads the vtable pointer from the trait cell containing [value]. */
+    private fun traitVtable(value: Expr): Pair<IrValue, IrValue> {
+        val cell = traitCell(value)
+        val slot = b.instr(IrType.Ptr, "getelementptr i8, ptr ${cell.name}, i16 2")
+        val vt = b.instr(IrType.Ptr, "load ptr, ptr ${slot.name}")
+        return cell to vt
+    }
+
+    private fun emitIsCheck(e: IsCheck): IrValue {
+        val sourceTrait = e.value.type.traitName
+            ?: error("Trait value has no trait name")
+        if (e.targetType.kind == TypeKind.STRUCT) {
+            val (_, vt) = traitVtable(e.value)
+            val structName = e.targetType.structName
+                ?: error("Struct cast target has no name")
+            val symbol = vtableFor(structName, sourceTrait)
+            val predicate = if (e.negated) "ne" else "eq"
+            return b.instr(IrType.I1, "icmp $predicate ptr ${vt.name}, @\"$symbol\"")
+        }
+        // Same trait and supertraits are statically true for every valid
+        // trait value. Evaluate the value once for side effects.
+        traitCell(e.value)
+        return IrValue(if (e.negated) "false" else "true", IrType.I1)
+    }
+
+    private fun emitAsCast(e: AsCast): IrValue {
+        val sourceTrait = e.value.type.traitName
+            ?: error("Trait value has no trait name")
+        return when (e.targetType.kind) {
+            TypeKind.STRUCT -> {
+                val (cell, vt) = traitVtable(e.value)
+                val structName = e.targetType.structName
+                    ?: error("Struct cast target has no name")
+                val symbol = vtableFor(structName, sourceTrait)
+                val ok = b.instr(IrType.I1, "icmp eq ptr ${vt.name}, @\"$symbol\"")
+                val okLabel = stmt.reserveLabel("cast.ok")
+                val failLabel = stmt.reserveLabel("cast.fail")
+                stmt.conditionalBranch(ok, okLabel, failLabel)
+                stmt.openReserved(failLabel)
+                b.instr(IrType.Void, "call void asm sideeffect \"brk\", \"\"()")
+                b.unreachable()
+                stmt.openReserved(okLabel)
+                b.instr(IrType.Ptr, "load ptr, ptr ${cell.name}")
+            }
+            TypeKind.TRAIT -> {
+                if (e.targetType.traitName == sourceTrait) {
+                    traitCell(e.value)
+                } else {
+                    val cell = stmt.traitCellFor(e)
+                        ?: error("No cell for trait cast ${e.value.type} as ${e.targetType}")
+                    storeTraitRef(cell, e.targetType, e.value)
+                    cell
+                }
+            }
+            else -> error("Unsupported cast target ${e.targetType}")
+        }
     }
 
     /** The address of a struct array element. */

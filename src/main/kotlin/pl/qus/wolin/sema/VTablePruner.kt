@@ -3,6 +3,7 @@ package pl.qus.wolin.sema
 import pl.qus.wolin.ast.AddrOf
 import pl.qus.wolin.ast.ArrayAccess
 import pl.qus.wolin.ast.ArrayLiteral
+import pl.qus.wolin.ast.AsCast
 import pl.qus.wolin.ast.AsmExpr
 import pl.qus.wolin.ast.Assign
 import pl.qus.wolin.ast.Ast
@@ -25,6 +26,7 @@ import pl.qus.wolin.ast.FunctionLit
 import pl.qus.wolin.ast.IfExpr
 import pl.qus.wolin.ast.IfStmt
 import pl.qus.wolin.ast.IntLit
+import pl.qus.wolin.ast.IsCheck
 import pl.qus.wolin.ast.JoinWordsExpr
 import pl.qus.wolin.ast.LabelStmt
 import pl.qus.wolin.ast.LocalDecl
@@ -282,6 +284,8 @@ object VTablePruner {
                     walkExpr(expr.right, returnType)
                 }
                 is MemberAccess -> walkExpr(expr.receiver, returnType)
+                is IsCheck -> walkExpr(expr.value, returnType)
+                is AsCast -> walkExpr(expr.value, returnType)
                 is ArrayAccess -> {
                     walkExpr(expr.array, returnType)
                     walkExpr(expr.index, returnType)

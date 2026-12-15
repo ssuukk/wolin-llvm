@@ -2046,6 +2046,7 @@ class TypeChecker {
             (expr.owner == null && (expr.name == "lo" || expr.name == "hi") && isConstantExpr(expr.receiver))
         is UnaryOp -> expr.op in setOf("+", "-", "!", "~") && isConstantExpr(expr.operand)
         is BinaryOp -> isConstantExpr(expr.left) && isConstantExpr(expr.right)
+        is IsCheck, is AsCast -> false
         is Convert -> isConstantExpr(expr.value)
         is RotateExpr -> isConstantExpr(expr.value) && (expr.count == null || isConstantExpr(expr.count))
         is JoinWordsExpr -> isConstantExpr(expr.hi) && isConstantExpr(expr.lo)
@@ -2551,6 +2552,8 @@ class TypeChecker {
             is VarRef -> if (expr.name !in shadowed) out += expr
             is UnaryOp -> varRefs(expr.operand, out, shadowed)
             is BinaryOp -> { varRefs(expr.left, out, shadowed); varRefs(expr.right, out, shadowed) }
+            is IsCheck -> varRefs(expr.value, out, shadowed)
+            is AsCast -> varRefs(expr.value, out, shadowed)
             is Call -> { varRefs(expr.callee, out, shadowed); expr.args.forEach { varRefs(it, out, shadowed) } }
             is ArrayAccess -> { varRefs(expr.array, out, shadowed); varRefs(expr.index, out, shadowed) }
             is Assign -> { varRefs(expr.target, out, shadowed); varRefs(expr.value, out, shadowed) }
@@ -2975,6 +2978,8 @@ class TypeChecker {
                 e.entries.any { entry -> entry.conditions.any(::containsLocalDeclInExpr) || containsLocalDecl(entry.body) }
         is UnaryOp -> containsLocalDeclInExpr(e.operand)
         is BinaryOp -> containsLocalDeclInExpr(e.left) || containsLocalDeclInExpr(e.right)
+        is IsCheck -> containsLocalDeclInExpr(e.value)
+        is AsCast -> containsLocalDeclInExpr(e.value)
         is Call -> containsLocalDeclInExpr(e.callee) || e.args.any(::containsLocalDeclInExpr) ||
             e.defaultArgs.any { containsLocalDeclInExpr(it.second) }
         is Assign -> containsLocalDeclInExpr(e.target) || containsLocalDeclInExpr(e.value)
@@ -3826,6 +3831,8 @@ class TypeChecker {
                 visitLabelExpr(e.left, out)
                 visitLabelExpr(e.right, out)
             }
+            is IsCheck -> visitLabelExpr(e.value, out)
+            is AsCast -> visitLabelExpr(e.value, out)
             is Call -> {
                 visitLabelExpr(e.callee, out)
                 e.args.forEach { visitLabelExpr(it, out) }
@@ -4217,6 +4224,8 @@ class TypeChecker {
         is ThisRef -> checkThis(expr)
         is UnaryOp -> checkUnary(expr, expected)
         is BinaryOp -> checkBinary(expr)
+        is IsCheck -> checkIsCheck(expr)
+        is AsCast -> checkAsCast(expr)
         is Assign -> checkAssign(expr)
         is Call -> checkCall(expr, expected)
         is FunctionLit -> checkFunctionLiteral(expr, expected)
@@ -4242,6 +4251,53 @@ class TypeChecker {
             throw SemaException("A struct value is not first class")
         }
         return type
+    }
+
+    private fun checkIsCheck(expr: IsCheck): WolinType {
+        val valueType = checkExpr(expr.value, null)
+        if (valueType.kind != TypeKind.TRAIT) {
+            throw SemaException("Type test requires a trait value, not $valueType")
+        }
+        resolveType(expr.targetType)
+        validateCastTarget(expr.targetType, valueType.traitName ?: error("Trait type has no name"), "test")
+        return Types.bool.also { expr.type = it }
+    }
+
+    private fun checkAsCast(expr: AsCast): WolinType {
+        val valueType = checkExpr(expr.value, null)
+        if (valueType.kind != TypeKind.TRAIT) {
+            throw SemaException("Type cast requires a trait value, not $valueType")
+        }
+        resolveType(expr.targetType)
+        validateCastTarget(expr.targetType, valueType.traitName ?: error("Trait type has no name"), "cast")
+        return expr.targetType.also { expr.type = it }
+    }
+
+    private fun validateCastTarget(target: WolinType, sourceTrait: String, label: String) {
+        when (target.kind) {
+            TypeKind.STRUCT -> {
+                val owner = structDeclOf(target)
+                    ?: throw SemaException("Unknown struct $target")
+                if (!implementsTrait(owner, sourceTrait)) {
+                    throw SemaException("Struct ${owner.name} does not implement trait $sourceTrait")
+                }
+            }
+            TypeKind.TRAIT -> {
+                val targetName = target.traitName
+                    ?: throw SemaException("Trait type has no name")
+                when {
+                    targetName == sourceTrait -> Unit
+                    isSubTrait(sourceTrait, targetName) -> Unit
+                    isSubTrait(targetName, sourceTrait) ->
+                        throw SemaException("Downcast from trait $sourceTrait to trait $targetName is not supported")
+                    else ->
+                        throw SemaException("Trait $targetName is not a supertrait of $sourceTrait")
+                }
+            }
+            else -> throw SemaException(
+                "Type $label target must be a trait or struct, not $target",
+            )
+        }
     }
 
     /**
@@ -7278,6 +7334,8 @@ class TypeChecker {
 
     private fun collectExprLits(expr: Expr, visitedSyms: MutableSet<Symbol.DataSymbol> = java.util.Collections.newSetFromMap(IdentityHashMap())): List<FunctionLit> = when (expr) {
         is FunctionLit -> listOf(expr)
+        is IsCheck -> collectExprLits(expr.value, visitedSyms)
+        is AsCast -> collectExprLits(expr.value, visitedSyms)
         is VarRef -> {
             val sym = resolved[expr] as? Symbol.DataSymbol
             if (sym != null && !sym.isParam && visitedSyms.add(sym)) {
@@ -7360,6 +7418,8 @@ class TypeChecker {
 
     private fun exprCapturingBorrowDepth(expr: Expr): Int? = when (expr) {
         is FunctionLit -> if (expr.captures.isEmpty() || expr.isInlineEnv || expr.isHeapEnv) null else expr.captures.maxOf { it.borrowDepth }
+        is IsCheck -> exprCapturingBorrowDepth(expr.value)
+        is AsCast -> exprCapturingBorrowDepth(expr.value)
         is VarRef -> {
             val sym = resolved[expr] as? Symbol.DataSymbol
             when {

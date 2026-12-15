@@ -4,10 +4,12 @@ import pl.qus.wolin.ast.Ast
 import pl.qus.wolin.ast.ArrayAccess
 import pl.qus.wolin.ast.AddrOf
 import pl.qus.wolin.ast.ArrayLiteral
+import pl.qus.wolin.ast.AsCast
 import pl.qus.wolin.ast.AsmExpr
 import pl.qus.wolin.ast.DynamicAddress
 import pl.qus.wolin.ast.BoolLit
 import pl.qus.wolin.ast.IntLit
+import pl.qus.wolin.ast.IsCheck
 import pl.qus.wolin.ast.StringLit
 import pl.qus.wolin.ast.StringTemplate
 import pl.qus.wolin.ast.Assign
@@ -1421,6 +1423,17 @@ class StmtEmitter(
                     walkExpr(e.left)
                     walkExpr(e.right)
                 }
+                is IsCheck -> walkExpr(e.value)
+                is AsCast -> {
+                    walkExpr(e.value)
+                    if (e.type.kind == TypeKind.TRAIT &&
+                        e.value.type.kind == TypeKind.TRAIT &&
+                        e.type.traitName != e.value.type.traitName &&
+                        e !in frame.traitCells
+                    ) {
+                        frame.traitCells[e] = cell()
+                    }
+                }
                 is Call -> {
                     if ((e.type.kind == TypeKind.TRAIT || e.type.kind == TypeKind.FUNCTION) && e !in frame.traitCells) {
                         frame.traitCells[e] = cell()
@@ -1650,6 +1663,8 @@ class StmtEmitter(
                 collectLabelNamesInExpr(e.left, out)
                 collectLabelNamesInExpr(e.right, out)
             }
+            is IsCheck -> collectLabelNamesInExpr(e.value, out)
+            is AsCast -> collectLabelNamesInExpr(e.value, out)
             is Call -> {
                 collectLabelNamesInExpr(e.callee, out)
                 e.args.forEach { collectLabelNamesInExpr(it, out) }
@@ -2309,6 +2324,8 @@ class StmtEmitter(
                 collectLabelDeferScopesInExpr(e.left, enclosing)
                 collectLabelDeferScopesInExpr(e.right, enclosing)
             }
+            is IsCheck -> collectLabelDeferScopesInExpr(e.value, enclosing)
+            is AsCast -> collectLabelDeferScopesInExpr(e.value, enclosing)
             is Call -> {
                 collectLabelDeferScopesInExpr(e.callee, enclosing)
                 e.args.forEach { collectLabelDeferScopesInExpr(it, enclosing) }

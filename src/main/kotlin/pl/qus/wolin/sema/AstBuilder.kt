@@ -814,7 +814,13 @@ class AstBuilder(private val baseDir: Path? = null) {
     }
 
     private fun buildNamedInfix(ctx: KotlinParser.NamedInfixContext): Expr {
-        if (ctx.isOperator() != null) unsupported("is check")
+        if (ctx.isOperator() != null) {
+            if (ctx.inOperator().isNotEmpty()) unsupported("in check")
+            val value = buildElvis(ctx.elvisExpression()[0])
+            val target = buildType(ctx.type())
+            val negated = ctx.isOperator().NOT_IS() != null
+            return IsCheck(value, target.type, negated, Types.unit)
+        }
         if (ctx.inOperator().isNotEmpty()) unsupported("in check")
         return buildElvis(ctx.elvisExpression()[0])
     }
@@ -847,8 +853,18 @@ class AstBuilder(private val baseDir: Path? = null) {
         chain(ctx.typeRHS(), ctx.multiplicativeOperation().map { it.text }) { buildTypeRhs(it) }
 
     private fun buildTypeRhs(ctx: KotlinParser.TypeRHSContext): Expr {
-        if (ctx.typeOperation().isNotEmpty()) unsupported("type operation")
-        return buildPrefix(ctx.prefixUnaryExpression()[0])
+        var result = buildPrefix(ctx.prefixUnaryExpression())
+        val operations = ctx.typeOperation()
+        val types = ctx.type()
+        for (i in operations.indices) {
+            val op = operations[i]
+            result = when {
+                op.AS() != null -> AsCast(result, buildType(types[i]).type, Types.unit)
+                op.AS_SAFE() != null -> throw SemaException("Safe cast 'as?' is not supported (use 'is' and 'as')")
+                else -> unsupported("type operation")
+            }
+        }
+        return result
     }
 
     private fun buildPrefix(ctx: KotlinParser.PrefixUnaryExpressionContext): Expr {
@@ -1297,9 +1313,9 @@ class AstBuilder(private val baseDir: Path? = null) {
         if (multiplications.size != 1 || multiplications[0].multiplicativeOperation().isNotEmpty()) return null
         val typeRHSes = multiplications[0].typeRHS()
         if (typeRHSes.size != 1 || typeRHSes[0].typeOperation().isNotEmpty()) return null
-        val prefixes = typeRHSes[0].prefixUnaryExpression()
-        if (prefixes.size != 1 || prefixes[0].prefixUnaryOperation().isNotEmpty()) return null
-        val postfix = prefixes[0].postfixUnaryExpression() ?: return null
+        val prefix = typeRHSes[0].prefixUnaryExpression()
+        if (prefix.prefixUnaryOperation().isNotEmpty()) return null
+        val postfix = prefix.postfixUnaryExpression() ?: return null
         if (postfix.callableReference() != null || postfix.postfixUnaryOperation().isNotEmpty()) return null
         val atomic = postfix.atomicExpression() ?: return null
         return atomic.conditionalExpression()?.whenExpression()
@@ -1453,8 +1469,8 @@ class AstBuilder(private val baseDir: Path? = null) {
         val mul = add.multiplicativeExpression(0)
         if (mul.multiplicativeOperation().isNotEmpty() || mul.typeRHS().size != 1) return null
         val tr = mul.typeRHS(0)
-        if (tr.typeOperation().isNotEmpty() || tr.prefixUnaryExpression().size != 1) return null
-        val pre = tr.prefixUnaryExpression(0)
+        if (tr.typeOperation().isNotEmpty()) return null
+        val pre = tr.prefixUnaryExpression()
         if (pre.prefixUnaryOperation().isNotEmpty()) return null
         val post = pre.postfixUnaryExpression() ?: return null
         if (post.callableReference() != null || post.postfixUnaryOperation().isNotEmpty()) return null
@@ -1783,8 +1799,7 @@ class AstBuilder(private val baseDir: Path? = null) {
         val mul = add.multiplicativeExpression(0)
         if (mul.typeRHS().size != 1) return null
         val tr = mul.typeRHS(0)
-        if (tr.prefixUnaryExpression().size != 1) return null
-        val pre = tr.prefixUnaryExpression(0)
+        val pre = tr.prefixUnaryExpression()
         if (pre.prefixUnaryOperation().isNotEmpty()) return null
         val post = pre.postfixUnaryExpression()
         if (post.postfixUnaryOperation().isNotEmpty()) return null
