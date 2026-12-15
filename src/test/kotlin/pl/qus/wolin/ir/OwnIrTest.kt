@@ -44,6 +44,16 @@ class OwnIrTest {
             return __ownFromUword<T>(addr)
         }
 
+        inline fun <T> heapTryNew(body: (var view: T^) -> unit): own T? {
+            val addr: uword = heapAllocZeroed(sizeOf<T>())
+            if (addr == 0) {
+                return null
+            }
+            var view: T^addr
+            body(view)
+            return __ownFromUword<T>(addr)
+        }
+
         fun heapAlloc(bytes: uword): uword { return 0x4000 }
         fun heapFree(ptr: uword) {}
     """.trimIndent()
@@ -372,6 +382,99 @@ class OwnIrTest {
         assertTrue(run.contains("app.main.E.drop\$"), "length-one owner array must drop:\n$run")
         assertTrue(run.contains("heapFree"), "length-one owner array must free:\n$run")
         assertTrue(!run.contains("own.loop"), "length-one cleanup should not open a loop:\n$run")
+    }
+
+    @Test fun `heapTryNew returns null on OOM and uses the zeroed allocator`() {
+        val out = irForMain("""
+            package app
+            import wolin.*
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() {} }
+
+            fun run(): ubyte {
+                val e: own E? = heapTryNew<E> { v -> v.hp = 3 }
+                if (e == null) {
+                    return 0
+                }
+                return e.hp
+            }
+        """.trimIndent())
+        val run = irFunction(out, "app.main.run\$")
+        assertTrue(run.contains("heapAllocZeroed"), "heapTryNew must use heapAllocZeroed:\n$run")
+        assertTrue(run.contains("ptrtoint ptr"), "null test must compare the handle as i16:\n$run")
+        assertTrue(run.contains("heapAllocZeroed\$u16"), "heapTryNew inline call:\n$run")
+    }
+
+    @Test fun `nullable owner null comparisons use i16 handle zero tests`() {
+        val out = irForMain("""
+            package app
+            import wolin.*
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() {} }
+
+            fun checkNull(): bool {
+                var e: own E? = null
+                val a: bool = e == null
+                val b: bool = e != null
+                val c: bool = null == e
+                val d: bool = null != e
+                return a
+            }
+        """.trimIndent())
+        val fn = irFunction(out, "app.main.checkNull\$")
+        val eqCount = Regex("icmp eq i16").findAll(fn).count()
+        val neCount = Regex("icmp ne i16").findAll(fn).count()
+        val ptrtointCount = Regex("ptrtoint ptr").findAll(fn).count()
+        assertTrue(ptrtointCount >= 4, "four comparisons need ptrtoint to i16:\n$fn")
+        assertTrue(eqCount >= 2, "two equality comparisons:\n$fn")
+        assertTrue(neCount >= 2, "two inequality comparisons:\n$fn")
+    }
+
+    @Test fun `nullable local null init assignment and move use owner storage paths`() {
+        val out = irForMain("""
+            package app
+            import wolin.*
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() {} }
+
+            fun run() {
+                var e: own E? = null
+                e = heapNew<E> { v -> v.hp = 1 }
+                e = null
+                val c: own E? = e
+            }
+        """.trimIndent())
+        val run = irFunction(out, "app.main.run\$")
+        assertTrue(run.contains("store ptr null"), "null init/assignment/move store null:\n$run")
+        assertTrue(run.contains("app.main.E.drop\$"), "nullable owner drop path:\n$run")
+        assertTrue(run.contains("store ptr"), "handle stores remain ptr slots:\n$run")
+    }
+
+    @Test fun `if null check lowers compare and narrowed field uses the same handle load`() {
+        val out = irForMain("""
+            package app
+            import wolin.*
+
+            struct E { var hp: ubyte }
+            impl E : Drop { fun drop() {} }
+
+            fun run(): ubyte {
+                var e: own E? = null
+                if (e != null) {
+                    e.hp = 1
+                    return e.hp
+                }
+                return 0
+            }
+        """.trimIndent())
+        val fn = irFunction(out, "app.main.run\$")
+        val cmp = fn.indexOf("icmp ne i16")
+        assertTrue(cmp >= 0, "null check must emit i16 ne compare:\n$fn")
+        val loadAfter = fn.indexOf("load ptr, ptr", cmp)
+        assertTrue(loadAfter > cmp, "narrowed field access loads the handle after the check:\n$fn")
     }
 
     @Test fun `owner local emits move store, drop call, null test, and heapFree`() {

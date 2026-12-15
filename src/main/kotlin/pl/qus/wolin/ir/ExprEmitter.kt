@@ -920,6 +920,19 @@ class ExprEmitter(
 
     private fun emitBinary(e: BinaryOp): IrValue {
         if (e.op == "&&" || e.op == "||") return emitShortCircuit(e)
+        if (e.op == "==" || e.op == "!=") {
+            val ownerExpr = when {
+                e.left is NullLit && e.right.type.kind == TypeKind.OWN -> e.right
+                e.right is NullLit && e.left.type.kind == TypeKind.OWN -> e.left
+                else -> null
+            }
+            if (ownerExpr != null) {
+                val handle = emit(ownerExpr)
+                val h16 = b.instr(IrType.I16, "ptrtoint ptr ${handle.name} to i16")
+                val pred = if (e.op == "==") "eq" else "ne"
+                return b.instr(IrType.I1, "icmp $pred i16 ${h16.name}, 0")
+            }
+        }
         val l = emit(e.left)
         val r = emit(e.right)
         return when (e.op) {

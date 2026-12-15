@@ -269,6 +269,16 @@ inline fun <T> heapNew(body: (var view: T^) -> unit): own T {
     return __ownFromUword<T>(addr)
 }
 
+inline fun <T> heapTryNew(body: (var view: T^) -> unit): own T? {
+    val addr: uword = heapAllocZeroed(sizeOf<T>())
+    if (addr == 0) {
+        return null
+    }
+    var view: T^addr
+    body(view)
+    return __ownFromUword<T>(addr)
+}
+
 inline fun <T> heapRead(addr: uword, body: (val view: T^) -> unit): bool {
     if (addr == 0) {
         return false
