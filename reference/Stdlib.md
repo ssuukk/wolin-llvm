@@ -189,9 +189,14 @@ and `util/screen_code.kt`.
   pinned). An 8-slot (`2048`-byte) C64 LRU/pin cache backs `reuPinRead`,
   `reuPinWrite`, `reuUnpin`, `reuFlush`, `reuFlushAll`, and the `inline fun`
   scoped-borrow helpers `reuRead<T>`/`reuWrite<T>` (plus `reuAllocFor<T>`,
-  `reuAllocInit<T>`, `reuForEach<T>`, `reuForEachWrite<T>`,
-  `reuWithTemp<T>`). Status queries: `reuHeapAvailable()`, `reuTotalBanks()`,
-  `reuTotalBlocks()`, `reuFreeBlocks()`. Constants: `REU_NULL`,
+  `reuAllocInit<T>`, `reuForEach<T>`, `reuForEachWrite<T>`, `reuWithTemp<T>`). Status queries:
+  `reuHeapAvailable()`, `reuTotalBanks()`, `reuTotalBlocks()`,
+  `reuFreeBlocks()`. Generic inline `reuNew<T> { v -> … }` returns `reuOwn T`
+  from a zeroed block (zero handle on OOM, unrecoverable on use);
+  `reuTryNew<T> { v -> … }` returns `reuOwn T?` (null and skipped body on OOM
+  or pin failure). The `internal __reuOwnFromUword<T>` bridge is callable only
+  from package `wolin`; `reuOwn` programs link `c64/reu.kt`,
+  `wolin/reu_heap.kt`, and `wolin/heap.kt` for `Drop`. Constants: `REU_NULL`,
   `REU_BLOCK_SIZE` (256), `REU_CACHE_SLOTS` (8), `REU_CACHE_BYTES` (2048).
   Not IRQ-reentrant.
 

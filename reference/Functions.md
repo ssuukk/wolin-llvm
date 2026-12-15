@@ -58,6 +58,15 @@ noinline fun heavy(x: ubyte): ubyte { return x * 3 }
   for null before use`). Nullable owners may be narrowed inside the callee with
   `if (e != null)` and default parameters (`e: own T? = null`) work like other
   parameter defaults.
+- `reuOwn T` and `reuOwn T?` are accepted as parameter and return types with
+  the same move, widening, nullable narrowing, default-value, and overload
+  rules as `own T`/`own T?`; moving zeroes the 4-byte source handle. Passing
+  a `reuOwn T` argument to a `T^` or `var T^` parameter, or to a struct
+  parameter by reference, pins the REU object for the call (read or write as
+  appropriate) and unpins it after the call returns. Automatic struct-parameter
+  sharing borrows the object rather than moving it. Trait coercion from
+  `reuOwn T` is rejected (`reuOwn T cannot be used as a trait value`).
+  Extension receiver declarations cannot be `reuOwn`.
 - A capturing closure that captures a `T^` view cannot escape its borrow
   scope, and `this` cannot be captured by a non-inlined escaping closure.
 - `sizeOf<T>()` and `sizeOf(expr)` yield a compile-time `uword` byte size

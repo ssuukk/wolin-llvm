@@ -108,7 +108,7 @@ fun main() {
   slices, `const`, trait values, interrupt handlers, non-inlined closures, or
   non-inlined function types are rejected
   (`own T? is only allowed as a local variable, parameter, or return type`).
-  Other types cannot be nullable (`Only own T can be nullable`).
+  Other types cannot be nullable (`Only own T or reuOwn T can be nullable`).
 - `own T` widens to `own T?` in initializers, arguments, assignments, and
   returns. `null` is valid only where `own T?` is expected; a nullable local
   still requires an initializer.
@@ -133,6 +133,54 @@ fun main() {
 - Drop cleanup is the same null-safe path as `own T`: a null handle skips
   `T.drop()` and `heapFree`. Moving out, reassigning, or assigning `null`
   zeroes the moved source and drops the old non-null handle first.
+
+**REU-backed owners (`reuOwn T`):**
+
+- `reuOwn T` owns an object in `stdlib/wolin/reu_heap.kt`. Its handle is a
+  4-byte `udword`: the low word is the REU start block and the high word is
+  the exact byte size; `REU_NULL` (`0`) is null. It is move-only and dropped
+  automatically like `own T`, including nullable `reuOwn T?`.
+- `reuOwn T` and `reuOwn T?` are allowed only as local variables, parameters,
+  and return types. Fields, arrays, globals, fixed/CPU/volatile storage,
+  slices, `const`, trait values, interrupt handlers, non-inlined
+  closures/function types, and extension receivers reject them with
+  `reuOwn T is only allowed as a local variable, parameter, or return type`.
+  Nested ownership of any kind is rejected. Trait coercion is rejected with
+  `reuOwn T cannot be used as a trait value`; `reuOwn T` does not convert to
+  or from `own T` or raw `udword`.
+- The element `T` must be a struct with a visible `impl T : Drop` and
+  `sizeOf<T>()` in `1..2048` bytes (`REU_CACHE_BYTES`); larger or empty
+  elements are rejected (`reuOwn T size must fit the REU cache (1..2048
+  bytes)`). `T` may contain ordinary C64 `own` fields/arrays, which are
+  released while the REU object is pinned for its drop.
+- `reuNew<T> { v -> ... }` allocates a zeroed REU block and returns `reuOwn T`;
+  a failed allocation returns the zero handle and is unrecoverable on use.
+  `reuTryNew<T> { v -> ... }` returns `reuOwn T?`, returns `null` and skips
+  the body on allocation or pin failure, and otherwise runs the body on a
+  zeroed pinned view. `__reuOwnFromUword<T>(handle)` is the package-private
+  bridge for package `wolin`. `reuAlloc`/`reuAllocInit` remain raw `udword`
+  APIs.
+- **Implicit pin/unpin:** field reads, nested reads, and `T^` auto-borrows
+  call `reuPinRead` before the access and `reuUnpin` after it. Field writes,
+  compound assignments, method calls, writable struct pass-by-reference,
+  `var T^` auto-borrows, and `Drop` call `reuPinWrite`/`reuUnpin`. Nested
+  field access through one object acquires one pin and unpins once after the
+  outermost operation; a method's `this` is the already-pinned C64 pointer.
+  Multiple pinned arguments/receiver stay pinned through the call and unpin
+  in reverse order after it.
+- Pinning uses the 8-slot/2048-byte C64 cache. Implicit pin failure (cache
+  exhaustion or invalid handle) is unrecoverable, like dereferencing a zero
+  `own T` handle; explicit `reuRead`/`reuWrite` remain the recoverable APIs.
+  A nullable `reuOwn T?` must be narrowed with `== null`/`!= null` before
+  access, borrow, or move into `reuOwn T`, using the same flow rules as
+  `own T?`; null comparisons use a 4-byte `i32` zero test.
+- Drop cleanup for a non-null `reuOwn T`: pin write, call `T.drop`, recursively
+  release contained C64 `own` fields/arrays while pinned, `reuUnpin`, then
+  `reuFree`. A null/zero handle skips every step. Moving out a C64 `own` field
+  from a `reuOwn` object pins write and zeroes the field in the pinned view.
+- Programs using `reuOwn` link `c64/reu.kt`, `wolin/reu_heap.kt`, and
+  `wolin/heap.kt` (the `Drop` trait lives there). Missing pin/unpin/free
+  symbols are reported as `reuOwn T requires wolin.reu_heap`.
 
 **Moves:**
 
@@ -237,6 +285,10 @@ fun main() {
 - Use `heapTryNew<T> { ... }` to get `own T?` and handle failure explicitly:
   `null` means allocation failed, the body was not run, and no drop/free is
   needed. `heapAllocFor<T>()` still returns a raw `uword` (zero on failure).
+
+- `reuNew<T>`/`reuTryNew<T>` are the REU allocation counterparts: `reuNew`
+  returns a zero handle on OOM (unrecoverable), while `reuTryNew` returns
+  `null` and skips the body; see *REU-backed owners* above.
 
 See `../examples/own.kt` for early-return and loop-break cleanup, a mutable
 borrow, moves, reassignment, owner fields and arrays, nullable allocation with

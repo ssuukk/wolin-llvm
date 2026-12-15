@@ -16,7 +16,22 @@ struct Entity {
     var hp: ubyte
 }
 
+struct ReuOwned {
+    var hp: ubyte
+}
+
 var handles: udword[12]
+var ownedDrops: ubyte = 0
+
+impl ReuOwned : Drop {
+    fun drop() { ownedDrops++ }
+}
+
+fun tryOwned(): ubyte {
+    val e: reuOwn ReuOwned? = reuTryNew<ReuOwned> { v -> v.hp = 42 }
+    if (e == null) { return 0 }
+    return e.hp
+}
 
 fun main() {
     clearScreen()
@@ -63,6 +78,9 @@ fun main() {
         reuFree(handles[i])
     }
     printAt(18, 0, "AFTER FREE: ${reuFreeBlocks()} FREE BLKS", Color.LIGHT_GREEN)
+
+    val ownedHp: ubyte = tryOwned()
+    printAt(20, 0, "REUOWN HP: ${ownedHp} DROPS: ${ownedDrops}", Color.LIGHT_GREEN)
 
     while (true) {}
 }

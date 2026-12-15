@@ -123,9 +123,13 @@ Errors are `SemaException`s with a message that names the problem:
 | `nullable owner must be bound to a local variable before checking` | `== null`/`!= null` on a temporary nullable owner expression rather than a named local or parameter |
 | `nullable own T must be checked for null before use` | dereferencing, borrowing, or moving an un-narrowed `own T?` where a non-null `own T` is required |
 | `own T? is only allowed as a local variable, parameter, or return type` | a nullable owner in a field, array element (including nested arrays/structs), global, or other unsupported storage |
-| `Only own T can be nullable` | `?` on any type other than `own T` |
+| `reuOwn T is only allowed as a local variable, parameter, or return type` | a `reuOwn` owner anywhere outside a local, parameter, or return type, including fields, arrays, globals, fixed/CPU/volatile storage, slices, interrupt handlers, closures, function types, extension receivers, and trait values |
+| `Only own T or reuOwn T can be nullable` | `?` on any type other than `own T` or `reuOwn T` |
 | `own T must come from a call or a variable move` | a composed `if`/`when` owner value, a block tail, or another non-call, non-variable move source |
 | `own T has no Drop impl` | an `own T`, owner field, or owner-array element where `T` has no visible `impl T : Drop` |
+| `reuOwn T has no Drop impl` | a `reuOwn T`/`reuOwn T?` element where `T` has no visible `impl T : Drop` |
+| `reuOwn T size must fit the REU cache (1..2048 bytes)` | a `reuOwn` element whose struct size is 0 or exceeds `REU_CACHE_BYTES` |
+| `reuOwn T cannot be used as a trait value` | coercing a `reuOwn T` receiver to a trait value |
 | `use of moved value X` / `X may have been moved` | an owner used after a move, or after a branch join or loop back edge that may have moved it |
 | `cannot move X while it is borrowed` | moving an owner through a later argument or an inlined lambda body while a call borrows it |
 | `Operator == is not defined for own values` / `Operator != is not defined for own values` | comparing two owners (including `own T?` with `own T?`) or a non-null `own T` with `null`; `own T? == null` and symmetric forms are allowed |
@@ -137,6 +141,8 @@ Errors are `SemaException`s with a message that names the problem:
 | `Cannot move from val X` / `Cannot move from val field X` | moving an owner out of a `val` struct root or `val` field |
 | `Nested own type is not allowed` / `own T cannot have an explicit address` | invalid owner type form (fixed/CPU addresses reject; `T^expr` borrow views are allowed) |
 | `own T requires wolin.heapFree` | an `own T` program whose scope does not see the heap module's `heapFree` |
+| `reuOwn T requires wolin.reu_heap` | a `reuOwn` program whose scope does not see `reuPinRead`, `reuPinWrite`, `reuUnpin`, and `reuFree` |
+| `reuOwnFromUword is only available in package wolin` | user code calling the REU owner bridge |
 | `ownFromUword is only available in package wolin` | user code calling the owner bridge |
 | `heap allocation is not allowed in an interrupt handler` | direct or transitive call to a non-external function that reaches heap allocation, heap free, owner drop, or closure-environment allocation from an `interrupt fun`; indirect calls through function values or `uword` addresses are not analysed |
 | `Borrow argument must be an owned variable, not a temporary owner` / `Borrow argument must be a variable, field, or array element` | a temporary owner or non-lvalue passed to a `T^` parameter; owner field/element lvalues are accepted |
