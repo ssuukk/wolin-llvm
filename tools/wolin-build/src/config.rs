@@ -6,6 +6,8 @@ pub struct Config {
     pub name: PathBuf,
     pub linker: Option<PathBuf>,
     pub output: Option<PathBuf>,
+    pub os: bool,
+    pub stack_interp: bool,
 }
 
 pub fn parse(text: &str) -> Result<Config, String> {
@@ -25,21 +27,44 @@ pub fn parse(text: &str) -> Result<Config, String> {
     let mut name = None;
     let mut linker = None;
     let mut output = None;
+    let mut os = false;
+    let mut stack_interp = false;
     for (key, value) in map {
         let key = key
             .as_str()
             .ok_or_else(|| "config keys must be strings".to_string())?;
-        let value = match value {
-            yaml_rust2::Yaml::String(s) => Some(s.clone()),
-            yaml_rust2::Yaml::Null => None,
-            _ => return Err(format!("`{key}` must be a string")),
-        };
         match key {
-            "name" => name = value,
-            "linker" => linker = value,
-            "output" => output = value,
+            "name" | "linker" | "output" => {
+                let value = match value {
+                    yaml_rust2::Yaml::String(s) => Some(s.clone()),
+                    yaml_rust2::Yaml::Null => None,
+                    _ => return Err(format!("`{key}` must be a string")),
+                };
+                match key {
+                    "name" => name = value,
+                    "linker" => linker = value,
+                    "output" => output = value,
+                    _ => unreachable!(),
+                }
+            }
+            "os" | "stack_interp" => {
+                let b = match value {
+                    yaml_rust2::Yaml::Boolean(b) => *b,
+                    yaml_rust2::Yaml::Null => false,
+                    _ => return Err(format!("`{key}` must be a boolean")),
+                };
+                if key == "os" {
+                    os = b;
+                } else {
+                    stack_interp = b;
+                }
+            }
             other => return Err(format!("unknown key `{other}`")),
         }
+    }
+
+    if os && linker.is_some() {
+        return Err("`os` and `linker` are mutually exclusive".to_string());
     }
 
     let name = name
@@ -49,6 +74,8 @@ pub fn parse(text: &str) -> Result<Config, String> {
         name: PathBuf::from(name),
         linker: linker.map(PathBuf::from),
         output: output.map(PathBuf::from),
+        os,
+        stack_interp,
     })
 }
 
@@ -83,5 +110,18 @@ mod tests {
     #[test]
     fn non_scalar_value_is_an_error() {
         assert!(parse("name:\n  nested: x\n").unwrap_err().contains("name"));
+    }
+
+    #[test]
+    fn parses_os_and_stack_interp_booleans() {
+        let c = parse("name: main.kt\nos: true\n").unwrap();
+        assert!(c.os);
+        assert!(!c.stack_interp);
+        let c2 = parse("name: main.kt\nstack_interp: true\n").unwrap();
+        assert!(!c2.os);
+        assert!(c2.stack_interp);
+        assert!(parse("name: main.kt\nos: true\nlinker: x.ld\n")
+            .unwrap_err()
+            .contains("mutually exclusive"));
     }
 }

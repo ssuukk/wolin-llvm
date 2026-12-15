@@ -36,7 +36,7 @@ Wolin looks like Kotlin, but it compiles for a 6502. The syntax is Kotlin-shaped
 - **Compile-time tables and typed enums.** `const val` scalars and arrays fold at compile time, global arrays can use `{ i -> ... }` generators, and enums take an underlying integer type, autonumber, and constant-expression entries. `@zeropage`, `@align(n)`, and `@section("name")` control placement.
 - **Flexible array initializers.** initialisers may be lists, strings, compile-time generators `{ i -> ... }`, or `incbin("file.bin")`. Declare a sprite at a specific address and load its shape from a file? No problem!
 - **Rust interop.** `external fun` declares a symbol from a linked Rust archive; a symbol map (`--rust-map`) bridges Wolin's mangled names and the Rust exports.
-- **A C64 standard library.** KERNAL calls, VIC-II, SID, CIA, Ultimate 64 turbo registers, REU DMA, hi-res graphics, screen/keyboard, bounded string functions, trait-based I/O, and Meatloaf HTTP/DOS clients.
+- **A C64 standard library.** KERNAL calls, VIC-II, SID, CIA, Ultimate 64 turbo registers, REU DMA, hi-res graphics, screen/keyboard, bounded string functions, trait-based I/O, Meatloaf HTTP/DOS clients, and a `pico]OS`-inspired REU-backed preemptive multitasking kernel (`wolin.os`).
 
 ## Requirements
 
@@ -127,6 +127,8 @@ wolinc [options] <file.kt>...
       --rust-map <file>   symbol map: '<wolin symbol> = <rust symbol>' per line
       --hires                 link with the hi-res memory map
       --all-ram               link with the full $0800..$FFFF RAM map (banking out ROMs via $01)
+      --os                    link with the REU multitasking OS map (enables --stack-interp)
+      --stack-interp          allocate string interpolation buffers on the soft stack
   -T, --linker-script <file>  link with a custom .ld script
 ```
 

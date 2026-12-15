@@ -301,5 +301,12 @@ open up the rest of the 64 KiB address space:
   enabling `--all-ram` are responsible for banking out BASIC, KERNAL, and
   I/O via `$01` before reading or writing above `$9FFF` and for installing
   their own `$FFFE`/`$FFFA` vectors if KERNAL is banked out.
+- `--os`: selects `../stdlib/link/c64-os.ld` for `package wolin.os` REU-backed
+  multitasking (exporting `.zp.noinit`/`.noinit` bounds and a 2 KiB active
+  soft-stack window at `$C800..$CFFF`) and enables `--stack-interp`. See
+  [Multitasking OS](Multitasking%20OS.md).
+- `--stack-interp`: allocates `"${expr}"` interpolation buffers via entry-block
+  `alloca [256 x i8]` on the soft stack instead of static `.bss` globals, making
+  string interpolation reentrant across tasks.
 - `--linker-script <path>` / `-T <path>`: supplies a custom `.ld` script to
-  `mos-c64-clang`. Mutually exclusive with `--hires` and `--all-ram`.
+  `mos-c64-clang`. Mutually exclusive with `--hires`, `--all-ram`, and `--os`.

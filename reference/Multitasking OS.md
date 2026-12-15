@@ -1,0 +1,115 @@
+## REU-backed multitasking OS (`wolin.os`)
+
+`package wolin.os` provides a `pico]OS`-inspired preemptive and cooperative
+multitasking kernel for the Commodore 64 with a RAM Expansion Unit (1700 /
+1764 / 1750 / Ultimate 64 / VICE `-reu`).
+
+Build OS programs with `--os` (which links `stdlib/link/c64-os.ld` and enables
+`--stack-interp`), or set `os: true` in a `wolin-build` YAML file:
+
+```yaml
+name: multitask_os.kt
+os: true
+```
+
+### How REU active-slice context swapping works
+
+Every task runs at the **same C64 addresses**: full 256-byte hardware stack
+(`$0100-$01FF`), 32 bytes of LLVM-MOS imaginary registers (`$0002-$0021`),
+LLVM-MOS static-stack frames (`.zp.noinit` and `.noinit`), and a shared 2 KiB
+soft-stack window (`$C800-$CFFF`).
+
+Each task owns a 4 KiB (`0x1000`-byte), 256-byte-aligned REU slot (defaulting
+to REU Bank 1, `$010000-$01FFFF`, leaving Bank 0 free for `c64.reu.reuScratch`
+and `wolin/reu_heap.kt`):
+
+```
+slot + $0000..$00FF  (256 B)   HW stack mirror     (active: $0101+S .. $01FF)
+slot + $0100..$011F  ( 32 B)   __rc0..__rc31       (fixed 32 B)
+slot + $0120..$01FF  (224 B)   .zp.noinit mirror   (LLVM-MOS ZP static frames)
+slot + $0200..$07FF  (1536 B)  .noinit mirror      (LLVM-MOS RAM static frames)
+slot + $0800..$0FFF  (2048 B)  Soft stack mirror   (active: __rs0 .. $D000)
+```
+
+On every context switch (`osYield`, blocking wait, or CIA1 Timer A tick), the
+driver-emitted 6502 switcher (`OsSwitchRuntime`):
+
+1. `STASH`es only the **active** slices of the outgoing task's HW stack and
+   soft stack plus `__rc0..__rc31`, `.zp.noinit`, and `.noinit` (skipping any
+   zero-length slice, since REC length `0` means 65,536 bytes).
+2. Checks `softLen <= 2048` and invokes `osPanic(OsError.STACK_OVERFLOW)` if a
+   task exceeded its 2 KiB soft stack.
+3. Resets `S = $FF` and `__rs0 = $D000` to a clean scratchpad and calls the
+   pure-Wolin O(1) priority scheduler `osSchedule()`.
+4. `FETCH`es the incoming task's slices (`__rc0..__rc31` first so incoming
+   `__rs0` is restored before fetching the soft stack) and resumes via `rti`.
+
+Because `.zp.data` and `.zp.bss` are **never swapped**, shared globals (and
+LTO-promoted globals) stay shared across all tasks, while `.zp.noinit` and
+`.noinit` stay task-private — keeping LLVM-MOS `-O2` LTO static-stack codegen
+both fast and reentrant.
+
+Unswapped switcher scratch uses Commodore's 4 free zero-page bytes
+(`$00FB-$00FE`) and 2 bytes of free page-2 RAM (`$02A7-$02A8`), leaving the
+full `$0002-$008F` region to LLVM-MOS and `$0090-$00FA` to the C64 KERNAL.
+
+### Cycle budget (1 MHz PAL C64, 19,656 cycles / 50 Hz frame)
+
+- **Non-switching timer tick (fast path):** ~45–60 cycles (~0.3% of a frame).
+- **Full context switch (~200 B active context):** ~620–810 cycles (~0.6–0.8 ms,
+  ~3–4% of a frame), vs. ~5,600 cycles for pure-6502 byte copying.
+
+### Kernel API (`stdlib/wolin/os/kernel.kt`)
+
+- **Limits & enums:** `MAX_TASKS = 16`, `TASK_NONE = 0xff`,
+  `NUM_PRIORITIES = 8` (`0` = idle task, `1..7` = app priorities),
+  `TASK_SLOT_SIZE = 4096`, `TaskState`, `OsError`, `WaitResult`.
+- `osInit(reuBase: udword = 0x010000, useKernalIrq: bool = true, tickLatch: uword = DEFAULT_TICK_LATCH_PAL, quantum: ubyte = 2): bool` —
+  probes the REU at `reuBase` (must be 4 KiB aligned), initializes TCBs and
+  ready queues, and selects either KERNAL-compatible `$0314` (`$01 = $36`,
+  default) or all-RAM hardware `$FFFE` (`$01 = $35`) IRQ dispatch.
+- `osSpawn(entryAddr: uword, arg: uword = 0, prio: ubyte = 1): ubyte` —
+  allocates a free TCB (`0..15`, or `TASK_NONE` if full), initializes its REU
+  frame with `arg` in `A/X` and `osTaskExit - 1` as return address, and
+  enqueues it `READY`.
+- `osStart()` — spawns the priority-0 idle task, configures CIA1 Timer A,
+  installs the IRQ vector, and launches the highest-priority task (never
+  returns).
+- `osYield()`, `osSleep(ticks: uword)`, `osTaskExit()`, `osTicks(): uword`,
+  `osCurrentTask(): ubyte`.
+- `osLock()`, `osUnlock()`, `inline fun osCritical(body: () -> unit)` —
+  nestable IRQ-masked critical sections.
+- `osSetPanicHandler(handler: uword)`, `osLastPanicCode(): ubyte`,
+  `osPanic(code: ubyte)`.
+
+### Synchronization & IPC (`sync.kt`, `mailbox.kt`)
+
+- **`Semaphore`:** `init(initial = 0)`, `tryWait(): bool`,
+  `wait(timeout = 0): bool`, `signal()`.
+- **`Mutex`:** `init()`, `tryLock(): bool`, `lock()`, `unlock()`, plus
+  top-level `inline fun osWithLock(var mutex: Mutex^, body: () -> unit)` with
+  `defer`-guaranteed unlock on early/non-local `return`.
+- **`EventFlags`:** `init()`, `get(): uword`, `clear(mask)`, `set(mask)`,
+  `waitAny(mask, clearOnExit = false, timeout = 0): uword`,
+  `waitAll(mask, clearOnExit = false, timeout = 0): uword`.
+- **`Mailbox`:** 16-entry `uword` ring buffer with `init()`, `count()`,
+  `trySend(msg)`, `send(msg, timeout = 0)`, `tryRecv(var msg: uword^)`,
+  `recv(var msg: uword^, timeout = 0)`, `recvBlocking(): uword`.
+- **KERNAL serialization:** `osKernalLock()`, `osKernalUnlock()`, and
+  `inline fun osWithKernal(body: () -> unit)`.
+
+### Rules for multitasking programs
+
+1. **Never share stack pointers across tasks.** Because all tasks reuse
+   `$C800-$CFFF`, never pass `addrOf(local)` to another task; share globals,
+   C64 heap blocks (`own`/`Rc`/`heapAlloc`), or REU handles (`reuOwn`).
+2. **Serialize KERNAL & screen I/O with `osWithKernal { ... }`.** The C64
+   KERNAL (`chrout`, `print`, `printAt`, `getin`, IEC/Meatloaf) is not
+   reentrant.
+3. **Use `--os` (or `--stack-interp`)** when formatting `"${expr}"` strings
+   across tasks so interpolation buffers live on each task's soft stack instead
+   of shared static `.bss`.
+4. **Do not block while holding a `reuRead`/`reuWrite` cache pin** so tasks
+   cannot starve the shared 8-slot REU cache.
+
+See `../examples/multitask_os.kt` for a complete 4-task C64 screen demo.

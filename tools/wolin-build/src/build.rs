@@ -56,6 +56,8 @@ pub fn check_compiler_classes(repo: &Path) -> Result<(), String> {
 pub fn compiler_args(
     classpath: &str,
     linker: Option<&Path>,
+    os: bool,
+    stack_interp: bool,
     inputs: &[PathBuf],
     output: &Path,
 ) -> Vec<OsString> {
@@ -64,9 +66,14 @@ pub fn compiler_args(
         classpath.into(),
         "pl.qus.wolin.driver.MainKt".into(),
     ];
-    if let Some(linker) = linker {
+    if os {
+        args.push("--os".into());
+    } else if let Some(linker) = linker {
         args.push("-T".into());
         args.push(linker.into());
+    }
+    if stack_interp && !os {
+        args.push("--stack-interp".into());
     }
     args.extend(inputs.iter().map(Into::into));
     args.push("-o".into());
@@ -132,6 +139,8 @@ mod tests {
         let args = compiler_args(
             "/cp",
             Some(Path::new("/l.ld")),
+            false,
+            false,
             &[PathBuf::from("/a dir/main.wtk")],
             Path::new("/out dir/out.prg"),
         );

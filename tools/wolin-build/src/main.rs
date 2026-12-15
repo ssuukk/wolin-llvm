@@ -106,7 +106,14 @@ fn run(config_path: &Path) -> Result<PathBuf, String> {
 
     build::check_compiler_classes(&repo)?;
     let classpath = build::compiler_classpath(&repo)?;
-    let args = build::compiler_args(&classpath, linker.as_deref(), &inputs, &output);
+    let args = build::compiler_args(
+        &classpath,
+        linker.as_deref(),
+        config.os,
+        config.stack_interp,
+        &inputs,
+        &output,
+    );
     build::run_compiler(&repo, &args)?;
     Ok(output)
 }

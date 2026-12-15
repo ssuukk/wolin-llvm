@@ -1,6 +1,6 @@
 ## Standard library
 
-Twenty-two `.kt` modules and three linker scripts ship in `stdlib/`. Pass the
+Twenty-five `.kt` modules and four linker scripts ship in `stdlib/`. Pass the
 modules you use on the command line before your own files; link order is the
 order they appear:
 
@@ -16,6 +16,8 @@ wolinc stdlib/c64/kernal.kt stdlib/c64/petscii.kt stdlib/c64/vic.kt \
   myprog.kt -o myprog.prg
 ```
 
+`wolin/os/kernel.kt`, `wolin/os/sync.kt`, and `wolin/os/mailbox.kt` (`package wolin.os`)
+need `c64/cia.kt`, `c64/reu.kt`, and `--os` (see [Multitasking OS](Multitasking%20OS.md));
 `c64/hires.kt` and `c64/hires_tables.kt` need `--hires` (link the tables
 first); `c64/reu.kt` must precede `wolin/reu_heap.kt`; `c64/io/stream.kt` needs
 `wolin/mem.kt`; `c64/io/file.kt` needs `c64/io/stream.kt`, `kernal.kt`,

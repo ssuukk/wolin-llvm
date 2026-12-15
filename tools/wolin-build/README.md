@@ -28,7 +28,9 @@ output: ../pinball.prg                     # optional
 | Key | Required | Meaning |
 |---|---|---|
 | `name` | yes | Entry source file; the one declaring `main()`. Relative to the config file. |
-| `linker` | no | Linker script passed as `-T`. Relative to the config file. |
+| `linker` | no | Linker script passed as `-T`. Relative to the config file. Mutually exclusive with `os`. |
+| `os` | no | Boolean; passes `--os` (REU multitasking OS linker script + `--stack-interp`). |
+| `stack_interp` | no | Boolean; passes `--stack-interp` (reentrant stack-allocated string interpolation buffers). |
 | `output` | no | Output `.prg`. Relative to the config file; absolute paths pass through. Defaults to `<config-dir>/<entry-stem>.prg`. |
 
 Unknown keys are errors. One config builds one program. Several configs may
