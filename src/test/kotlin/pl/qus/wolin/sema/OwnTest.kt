@@ -649,12 +649,11 @@ class OwnTest {
             }
         """), "An own local declaration requires an initializer")
         rejects(program("""
-            fun main() {
-                var e: own E? = mk()
+            fun g(e: own E?) {
                 f(e)
-                while (true) {}
             }
-        """), "Attempt reassign own E own E?")
+            fun main() {}
+        """), "nullable own T must be checked for null before use")
     }
 
     @Test fun `own T widens to own T? in initializers arguments and returns`() {
@@ -747,6 +746,273 @@ class OwnTest {
                 while (true) {}
             }
         """), "Only own T can be nullable")
+    }
+
+    @Test fun `if null checks narrow nullable owners for field access methods borrows and moves`() {
+        check(program("""
+            impl E { fun hit(): ubyte { return this.hp } }
+            fun hpOf(e: E^): ubyte { return e.hp }
+            fun damage(var e: E^, n: ubyte) { e.hp -= n }
+            fun useFields(e: own E?): ubyte {
+                if (e != null) {
+                    e.hp = 1
+                    val a: ubyte = hpOf(e)
+                    damage(e, 1)
+                    return e.hit()
+                }
+                if (e == null) {
+                } else {
+                    e.hp = 2
+                }
+                return 0
+            }
+            fun main() {}
+        """))
+        rejects(program("""
+            fun bad(e: own E?): ubyte {
+                if (e != null) {}
+                return e.hp
+            }
+            fun main() {}
+        """), "nullable own T must be checked for null before use")
+        check(program("""
+            fun take(e: own E?): ubyte {
+                if (e != null) {
+                    val c: own E = e
+                    return c.hp
+                }
+                return 0
+            }
+            fun main() {}
+        """))
+    }
+
+    @Test fun `early exits and loops narrow while loop mutation clears after exit`() {
+        check(program("""
+            fun early(e: own E?): ubyte {
+                if (e == null) { return 0 }
+                return e.hp
+            }
+            fun loop(e: own E?): ubyte {
+                var total: ubyte = 0
+                while (e != null) {
+                    total += e.hp
+                }
+                return total
+            }
+            fun breaks(e: own E?): ubyte {
+                var i: ubyte = 0
+                while (i < 3) {
+                    if (e == null) { break }
+                    i += e.hp
+                }
+                return i
+            }
+            fun continues(e: own E?): ubyte {
+                var i: ubyte = 0
+                while (i < 3) {
+                    if (e == null) { continue }
+                    i += e.hp
+                }
+                return i
+            }
+            fun main() {}
+        """))
+        rejects(program("""
+            fun bad(e: own E?): ubyte {
+                while (e != null) { e.hp = 1 }
+                return e.hp
+            }
+            fun main() {}
+        """), "nullable own T must be checked for null before use")
+        rejects(program("""
+            fun bad(): ubyte {
+                var e: own E? = mk()
+                var i: ubyte = 0
+                while (i < 2) {
+                    if (i == 1) { e = null }
+                    i++
+                }
+                return e.hp
+            }
+            fun main() {}
+        """), "nullable own T must be checked for null before use")
+        rejects(program("""
+            fun bad(flag: bool): ubyte {
+                var e: own E? = mk()
+                while (e != null || flag) {
+                    if (flag) { e = null; continue }
+                    return e.hp
+                }
+                return 0
+            }
+            fun main() {}
+        """), "nullable own T must be checked for null before use")
+    }
+
+    @Test fun `short-circuit null checks narrow the right operand`() {
+        check(program("""
+            fun ok(e: own E?): ubyte {
+                if (e != null && e.hp > 0) { return e.hp }
+                if (e == null || e.hp > 0) { return 1 }
+                return 0
+            }
+            fun main() {}
+        """))
+        rejects(program("""
+            fun bad(e: own E?): ubyte {
+                if (e != null || e.hp > 0) { return 1 }
+                return 0
+            }
+            fun main() {}
+        """), "nullable own T must be checked for null before use")
+    }
+
+    @Test fun `assignments update nullable owner flow facts`() {
+        check(program("""
+            fun main() {
+                var e: own E? = mk()
+                e.hp = 1
+                e = mk()
+                e.hp = 2
+                while (true) {}
+            }
+        """))
+        rejects(program("""
+            fun main() {
+                var e: own E? = mk()
+                e = null
+                e.hp = 1
+                while (true) {}
+            }
+        """), "nullable own T must be checked for null before use")
+        rejects(program("""
+            fun main() {
+                var e: own E? = mk()
+                val c: own E = e
+                val d: own E = e
+                while (true) {}
+            }
+        """), "use of moved value e")
+    }
+
+    @Test fun `defer bodies start without inherited non-null facts and cannot establish caller facts`() {
+        rejects(program("""
+            fun main() {
+                var e: own E? = mk()
+                defer { e.hp = 1 }
+                while (true) {}
+            }
+        """), "nullable own T must be checked for null before use")
+        check(program("""
+            fun main() {
+                var e: own E? = mk()
+                defer { if (e != null) { e.hp = 1 } }
+                while (true) {}
+            }
+        """))
+        rejects(program("""
+            fun main() {
+                var e: own E? = null
+                defer { e = mk() }
+                e.hp = 1
+                while (true) {}
+            }
+        """), "nullable own T must be checked for null before use")
+    }
+
+    @Test fun `inlined lambda mutations clear touched caller facts`() {
+        check(program("""
+            inline fun runIt(f: () -> unit) { f() }
+            fun main() {
+                var e: own E? = null
+                runIt { if (e != null) { e.hp = 1 } }
+                while (true) {}
+            }
+        """))
+        rejects(program("""
+            inline fun runIt(f: () -> unit) { f() }
+            fun main() {
+                var e: own E? = mk()
+                runIt { e = null }
+                e.hp = 1
+                while (true) {}
+            }
+        """), "nullable own T must be checked for null before use")
+        rejects(program("""
+            inline fun runIt(f: () -> unit) { f() }
+            fun main() {
+                var e: own E? = mk()
+                runIt {
+                    skip@
+                    if (e != null) {
+                        e = null
+                        return@skip
+                    }
+                }
+                e.hp = 1
+                while (true) {}
+            }
+        """), "nullable own T must be checked for null before use")
+    }
+
+    @Test fun `subjectless when guards narrow and owner subjects stay rejected`() {
+        check(program("""
+            fun guard(e: own E?): ubyte {
+                when {
+                    e != null -> { return e.hp }
+                    else -> { return 0 }
+                }
+            }
+            fun main() {}
+        """))
+        rejects(program("""
+            fun bad(e: own E?): ubyte {
+                when {
+                    e != null, true -> { return e.hp }
+                    else -> { return 0 }
+                }
+            }
+            fun main() {}
+        """), "nullable own T must be checked for null before use")
+        rejects(program("""
+            fun bad(e: own E?): ubyte {
+                when (e) {
+                    else -> { return 0 }
+                }
+            }
+            fun main() {}
+        """), "own T must be bound to a local variable")
+    }
+
+    @Test fun `nullable owner use gates cover dereference borrow and non-null moves`() {
+        rejects(program("""
+            fun bad(e: own E?): ubyte {
+                e.hp = 1
+                return 0
+            }
+            fun main() {}
+        """), "nullable own T must be checked for null before use")
+        rejects(program("""
+            fun bad(e: own E?) {
+                f(e)
+            }
+            fun main() {}
+        """), "nullable own T must be checked for null before use")
+        rejects(program("""
+            fun hpOf(e: E^): ubyte { return e.hp }
+            fun bad(e: own E?): ubyte {
+                return hpOf(e)
+            }
+            fun main() {}
+        """), "nullable own T must be checked for null before use")
+        rejects(program("""
+            impl E { fun hit(): ubyte { return this.hp } }
+            fun bad(e: own E?): ubyte {
+                return e.hit()
+            }
+            fun main() {}
+        """), "nullable own T must be checked for null before use")
     }
 
     @Test fun `nested value-if branches merge ownership instead of checking sequentially`() {

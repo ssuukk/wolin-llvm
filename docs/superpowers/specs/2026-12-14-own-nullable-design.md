@@ -185,10 +185,12 @@ the caller frame, non-inlined lambdas do not capture owners anyway).
   a stale fact. `while (e != null) { use(e) }` still narrows inside the body
   because the condition is fresh each iteration.
 - **Defer:** a `defer` body is checked with all non-null facts cleared, so it
-  must contain its own null check. Changes made by the defer body do not
-  alter the enclosing flow facts; the pre-defer facts are restored after
-  checking it. The defer runs later than the statements that follow it, so
-  it cannot establish a fact for those statements.
+  must contain its own null check. A symbol mutated (assigned or moved) in the
+  defer body loses its non-null fact for the rest of the enclosing flow, and
+  the mutation is recorded in enclosing loop/lambda scopes. This is
+  conservative: the defer runs at its enclosing scope exit, so a nested-block
+  defer can clear an outer variable before later statements run. The defer
+  body cannot establish a non-null fact for the statements that follow it.
 - **Inline lambdas / `return@`:** checking an inlined lambda saves the
   caller's facts, tracks nullable mutations in the lambda's mutation scope,
   and on exit restores the caller's facts minus every touched symbol.

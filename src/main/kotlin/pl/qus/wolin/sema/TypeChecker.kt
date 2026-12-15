@@ -3307,8 +3307,11 @@ class TypeChecker {
                         declared
                     } else checkExpr(ini, declared)
                 }
-                if (declared != null && initType != null && !assignableTo(initType, declared)) {
-                    throw SemaException("Attempt reassign $declared $initType")
+                if (declared != null && initType != null) {
+                    requireNullableOwnerGate(initType, declared)
+                    if (!assignableTo(initType, declared)) {
+                        throw SemaException("Attempt reassign $declared $initType")
+                    }
                 }
                 val type = declared ?: initType
                     ?: throw SemaException("Variable ${stmt.name} has no type!")
@@ -3415,6 +3418,14 @@ class TypeChecker {
                 if (type.kind == TypeKind.OWN) {
                     ownership.declare(localSym)
                     stmt.init?.let(::moveOwnValue)
+                    if (type.nullable) {
+                        val initNow = stmt.init?.type
+                        if (initNow != null && initNow.kind == TypeKind.OWN && !initNow.nullable) {
+                            ownership.markNonNull(localSym)
+                        } else {
+                            ownership.clearNonNull(localSym)
+                        }
+                    }
                 }
                 localDeclBySymbol[localSym] = stmt
                 if (init != null) {
@@ -3445,13 +3456,19 @@ class TypeChecker {
                     throw SemaException("Nested defer is not supported", stmt.line)
                 }
                 val outer = scope
+                val savedNull = ownership.snapshotNull()
+                ownership.clearNullFacts()
+                ownership.enterMutationScope()
                 scope = scope.child()
                 inDeferDepth++
                 try {
                     stmt.body.forEach { checkStmt(it) }
                 } finally {
+                    val touched = ownership.leaveMutationScope()
                     inDeferDepth--
                     scope = outer
+                    ownership.restoreNull(savedNull.withoutIdentity(touched))
+                    for (symbol in touched) ownership.clearNonNull(symbol)
                 }
             }
 
@@ -3466,19 +3483,30 @@ class TypeChecker {
             }
 
             is IfStmt -> {
-                requireBool(checkExpr(stmt.cond, null), "if")
+                val condFacts = checkConditionAndFacts(stmt.cond, "if")
                 checkExclusiveBranches(
                     includeBefore = stmt.otherwise.isEmpty(),
                     branches = listOf(
                         { checkBranch(stmt.then, null) },
                         { checkBranch(stmt.otherwise, null) },
                     ),
+                    branchNullFacts = listOf(condFacts.whenTrue, condFacts.whenFalse),
+                    branchTerminates = listOf(
+                        branchTerminates(stmt.then),
+                        branchTerminates(stmt.otherwise),
+                    ),
                 )
             }
 
             is WhileStmt -> {
-                requireBool(checkExpr(stmt.cond, null), "while")
-                checkLoopBody { checkBranch(stmt.body, null) }
+                checkLoop(
+                    condition = {
+                        requireBool(checkExpr(stmt.cond, null), "while")
+                        conditionFacts(stmt.cond)
+                    },
+                ) {
+                    checkBranch(stmt.body, null)
+                }
             }
 
             is ForStmt -> checkFor(stmt)
@@ -3504,6 +3532,7 @@ class TypeChecker {
                     if (expected == null) {
                         throw SemaException("Unit function $currentFunctionName has no return type")
                     }
+                    requireNullableOwnerGate(valueType, expected)
                     if (expected.kind == TypeKind.TRAIT && (valueType.kind == TypeKind.STRUCT || valueType.kind == TypeKind.TRAIT)) {
                         checkTraitAssignable(valueType, expected)
                     } else if (!isAssignable(valueType, expected)) {
@@ -3659,7 +3688,7 @@ class TypeChecker {
                     borrowDepth = currentBorrowDepth,
                 ),
             )
-            checkLoopBody { checkBranch(stmt.body, null) }
+            checkLoop(null) { checkBranch(stmt.body, null) }
         } finally {
             scope = outer
         }
@@ -3806,9 +3835,14 @@ class TypeChecker {
         var seenElse = false
         val branchTypes = mutableListOf<WolinType>()
         val before = ownership.snapshot()
+        val nullBefore = ownership.snapshotNull()
         val ends = mutableListOf<Map<Symbol.DataSymbol, OwnState>>()
+        val nullEnds = mutableListOf<Set<Symbol.DataSymbol>>()
+        val terminated = mutableListOf<Boolean>()
         entries.forEach { entry ->
             ownership.restore(before)
+            ownership.restoreNull(nullBefore)
+            var entryTrueFacts: Set<Symbol.DataSymbol>? = null
             if (entry.isElse) {
                 if (seenElse) throw SemaException("A when can have only one else branch")
                 seenElse = true
@@ -3828,13 +3862,35 @@ class TypeChecker {
                         }
                     } else {
                         requireBool(condType, "when condition")
+                        val facts = conditionFacts(condition).whenTrue
+                        entryTrueFacts = if (entryTrueFacts == null) {
+                            facts
+                        } else {
+                            entryTrueFacts!!.intersectIdentity(facts)
+                        }
                     }
                 }
             }
+            if (subjectType == null) entryTrueFacts?.let { ownership.applyNonNull(it) }
             branchTypes += checkBranch(entry)
             ends += ownership.snapshot()
+            nullEnds += ownership.snapshotNull()
+            terminated += branchTerminates(entry.body)
         }
         ownership.restore(ownership.merge(before, ends, includeBefore = entries.none { it.isElse }))
+        val reaching = mutableListOf<Set<Symbol.DataSymbol>>()
+        entries.forEachIndexed { index, _ ->
+            if (!terminated[index]) reaching += nullEnds[index]
+        }
+        if (entries.none { it.isElse }) reaching += nullBefore
+        val mergedNull = if (reaching.isEmpty()) {
+            identitySymbolSet()
+        } else {
+            var merged = reaching.first()
+            for (end in reaching.drop(1)) merged = merged.intersectIdentity(end)
+            merged
+        }
+        ownership.restoreNull(mergedNull)
         return branchTypes
     }
 
@@ -3881,12 +3937,17 @@ class TypeChecker {
                 expected ?: Types.unit
             }
             is IfStmt -> if (expected != null && expected.kind != TypeKind.UNIT && last.otherwise.isNotEmpty()) {
-                requireBool(checkExpr(last.cond, null), "if")
+                val condFacts = checkConditionAndFacts(last.cond, "if")
                 val types = checkExclusiveBranches(
                     includeBefore = last.otherwise.isEmpty(),
                     branches = listOf(
                         { checkBranch(last.then, expected, asValue = true) },
                         { checkBranch(last.otherwise, expected, asValue = true) },
+                    ),
+                    branchNullFacts = listOf(condFacts.whenTrue, condFacts.whenFalse),
+                    branchTerminates = listOf(
+                        branchTerminates(last.then),
+                        branchTerminates(last.otherwise),
                     ),
                 )
                 unifyBranchTypes(types)
@@ -3943,6 +4004,7 @@ class TypeChecker {
             }
             outer.elements.forEach { e ->
                 val elemType = checkExpr(e, ety)
+                requireNullableOwnerGate(elemType, ety)
                 if (!assignableTo(elemType, ety)) {
                     throw SemaException("Attempt reassign $ety $elemType")
                 }
@@ -3994,6 +4056,7 @@ class TypeChecker {
                 TypeKind.STRUCT -> checkStructArrayElement(value, structDeclOf(field.type)!!)
                 TypeKind.OWN -> {
                     val valueType = checkExpr(value, field.type)
+                    requireNullableOwnerGate(valueType, field.type)
                     if (!assignableTo(valueType, field.type)) {
                         throw SemaException(
                             "Struct field ${field.name} initialiser has type $valueType, not ${field.type}",
@@ -4230,7 +4293,13 @@ class TypeChecker {
             is Symbol.DataSymbol -> {
                 recordCapture(symbol, expr.name)
                 if (symbol.type.kind == TypeKind.OWN) ownership.use(symbol, expr.name)
-                expr.type = symbol.type
+                expr.type = if (symbol.type.kind == TypeKind.OWN &&
+                    symbol.type.nullable && ownership.isNonNull(symbol)
+                ) {
+                    symbol.type.copy(nullable = false)
+                } else {
+                    symbol.type
+                }
             }
             // A function name used as a typed function value takes its function signature;
             // otherwise it yields its raw 16-bit `uword` address.
@@ -4335,6 +4404,22 @@ class TypeChecker {
     private fun checkBinary(expr: BinaryOp): WolinType {
         val left = expr.left
         val right = expr.right
+
+        if (expr.op == "&&" || expr.op == "||") {
+            val leftType = checkExpr(left, null)
+            requireBool(leftType, expr.op)
+            val leftFacts = conditionFacts(left)
+            val savedNull = ownership.snapshotNull()
+            ownership.applyNonNull(if (expr.op == "&&") leftFacts.whenTrue else leftFacts.whenFalse)
+            val rightType = try {
+                checkExpr(right, null)
+            } finally {
+                ownership.restoreNull(savedNull)
+            }
+            requireBool(rightType, expr.op)
+            expr.type = Types.bool
+            return expr.type
+        }
 
         // A literal takes the type of the operand it is combined with, so
         // `uwordValue + 1` is a `uword` operation and not a type mismatch.
@@ -4520,6 +4605,7 @@ class TypeChecker {
                     validateOwnMoveSource(expr.value)
                     moveOwnValue(expr.value)
                     ownership.reown(data)
+                    updateNullableOwnerFact(data, expr.value)
                 }
                 val assignedLits = collectExprLits(expr.value)
                 if (assignedLits.isNotEmpty()) {
@@ -4867,6 +4953,7 @@ class TypeChecker {
         when (expr.op) {
             "=" -> {
                 val valueType = checkExpr(expr.value, targetType)
+                requireNullableOwnerGate(valueType, targetType)
                 if (!assignableTo(valueType, targetType)) {
                     throw SemaException("Attempt reassign $targetType $valueType")
                 }
@@ -6209,6 +6296,7 @@ class TypeChecker {
                 }
                 else -> {
                     val argumentType = checkExpr(argument, param.type)
+                    requireNullableOwnerGate(argumentType, param.type)
                     if (!isAssignable(argumentType, param.type)) {
                         throw SemaException("Attempt reassign ${param.type} $argumentType")
                     }
@@ -6254,6 +6342,9 @@ class TypeChecker {
      */
     private fun checkBorrowArg(argument: Expr, param: Param) {
         val argumentType = checkExpr(argument, null, allowStruct = true)
+        if (argumentType.kind == TypeKind.OWN && argumentType.nullable) {
+            throw SemaException("nullable own T must be checked for null before use")
+        }
         if (!viewArgMatches(argumentType, param.type)) {
             throw SemaException("Attempt reassign ${param.type} $argumentType")
         }
@@ -6497,6 +6588,8 @@ class TypeChecker {
         if (!isInlined) inDefaultExpr = false
         val ctx = if (isInlined) null else LambdaContext(expr, newDepth, outerThis).also { activeLambdas.addLast(it) }
         if (!isInlined) ownership.enterFunction()
+        val inlineNullBefore = if (isInlined) ownership.snapshotNull() else null
+        if (isInlined) ownership.enterMutationScope()
         try {
             expr.params.forEachIndexed { index, name ->
                 val mode = expected?.paramModes?.getOrNull(index)
@@ -6531,6 +6624,10 @@ class TypeChecker {
             }
         } finally {
             if (!isInlined) ownership.leaveFunction()
+            if (isInlined) {
+                val touched = ownership.leaveMutationScope()
+                ownership.restoreNull(inlineNullBefore!!.withoutIdentity(touched))
+            }
             if (ctx != null) activeLambdas.removeLast()
             currentBorrowDepth = outerBorrowDepth
             inDefaultExpr = outerInDefaultExpr
@@ -6761,38 +6858,164 @@ class TypeChecker {
 
     /** An owner receiver must be named or field/element storage, never a temporary. */
     private fun checkOwnReceiver(receiver: Expr, receiverType: WolinType) {
-        if (receiverType.kind == TypeKind.OWN &&
-            receiver !is VarRef && receiver !is MemberAccess && receiver !is ArrayAccess
+        if (receiverType.kind == TypeKind.OWN) {
+            if (receiverType.nullable) {
+                throw SemaException("nullable own T must be checked for null before use")
+            }
+            if (receiver !is VarRef && receiver !is MemberAccess && receiver !is ArrayAccess) {
+                throw SemaException("own T must be bound to a local variable")
+            }
+        }
+    }
+
+    private data class NullFacts(
+        val whenTrue: Set<Symbol.DataSymbol> = emptySet(),
+        val whenFalse: Set<Symbol.DataSymbol> = emptySet(),
+    )
+
+    private fun identitySymbolSet(): MutableSet<Symbol.DataSymbol> =
+        java.util.Collections.newSetFromMap(IdentityHashMap())
+
+    private fun Set<Symbol.DataSymbol>.unionIdentity(other: Collection<Symbol.DataSymbol>): Set<Symbol.DataSymbol> {
+        val out = identitySymbolSet()
+        out.addAll(this)
+        out.addAll(other)
+        return out
+    }
+
+    private fun Set<Symbol.DataSymbol>.intersectIdentity(other: Set<Symbol.DataSymbol>): Set<Symbol.DataSymbol> {
+        val out = identitySymbolSet()
+        for (symbol in this) if (other.contains(symbol)) out.add(symbol)
+        return out
+    }
+
+    private fun Set<Symbol.DataSymbol>.withoutIdentity(removed: Set<Symbol.DataSymbol>): Set<Symbol.DataSymbol> {
+        val out = identitySymbolSet()
+        for (symbol in this) if (!removed.contains(symbol)) out.add(symbol)
+        return out
+    }
+
+    private fun nullableOwnerSymbol(expr: Expr): Symbol.DataSymbol? =
+        (expr as? VarRef)?.let { resolved[it] as? Symbol.DataSymbol }?.takeIf {
+            it.type.kind == TypeKind.OWN && it.type.nullable
+        }
+
+    private fun conditionFacts(cond: Expr): NullFacts = when (cond) {
+        is BinaryOp -> when (cond.op) {
+            "==", "!=" -> {
+                val symbol = when {
+                    cond.left is NullLit -> nullableOwnerSymbol(cond.right)
+                    cond.right is NullLit -> nullableOwnerSymbol(cond.left)
+                    else -> null
+                }
+                if (symbol == null) {
+                    NullFacts()
+                } else if (cond.op == "!=") {
+                    NullFacts(whenTrue = identitySymbolSet().apply { add(symbol) })
+                } else {
+                    NullFacts(whenFalse = identitySymbolSet().apply { add(symbol) })
+                }
+            }
+            "&&" -> {
+                val leftFacts = conditionFacts(cond.left)
+                val rightFacts = conditionFacts(cond.right)
+                NullFacts(whenTrue = leftFacts.whenTrue.unionIdentity(rightFacts.whenTrue))
+            }
+            "||" -> {
+                val leftFacts = conditionFacts(cond.left)
+                val rightFacts = conditionFacts(cond.right)
+                NullFacts(whenFalse = leftFacts.whenFalse.unionIdentity(rightFacts.whenFalse))
+            }
+            else -> NullFacts()
+        }
+        is UnaryOp -> if (cond.op == "!") {
+            val inner = conditionFacts(cond.operand)
+            NullFacts(whenTrue = inner.whenFalse, whenFalse = inner.whenTrue)
+        } else NullFacts()
+        else -> NullFacts()
+    }
+
+    private fun checkConditionAndFacts(cond: Expr, what: String): NullFacts {
+        requireBool(checkExpr(cond, null), what)
+        return conditionFacts(cond)
+    }
+
+    private fun requireNullableOwnerGate(source: WolinType, target: WolinType) {
+        if (target.kind == TypeKind.OWN && !target.nullable &&
+            source.kind == TypeKind.OWN && source.nullable
         ) {
-            throw SemaException("own T must be bound to a local variable")
+            throw SemaException("nullable own T must be checked for null before use")
+        }
+    }
+
+    private fun updateNullableOwnerFact(symbol: Symbol.DataSymbol, value: Expr) {
+        if (symbol.type.kind != TypeKind.OWN || !symbol.type.nullable) return
+        val type = value.type
+        if (type.kind == TypeKind.OWN && !type.nullable) {
+            ownership.markNonNull(symbol)
+        } else {
+            ownership.clearNonNull(symbol)
         }
     }
 
     /**
      * Checks mutually exclusive branches from the same ownership snapshot and
      * joins the states they leave. [includeBefore] adds the fall-through path
-     * of a branch without an `else`.
+     * of a branch without an `else`. Nullable-owner facts are narrowed by
+     * [branchNullFacts] and only paths that reach the join contribute.
      */
-    private fun <T> checkExclusiveBranches(includeBefore: Boolean, branches: List<() -> T>): List<T> {
+    private fun <T> checkExclusiveBranches(
+        includeBefore: Boolean,
+        branches: List<() -> T>,
+        branchNullFacts: List<Set<Symbol.DataSymbol>>? = null,
+        branchTerminates: List<Boolean>? = null,
+    ): List<T> {
         val before = ownership.snapshot()
+        val nullBefore = ownership.snapshotNull()
         val ends = mutableListOf<Map<Symbol.DataSymbol, OwnState>>()
+        val reachingNull = mutableListOf<Set<Symbol.DataSymbol>>()
         val results = mutableListOf<T>()
-        for (branch in branches) {
+        branches.forEachIndexed { index, branch ->
             ownership.restore(before)
+            ownership.restoreNull(nullBefore)
+            branchNullFacts?.getOrNull(index)?.let { ownership.applyNonNull(it) }
             results += branch()
             ends += ownership.snapshot()
+            if (branchTerminates?.getOrNull(index) != true) {
+                reachingNull += ownership.snapshotNull()
+            }
         }
         ownership.restore(ownership.merge(before, ends, includeBefore))
+        val mergedNull = if (reachingNull.isEmpty()) {
+            identitySymbolSet()
+        } else {
+            var merged = reachingNull.first()
+            for (end in reachingNull.drop(1)) merged = merged.intersectIdentity(end)
+            merged
+        }
+        ownership.restoreNull(mergedNull)
         return results
     }
 
-    /** Checks a loop body, then merges its back edge into the state at the loop head. */
-    private fun checkLoopBody(body: () -> Unit) {
+    /** Checks a loop body with fresh condition facts and conservative exit facts. */
+    private fun checkLoop(condition: (() -> NullFacts?)?, body: () -> Unit) {
+        val nullBefore = ownership.snapshotNull()
         ownership.enterLoop()
+        ownership.enterMutationScope()
         try {
+            val facts = if (condition != null) {
+                ownership.restoreNull(nullBefore)
+                condition()
+            } else {
+                null
+            }
+            ownership.clearNullFacts()
+            facts?.let { ownership.applyNonNull(it.whenTrue) }
             body()
         } finally {
+            val touched = ownership.leaveMutationScope()
             ownership.leaveLoop()
+            ownership.restoreNull(nullBefore.withoutIdentity(touched))
         }
     }
 
@@ -6963,12 +7186,17 @@ class TypeChecker {
     }
 
     private fun checkIfExpr(expr: IfExpr, expected: WolinType?): WolinType {
-        requireBool(checkExpr(expr.cond, null), "if")
+        val condFacts = checkConditionAndFacts(expr.cond, "if")
         val types = checkExclusiveBranches(
             includeBefore = expr.otherwise.isEmpty(),
             branches = listOf(
                 { checkBranch(expr.then, expected, asValue = true) },
                 { checkBranch(expr.otherwise, expected, asValue = true) },
+            ),
+            branchNullFacts = listOf(condFacts.whenTrue, condFacts.whenFalse),
+            branchTerminates = listOf(
+                branchTerminates(expr.then),
+                branchTerminates(expr.otherwise),
             ),
         )
         expr.type = unifyBranchTypes(types)
