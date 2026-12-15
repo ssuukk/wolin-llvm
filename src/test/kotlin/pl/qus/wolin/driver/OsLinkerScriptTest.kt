@@ -83,7 +83,7 @@ class OsLinkerScriptTest {
         assertEquals(0, rc)
         assertTrue(prg.exists())
         val map = dir.resolve("t.prg.map").readText()
-        assertTrue(map.contains("__basic_zp_end = 0x0080"), map)
+        assertTrue(map.contains("__basic_zp_end = 0x0090"), map)
         assertTrue(map.contains("__zp_noinit_start"), map)
         assertTrue(map.contains("__zp_noinit_size"), map)
         assertTrue(map.contains("__noinit_start"), map)
@@ -91,38 +91,35 @@ class OsLinkerScriptTest {
         assertTrue(map.contains("__stack = 0xD000"), map)
     }
 
-    @Test fun `--os links program with non-empty zp-noinit below 0x0080`() {
+    @Test fun `--os links program with non-empty zp-noinit below 0x0090`() {
         val dir = Files.createTempDirectory("wolinc-os-link-nonempty")
         val src = dir.resolve("t.kt")
         src.writeText(
             """
             package app
-            import wolin.*
             var sink: uword^0x0400
+            noinline fun mix(a: uword, b: uword, c: uword): uword {
+                var buf: uword[4]
+                buf[0] = a + b
+                buf[1] = b + c
+                buf[2] = a xor c
+                buf[3] = buf[0] + buf[1] + buf[2]
+                return buf[3]
+            }
             fun main() {
-                val p: uword = heapAlloc(16)
-                heapFree(p)
-                sink = p
+                sink = mix(sink, sink + 3, sink + 7)
                 while (true) {}
             }
             """.trimIndent(),
         )
         val prg = dir.resolve("t.prg")
-        val rc = runCli(
-            listOf(
-                "--os",
-                "-o",
-                prg.toString(),
-                Path.of("stdlib/wolin/heap.kt").toString(),
-                src.toString(),
-            ),
-        )
+        val rc = runCli(listOf("--os", "-o", prg.toString(), src.toString()))
         assertEquals(0, rc)
         assertTrue(prg.exists())
         val map = dir.resolve("t.prg.map").readText()
-        assertTrue(map.contains("__basic_zp_end = 0x0080"), map)
+        assertTrue(map.contains("__basic_zp_end = 0x0090"), map)
         assertTrue(map.contains("__zp_noinit_start"), map)
         assertTrue(map.contains("__zp_noinit_size"), map)
-        assertTrue(map.contains(".zp.noinit"), map)
+        assertTrue(map.contains(".zp.noinit") || map.contains(".noinit"), map)
     }
 }

@@ -2,9 +2,10 @@
  *
  * Memory layout:
  *   $0002-$0021  LLVM-MOS imaginary registers __rc0..__rc31 (swapped per task)
- *   $0022-$007F  .zp.data, .zp.bss (shared), .zp / .zp.noinit (swapped per task)
- *   $0080-$008F  Unswapped OS switcher scratch (outside LLVM ZP allocator)
- *   $0090-$00FF  KERNAL ZP (preserved when $01 = $36)
+ *   $0022-$008F  .zp.data, .zp.bss (shared), .zp / .zp.noinit (swapped per task)
+ *   $0090-$00FA  KERNAL ZP (preserved when $01 = $36)
+ *   $00FB-$00FE  Unswapped OS switcher scratch (4 Commodore-reserved user ZP bytes)
+ *   $02A7-$02A8  Unswapped OS switcher temp A/P save (free page-2 RAM)
  *   $0100-$01FF  Hardware 6502 stack (active slice swapped per task)
  *   $0801-$C7FF  Code, rodata, data, bss, .noinit (swapped), C64 heap
  *   $C800-$CFFF  Active task soft stack (2 KiB, growing down from $D000)
@@ -13,7 +14,7 @@
  */
 
 __basic_zp_start = 0x0002;
-__basic_zp_end = 0x0080;
+__basic_zp_end = 0x0090;
 
 __rc0 = __basic_zp_start;
 INCLUDE imag-regs.ld
