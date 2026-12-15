@@ -2,6 +2,7 @@ package wolin.os
 
 import c64.cia.*
 import c64.reu.*
+import c64.ultimate.*
 
 // REU-backed minimal preemptive and cooperative multitasking kernel for C64.
 //
@@ -418,7 +419,8 @@ fun osInit(
     reuBase: udword = 0x010000,
     useKernalIrq: bool = true,
     tickLatch: uword = DEFAULT_TICK_LATCH_PAL,
-    quantum: ubyte = DEFAULT_SLICE_TICKS
+    quantum: ubyte = DEFAULT_SLICE_TICKS,
+    turbo: bool = true
 ): bool {
     osInitialized = false
     osRunning = false
@@ -484,6 +486,14 @@ fun osInit(
         osTcbEventAll[i] = false
         osTcbEventMatched[i] = 0
         i++
+    }
+
+    if (turbo) {
+        // Enable Ultimate 64 48 MHz turbo mode (badlines disabled).
+        // Sets both $D030 and $D031 so turbo activates under both 'Turbo Enable Bit'
+        // and 'U64 Turbo Registers' menu modes; harmless no-op on stock C64 / VICE.
+        turboEnableBit = TurboEnableWrite.MENU
+        setTurbo(TurboSpeedU64.MHZ_48, TurboBadline.DISABLED)
     }
 
     osInitialized = true

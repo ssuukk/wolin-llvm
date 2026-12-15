@@ -64,10 +64,16 @@ full `$0002-$008F` region to LLVM-MOS and `$0090-$00FA` to the C64 KERNAL.
 - **Limits & enums:** `MAX_TASKS = 16`, `TASK_NONE = 0xff`,
   `NUM_PRIORITIES = 8` (`0` = idle task, `1..7` = app priorities),
   `TASK_SLOT_SIZE = 4096`, `TaskState`, `OsError`, `WaitResult`.
-- `osInit(reuBase: udword = 0x010000, useKernalIrq: bool = true, tickLatch: uword = DEFAULT_TICK_LATCH_PAL, quantum: ubyte = 2): bool` —
+- `osInit(reuBase: udword = 0x010000, useKernalIrq: bool = true, tickLatch: uword = DEFAULT_TICK_LATCH_PAL, quantum: ubyte = 2, turbo: bool = true): bool` —
   probes the REU at `reuBase` (must be 4 KiB aligned), initializes TCBs and
-  ready queues, and selects either KERNAL-compatible `$0314` (`$01 = $36`,
-  default) or all-RAM hardware `$FFFE` (`$01 = $35`) IRQ dispatch.
+  ready queues, selects either KERNAL-compatible `$0314` (`$01 = $36`,
+  default) or all-RAM hardware `$FFFE` (`$01 = $35`) IRQ dispatch, and when
+  `turbo = true` enables Ultimate 64 48 MHz turbo mode (badlines disabled) by
+  writing `TurboEnableWrite.MENU` (`$01`) to `$D030` and
+  `TurboSpeedU64.MHZ_48 | TurboBadline.DISABLED` (`$8F`) to `$D031` (activates
+  under both *Turbo Enable Bit* and *U64 Turbo Registers* menu modes; harmless
+  no-op on stock C64 / VICE; pass `turbo = false` to stay at 1 MHz or avoid
+  touching `$D030` on a C128).
 - `osSpawn(entryAddr: uword, arg: uword = 0, prio: ubyte = 1): ubyte` —
   allocates a free TCB (`0..15`, or `TASK_NONE` if full), initializes its REU
   frame with `arg` in `A/X` and `osTaskExit - 1` as return address, and

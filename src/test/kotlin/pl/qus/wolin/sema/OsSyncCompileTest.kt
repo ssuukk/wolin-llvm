@@ -75,6 +75,7 @@ class OsSyncCompileTest {
                 prg.toString(),
                 Path.of("stdlib/c64/cia.kt").toString(),
                 Path.of("stdlib/c64/reu.kt").toString(),
+                Path.of("stdlib/c64/ultimate.kt").toString(),
                 Path.of("stdlib/wolin/os/kernel.kt").toString(),
                 Path.of("stdlib/wolin/os/sync.kt").toString(),
                 Path.of("stdlib/wolin/os/mailbox.kt").toString(),

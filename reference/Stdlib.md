@@ -17,7 +17,7 @@ wolinc stdlib/c64/kernal.kt stdlib/c64/petscii.kt stdlib/c64/vic.kt \
 ```
 
 `wolin/os/kernel.kt`, `wolin/os/sync.kt`, and `wolin/os/mailbox.kt` (`package wolin.os`)
-need `c64/cia.kt`, `c64/reu.kt`, and `--os` (see [Multitasking OS](Multitasking%20OS.md));
+need `c64/cia.kt`, `c64/reu.kt`, `c64/ultimate.kt`, and `--os` (see [Multitasking OS](Multitasking%20OS.md));
 `c64/hires.kt` and `c64/hires_tables.kt` need `--hires` (link the tables
 first); `c64/reu.kt` must precede `wolin/reu_heap.kt`; `c64/io/stream.kt` needs
 `wolin/mem.kt`; `c64/io/file.kt` needs `c64/io/stream.kt`, `kernal.kt`,

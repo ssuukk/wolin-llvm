@@ -42,10 +42,12 @@ class OsKernelCompileTest {
         val rc = runCli(
             listOf(
                 "--os",
+                "--keep-ir",
                 "-o",
                 prg.toString(),
                 Path.of("stdlib/c64/cia.kt").toString(),
                 Path.of("stdlib/c64/reu.kt").toString(),
+                Path.of("stdlib/c64/ultimate.kt").toString(),
                 Path.of("stdlib/wolin/os/kernel.kt").toString(),
                 app.toString(),
             ),
@@ -59,5 +61,9 @@ class OsKernelCompileTest {
         assertTrue(map.contains("wolin.os.kernel.__osTickIrqHw"), map)
         assertTrue(map.contains("wolin.os.kernel.__osStartFirst"), map)
         assertTrue(map.contains("__basic_zp_end = 0x0090"), map)
+        val kernelIr = dir.resolve("wolin.os.kernel.ll").readText()
+        // Verify osInit writes TurboEnableWrite.MENU (1) to $D030 (53296) and calls setTurbo(15, 128) -> $D031.
+        assertTrue(kernelIr.contains("53296"), kernelIr)
+        assertTrue(kernelIr.contains("c64.ultimate.ultimate.setTurbo\$u8\$u8\"(i8 15, i8 128)"), kernelIr)
     }
 }

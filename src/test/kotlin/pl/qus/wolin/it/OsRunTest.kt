@@ -25,6 +25,7 @@ class OsRunTest {
         val inputs = listOf(
             stdlib.resolve("c64/cia.kt"),
             stdlib.resolve("c64/reu.kt"),
+            stdlib.resolve("c64/ultimate.kt"),
             stdlib.resolve("wolin/os/kernel.kt"),
             stdlib.resolve("wolin/os/sync.kt"),
             stdlib.resolve("wolin/os/mailbox.kt"),
@@ -674,6 +675,7 @@ class OsRunTest {
                 inputs = listOf(
                     stdlib.resolve("c64/cia.kt"),
                     stdlib.resolve("c64/reu.kt"),
+                    stdlib.resolve("c64/ultimate.kt"),
                     stdlib.resolve("wolin/heap.kt"),
                     stdlib.resolve("wolin/reu_heap.kt"),
                     stdlib.resolve("wolin/os/kernel.kt"),
