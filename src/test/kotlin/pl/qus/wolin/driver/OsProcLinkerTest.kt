@@ -48,8 +48,8 @@ class OsProcLinkerTest {
     @Test fun `--os-kernel fails at link when resident code and data exceed 0x2FFF`() {
         val dir = Files.createTempDirectory("wolinc-os-kernel-overflow")
         val src = dir.resolve("main.kt")
-        val decls = (0 until 50).joinToString("\n") { "volatile var pad$it: ubyte[200]" }
-        val uses = (0 until 50).joinToString("\n") { "    sink = pad$it[0]" }
+        val decls = (0 until 80).joinToString("\n") { "volatile var pad$it: ubyte[200]" }
+        val uses = (0 until 80).joinToString("\n") { "    sink = pad$it[0]" }
         src.writeText(
             """
             package wolin.os
@@ -88,7 +88,7 @@ class OsProcLinkerTest {
         assertTrue(prg.exists())
         val bytes = prg.readBytes()
         assertEquals(0x00, bytes[0].toInt() and 0xff)
-        assertEquals(0x30, bytes[1].toInt() and 0xff)
+        assertEquals(0x40, bytes[1].toInt() and 0xff)
         assertEquals(0x57, bytes[2].toInt() and 0xff)
         assertEquals(0x50, bytes[3].toInt() and 0xff)
         assertEquals(0x01, bytes[4].toInt() and 0xff)
@@ -98,18 +98,18 @@ class OsProcLinkerTest {
         val memEnd = uwordAt(bytes, 10)
         val zpDataLma = uwordAt(bytes, 12)
         val zpDataSize = bytes[14].toInt() and 0xff
-        assertEquals(0x3010, entry)
-        assertTrue(loadEnd in 0x3010..0xC800, "loadEnd=$loadEnd")
+        assertEquals(0x4010, entry)
+        assertTrue(loadEnd in 0x4010..0xC800, "loadEnd=$loadEnd")
         assertTrue(memEnd in loadEnd..0xC800, "memEnd=$memEnd loadEnd=$loadEnd")
         assertTrue(zpDataSize >= 1, "zpDataSize=$zpDataSize")
         assertTrue(
-            zpDataLma >= 0x3010 && zpDataLma + zpDataSize <= loadEnd,
+            zpDataLma >= 0x4010 && zpDataLma + zpDataSize <= loadEnd,
             "zpDataLma=$zpDataLma size=$zpDataSize loadEnd=$loadEnd",
         )
         val map = dir.resolve("app.prg.map").readText()
         assertTrue(Regex("""\n\s*50\s+[0-9a-f]+\s+[1-9]""").containsMatchIn(map), map)
-        assertTrue(map.contains("__proc_header_start = 0x3000"), map)
-        assertTrue(Regex("""\n\s*3010\s+3010\s+.*\.text""").containsMatchIn(map), map)
+        assertTrue(map.contains("__proc_header_start = 0x4000"), map)
+        assertTrue(Regex("""\n\s*4010\s+4010\s+.*\.text""").containsMatchIn(map), map)
         assertTrue(map.contains("__proc_zp_start = 0x0050"), map)
         assertTrue(map.contains("__proc_zp_end = 0x0090"), map)
         assertTrue(map.contains("__zp_data_size"), map)
@@ -135,7 +135,7 @@ class OsProcLinkerTest {
         assertTrue(prg.exists())
         val bytes = prg.readBytes()
         assertEquals(0x00, bytes[0].toInt() and 0xff)
-        assertEquals(0x30, bytes[1].toInt() and 0xff)
+        assertEquals(0x40, bytes[1].toInt() and 0xff)
         assertEquals(0x57, bytes[2].toInt() and 0xff)
         assertEquals(0x50, bytes[3].toInt() and 0xff)
         assertEquals(0x04, bytes[5].toInt() and 0xff)
@@ -148,7 +148,7 @@ class OsProcLinkerTest {
         assertTrue(map.contains("__hires_screen_end = 0x8400"), map)
         assertTrue(map.contains("__hires_bitmap_start = 0xA000"), map)
         assertTrue(map.contains("__hires_bitmap_end = 0xC000"), map)
-        assertTrue(map.contains("__proc_header_start = 0x3000"), map)
+        assertTrue(map.contains("__proc_header_start = 0x4000"), map)
     }
 
     @Test fun `process profiles are mutually exclusive with each other and legacy profiles`() {

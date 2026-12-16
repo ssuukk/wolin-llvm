@@ -11,8 +11,8 @@ to two task classes:
 1. **Resident system tasks** — small, always resident in the kernel image; cheap
    switches with no code/data window swap.
 2. **Process tasks (big / foreground apps)** — independently compiled `.wproc`
-   binaries linked at fixed `$3000`, each owning a swappable C64 RAM window
-   (`$3000–$C7FF`, 38 KiB) backed by its own 64 KiB REU bank, with an optional
+   binaries linked at fixed `$4000`, each owning a swappable C64 RAM window
+   (`$4000–$C7FF`, 34 KiB) backed by its own 64 KiB REU bank, with an optional
    hires bitmap framebuffer inside that window.
 
 Communication happens through a resident kernel (`$0801–$2FFF`) with a
@@ -32,12 +32,12 @@ Phase 2 separates two workloads:
   and must stay cheap to schedule. They are linked into the resident kernel image
   and never swap code or globals.
 - **Big / foreground application tasks** exceed the resident budget or need their
-  own data space. Each is compiled at fixed `$3000` and swapped in/out as a whole
+  own data space. Each is compiled at fixed `$4000` and swapped in/out as a whole
   window through REU DMA when switching between different processes. Threads of
   the same process switch in ~0.6 ms with zero window DMA.
 
 A hires UI is optional per process: screen RAM and the 8 KiB bitmap live inside
-the process's own `$3000–$C7FF` window (VIC bank 2), so they swap automatically
+the process's own `$4000–$C7FF` window (VIC bank 2), so they swap automatically
 with the application and cost zero resident RAM.
 
 ---
@@ -47,15 +47,15 @@ with the application and cost zero resident RAM.
 - **Two task classes in one scheduler:**
   - Resident system task: `procBank = 0`, linked into the kernel image, code and
     globals always resident, per-task state swapped via Bank 1 task slot only.
-  - Process task: `procBank >= 2`, linked as `.wproc` at `$3000`, window and
+  - Process task: `procBank >= 2`, linked as `.wproc` at `$4000`, window and
     process ZP swapped on process change.
 - **Resident kernel / swappable process split:**
-  - Resident kernel (`stdlib/link/c64-os-kernel.ld`): `$0801–$2FFF` (~10 KiB
+  - Resident kernel (`stdlib/link/c64-os-kernel.ld`): `$0801–$3FFF` (~14 KiB
     max) containing the scheduler, `OsSwitchRuntime`, IPC, drivers, process
     loader, and resident system task code.
-  - User process image (`stdlib/link/c64-os-proc.ld`): `$3000–$C7FF` (38 KiB),
+  - User process image (`stdlib/link/c64-os-proc.ld`): `$4000–$C7FF` (34 KiB),
     compiled independently as a loadable `.wproc` with a 16-byte header at
-    `$3000`.
+    `$4000`.
 - **Disjoint Zero Page split:**
   - `$0002–$0021` (32 B): `__rc0..__rc31` (shared ABI, swapped per task).
   - `$0022–$004F` (46 B): kernel-only `.zp.data`/`.zp.bss` (never swapped on
@@ -66,7 +66,7 @@ with the application and cost zero resident RAM.
   - `$00FB–$00FE` + `$02A7–$02A8`: unswapped `OsSwitchRuntime` scratch.
 - **Zero-overhead thread vs. process switching:**
   - TCBs carry `osTcbProcBank`, `osTcbProcBaseHi`, `osTcbProcPages`; when
-    `incoming.procBank == osActiveProcBank`, the `$3000–$C7FF` image swap is
+    `incoming.procBank == osActiveProcBank`, the `$4000–$C7FF` image swap is
     skipped in ~10 cycles.
   - Resident tasks (`procBank = 0`) always skip the window swap.
 - **Fixed-address syscall ABI (`$0900`):**
@@ -95,12 +95,12 @@ with the application and cost zero resident RAM.
 - **No hardware MMU / memory protection** — the 6510 has no page tables or
   privilege rings; isolation is cooperative/logical via REU bank swapping.
 - **No position-independent code (PIC) or dynamic relocation** — every user
-  process links at the fixed virtual base `$3000` (`ORIGIN = 0x3000`).
+  process links at the fixed virtual base `$4000` (`ORIGIN = 0x4000`).
 - **No direct C64-RAM pointer sharing between different processes** — pointers
-  in `$3000–$C7FF` are process-local; cross-process data uses kernel IPC buffers
+  in `$4000–$C7FF` are process-local; cross-process data uses kernel IPC buffers
   or REU handles (`udword`).
 - **No demand paging of single 256-byte pages** — a process swaps its contiguous
-  active region `[$3000 .. procEnd)` in one DMA transfer.
+  active region `[$4000 .. procEnd)` in one DMA transfer.
 - **No runtime relocation of resident system tasks** — they are part of the
   kernel binary and linked once with it.
 
@@ -122,8 +122,8 @@ $02B0-$02FF  (80 B)   Syscall copy buffer    Resident cross-process IPC/args buf
 $0400-$07FF  (1 KiB)  Text screen RAM        Shared (kernel console, VIC bank 0)
 $0801-$08FF  (255 B)  BASIC header + crt0    Resident kernel startup
 $0900-$097F  (128 B)  Syscall jump table     Fixed JMP entries (3 bytes each, up to 42 syscalls)
-$0980-$2FFF  (~9.6K)  Resident kernel        Scheduler, switcher, IPC, loader, system tasks
-$3000-$C7FF  (38 KiB) Process window         Swapped per process (code + data + bss + heap + optional UI)
+$0980-$3FFF  (~13.6K) Resident kernel        Scheduler, switcher, IPC, loader, system tasks
+$4000-$C7FF  (34 KiB) Process window         Swapped per process (code + data + bss + heap + optional UI)
 $C800-$CFFF  (2 KiB)  Active task soft stack Swapped per task (Bank 1 slot)
 $D000-$DFFF  (4 KiB)  I/O                    VIC/SID/CIA/REU/color RAM
 $E000-$FFFF  (8 KiB)  KERNAL ROM ($36) / RAM ($35)
@@ -138,9 +138,9 @@ over `$E000–$FFFF` and never changes `$01`.
 | Property | Resident system task | Process task |
 |---|---|---|
 | Linker | `c64-os-kernel.ld` (kernel binary) | `c64-os-proc.ld` (`.wproc`) |
-| Code/data location | `$0980–$2FFF` resident | `$3000–$C7FF` swapped |
+| Code/data location | `$0980–$3FFF` resident | `$4000–$C7FF` swapped |
 | `osTcbProcBank` | `0` (`PROC_RESIDENT`) | allocated bank `>= 2` |
-| `osTcbProcPages` | `0` | `ceil((memEnd - $3000) / 256)` |
+| `osTcbProcPages` | `0` | `ceil((memEnd - $4000) / 256)` |
 | Code swap on switch | none | full window DMA when bank changes |
 | Process ZP | not used; kernel ZP only | `$0050–$008F` per process |
 | Per-task state | Stacks, rc, `.zp.noinit`, `.noinit` via Bank 1 slot | Same, via Bank 1 slot |
@@ -159,7 +159,7 @@ Bank 1 ($010000-$01FFFF): 16 x 4 KiB task context slots (stacks + __rc* + kernel
 Bank 2+ ($020000+):       1 x 64 KiB REU bank per loaded process:
   +$0120..$015F  ( 64 B)  Process ZP mirror ($0050-$008F)
   +$0160..$055F  (1 KiB)  Hires color RAM shadow ($D800-$DBFF), zeroed by loader
-  +$3000..$C7FF  (38 KiB) Process RAM image mirror (swapped up to procPages * 256 B)
+  +$4000..$C7FF  (34 KiB) Process RAM image mirror (swapped up to procPages * 256 B)
 ```
 
 - Banks 0 and 1 are reserved and never handed to processes.
@@ -167,44 +167,44 @@ Bank 2+ ($020000+):       1 x 64 KiB REU bank per loaded process:
   `ubyte` bank ID; physically limited by REU size) and takes the first free bank.
   Maximum concurrent processes is bounded by `MAX_TASKS` (16) and available banks.
 - A process bank is freed only when the last thread with that `procBank` exits.
-- Only the actually used pages (`$3000 .. memEnd`, rounded up to 256-byte pages)
-  are swapped, NOT all 38 KiB.
+- Only the actually used pages (`$4000 .. memEnd`, rounded up to 256-byte pages)
+  are swapped, NOT all 34 KiB.
 
 ---
 
-## 5. Process Binary Format (`.wproc`, Linked at `$3000`)
+## 5. Process Binary Format (`.wproc`, Linked at `$4000`)
 
 `stdlib/link/c64-os-proc.ld` links standalone user programs without a BASIC
-header, emits a 16-byte header at `$3000`, and puts user code at `$3010`. The
+header, emits a 16-byte header at `$4000`, and puts user code at `$4010`. The
 `.wproc` file is a C64 PRG-style image: 2-byte little-endian load address
-`$3000`, followed by the image bytes starting at `$3000`. Offsets below are
+`$4000`, followed by the image bytes starting at `$4000`. Offsets below are
 memory addresses after load.
 
 | Offset | Size | Field | Meaning |
 |---|---|---|---|
-| `$3000` | 2 B | `magic` | `'W'`, `'P'` (`0x57, 0x50`) |
-| `$3002` | 1 B | `abiVersion` | Syscall ABI version (`1`) |
-| `$3003` | 1 B | `flags` | Bit 0: heap; Bit 1: needs KERNAL; Bit 2: hires UI |
-| `$3004` | 2 B | `entryAddr` | Address of `_proc_start` (zeroes RAM `.bss`, calls `main`, calls `sysExit`) |
-| `$3006` | 2 B | `loadEnd` | End of `.data`/`.rodata`/`.text` bytes present in the file |
-| `$3008` | 2 B | `memEnd` | Initial top of process memory (`.bss`/`.noinit` + optional heap, rounded to 256 B page) |
-| `$300A` | 2 B | `zpDataLma` | Load address of `.zp.data` initializers |
-| `$300C` | 1 B | `zpDataSize` | Byte size of `.zp.data` (`0..64`) |
-| `$300D` | 1 B | `zpBssSize` | Byte size of `.zp.bss` |
-| `$300E` | 2 B | `reserved` | `0x0000` |
+| `$4000` | 2 B | `magic` | `'W'`, `'P'` (`0x57, 0x50`) |
+| `$4002` | 1 B | `abiVersion` | Syscall ABI version (`1`) |
+| `$4003` | 1 B | `flags` | Bit 0: heap; Bit 1: needs KERNAL; Bit 2: hires UI |
+| `$4004` | 2 B | `entryAddr` | Address of `_proc_start` (zeroes RAM `.bss`, calls `main`, calls `sysExit`) |
+| `$4006` | 2 B | `loadEnd` | End of `.data`/`.rodata`/`.text` bytes present in the file |
+| `$4008` | 2 B | `memEnd` | Initial top of process memory (`.bss`/`.noinit` + optional heap, rounded to 256 B page) |
+| `$400A` | 2 B | `zpDataLma` | Load address of `.zp.data` initializers |
+| `$400C` | 1 B | `zpDataSize` | Byte size of `.zp.data` (`0..64`) |
+| `$400D` | 1 B | `zpBssSize` | Byte size of `.zp.bss` |
+| `$400E` | 2 B | `reserved` | `0x0000` |
 
-User code starts at `$3010`.
+User code starts at `$4010`.
 
 **Loader validation (required):**
 
-- File has a 2-byte load address equal to `$3000` and at least 16 image bytes.
+- File has a 2-byte load address equal to `$4000` and at least 16 image bytes.
 - `magic == "WP"`, `abiVersion == 1`, `reserved == 0`.
-- `entryAddr >= $3010` and `< memEnd`.
-- `loadEnd >= $3010`, `loadEnd <= memEnd`, `memEnd <= $C800`, both page-aligned
+- `entryAddr >= $4010` and `< memEnd`.
+- `loadEnd >= $4010`, `loadEnd <= memEnd`, `memEnd <= $C800`, both page-aligned
   where required (`memEnd` is rounded up to a 256-byte page by the linker).
-- File contains at least `2 + (loadEnd - $3000)` bytes; reject truncated images.
+- File contains at least `2 + (loadEnd - $4000)` bytes; reject truncated images.
 - `zpDataSize + zpBssSize <= 64`.
-- If `zpDataSize > 0`: `zpDataLma >= $3010`,
+- If `zpDataSize > 0`: `zpDataLma >= $4010`,
   `zpDataLma + zpDataSize <= loadEnd`.
 - If `flags` bit 2 (hires): `memEnd >= $C000`, so the bitmap `$A000–$BFFF` is
   covered by the process window.
@@ -213,7 +213,7 @@ User code starts at `$3010`.
   `zpBssSize` bytes, leave the rest zero. `_proc_start` only zeroes window
   `.bss` (`loadEnd..memEnd`) and calls `main`.
 
-**Profiles:** `--os-proc` (`c64-os-proc.ld`, full `$3010–$C7FF`) and
+**Profiles:** `--os-proc` (`c64-os-proc.ld`, full `$4010–$C7FF`) and
 `--os-proc-hires` (`c64-os-proc-hires.ld`, fixed holes, header `flags` bit 2
 set by the script).
 
@@ -238,14 +238,14 @@ Hires linker profile: `--os-proc-hires` selects `stdlib/link/c64-os-proc-hires.l
 and sets header `flags` bit 2:
 
 ```
-$3010-$7FFF  ~20 KiB  code/data
+$4010-$7FFF  ~16 KiB  code/data
 $8000-$83FF   1 KiB   screen RAM (reserved hole)
 $8400-$9FFF   7 KiB   code/data
 $A000-$BFFF   8 KiB   bitmap (reserved hole)
 $C000-$C7FF   2 KiB   code/data
 ```
 
-Non-hires processes may use the full contiguous `$3010–$C7FF` range.
+Non-hires processes may use the full contiguous `$4010–$C7FF` range.
 
 **Ownership and switching:**
 
@@ -254,13 +254,13 @@ Non-hires processes may use the full contiguous `$3010–$C7FF` range.
   automatically and restores VIC text mode (bank 0, screen `$0400`).
 - `sysAllocHires()` checks the caller holds display ownership, rejects resident
   system tasks (`procBank == 0`, which have no bank for the color shadow),
-  verifies the caller's `memEnd >= $3000` process window reaches `$C000`,
+  verifies the caller's `memEnd >= $4000` process window reaches `$C000`,
   programs VIC bank 2 / bitmap mode, and marks the task's process as
   hires-active. Returns false on failure.
 - The switcher restores text mode (VIC bank 0, screen `$0400`) when a task
   without hires becomes foreground, and re-programs bank 2 when a hires task
   returns to foreground.
-- Because screen and bitmap are inside `$3000–$C7FF`, they are saved/restored
+- Because screen and bitmap are inside `$4000–$C7FF`, they are saved/restored
   with the process window automatically. No dedicated UI swap exists.
 - **Color RAM (`$D800–$DBFF`) is global I/O and is not swapped.** Each process
   bank has a fixed 1 KiB color shadow at `+$0160..$055F`, zeroed by the loader.
@@ -276,10 +276,10 @@ window, but CPU writes require toggling `$01 = $35` with IRQs off, and bitmap
 state needs a separate 8 KiB swap or resident allocation. Hires-in-window is
 simpler and faster at the cost of 9 KiB of the hires app's own window.
 
-**Kernel size fallback:** if the resident kernel plus system tasks exceed
-`$0980–$2FFF` (~9.6 KiB), shift `OS_PROC_WINDOW_BASE` to `$4000` (resident
-grows to ~14 KiB, process window becomes 34 KiB). Hires layout uses VIC bank 2
-and is unaffected.
+**Kernel size note:** measured Phase 2 kernel + loader + syscall table exceeds
+`$0980–$2FFF` (~9.6 KiB) by ~228 B, so `OS_PROC_WINDOW_BASE` is `$4000`:
+resident grows to ~14 KiB (`$0980–$3FFF`) and the process window is 34 KiB
+(`$4000–$C7FF`). Hires layout uses VIC bank 2 and is unaffected.
 
 ---
 
@@ -301,7 +301,7 @@ The resident kernel places a `.kernel_syscalls` section at `$0900` containing
 | `$0918` | `fun sysSemWait^0x0918(semId: ubyte^CPU.A): bool^CPU.C` | Wait on kernel semaphore |
 | `$091B` | `fun sysSemSignal^0x091B(semId: ubyte^CPU.A)` | Signal kernel semaphore |
 | `$091E` | `fun sysPrintCh^0x091E(ch: ubyte^CPU.A)` | Serialized KERNAL `CHROUT` under `osKernalMutex` |
-| `$0921` | `fun sysGrowMem^0x0921(newPages: ubyte^CPU.A): bool^CPU.C` | Grow-only: `current <= newPages <= 152`; update `osActiveProcPages` / TCB atomically; shrink rejected |
+| `$0921` | `fun sysGrowMem^0x0921(newPages: ubyte^CPU.A): bool^CPU.C` | Grow-only: `current <= newPages <= 136`; update `osActiveProcPages` / TCB atomically; shrink rejected |
 | `$0924` | `fun sysExecReu^0x0924(bank: ubyte^CPU.A, prio: ubyte^CPU.X): ubyte^CPU.A` | Spawn process from preloaded/owned REU bank; returns task ID or `TASK_NONE` (`0xFF`); ownership transfers on success |
 | `$0927` | `fun sysAllocHires^0x0927(): bool^CPU.C` | Claim hires screen/bitmap for display-owning process (see §6) |
 | `$092A` | `fun sysAcquireDisplay^0x092A(): bool^CPU.C` | Claim display/keyboard focus; false if another task owns it |
@@ -319,9 +319,9 @@ are clobbered, so LLVM-MOS spills live values into the process's own
    `2..maxBank-1`, or failure.
 2. **Load:** `osLoadProcessFromReu(bank, ...)` / `osLoadProcessFromFile(...)`
    validates the `.wproc` header (§5), copies the image into the bank at
-   `+$3000`, zeroes `.bss` (`loadEnd..memEnd`), records initial `.zp.data` and
-   process ZP mirror, sets TCB `procBank`, `baseHi = $30`, `pages =
-   ceil((memEnd-$3000)/256)`.
+   `+$4000`, zeroes `.bss` (`loadEnd..memEnd`), records initial `.zp.data` and
+   process ZP mirror, sets TCB `procBank`, `baseHi = $40`, `pages =
+   ceil((memEnd-$4000)/256)`.
 3. **Spawn:** create entry task with that `procBank`; record process thread
    count / owner in a resident process table. On failure, caller keeps and frees
    the bank.
@@ -340,7 +340,7 @@ are clobbered, so LLVM-MOS spills live values into the process's own
    - Then schedule next task as normal. Never free a bank that the switcher may
      still STASH into.
 7. **`sysGrowMem(newPages)`:** grow-only. Only the active process may resize.
-   Require `currentPages <= newPages <= 152` (`$3000-$C800`). Shrink requests
+   Require `currentPages <= newPages <= 136` (`$4000-$C800`). Shrink requests
    are rejected (return false): the kernel cannot know heap liveness. Update TCB
    `osTcbProcPages` and, if active, `osActiveProcPages` in the same critical
    section so the next STASH uses the new size. Newly exposed pages are not

@@ -20,7 +20,7 @@ const val NUM_PRIORITIES: ubyte = 8
 const val TASK_SLOT_SIZE: uword = 4096
 const val OS_REU_SLOT_BLOCKS: uword = 256         // 16 tasks x 4 KiB = 64 KiB = 256 REU blocks
 const val PROC_RESIDENT: ubyte = 0                // resident task (no process RAM window swap)
-const val OS_PROC_WINDOW_BASE: uword = 0x3000     // reserved Phase 2 user-process load base
+const val OS_PROC_WINDOW_BASE: uword = 0x4000     // Phase 2 user-process load base ($4000-$C7FF)
 const val OS_SYSCALL_TABLE_BASE: uword = 0x0900   // reserved Phase 2 fixed syscall jump table
 const val DEFAULT_SLICE_TICKS: ubyte = 2
 const val DEFAULT_TICK_LATCH_PAL: uword = 19704   // ~50 Hz on PAL C64 (985,248 Hz)
@@ -110,6 +110,15 @@ internal var osTcbReuBank: ubyte[16]
 internal var osTcbProcBank: ubyte[16]
 internal var osTcbProcBaseHi: ubyte[16]
 internal var osTcbProcPages: ubyte[16]
+
+// --- Process bank table (.bss, NEVER swapped; max MAX_PROCS processes) ---
+
+const val MAX_PROCS: ubyte = 16
+
+@section(".bss") internal var osProcBanks: ubyte[16]
+@section(".bss") internal var osProcThreads: ubyte[16]
+@section(".bss") internal var osProcMaxBank: uword = 0
+@section(".bss") private volatile var osProcProbeWord: uword = 0
 
 // --- Scheduler-only SoA TCB arrays (.bss, NEVER swapped!) ---
 
@@ -657,13 +666,25 @@ fun osSleep(ticks: uword) {
 // Also reached automatically via RTS if a task entry function returns.
 fun osTaskExit() {
     osIrqMask = true
+    osLock()
     val tid: ubyte = osCurTask
+    val bank: ubyte = osTcbProcBank[tid]
     osTcbHasTimeout[tid] = false
     osTcbWaitQueue[tid] = 0
     osTcbProcBank[tid] = PROC_RESIDENT
     osTcbProcBaseHi[tid] = 0
     osTcbProcPages[tid] = 0
     osTcbState[tid] = TaskState.FREE
+    if (bank != PROC_RESIDENT) {
+        val last: bool = osProcReleaseTask(bank)
+        if (last && osActiveProcBank == bank) {
+            // Dead process window need not be stashed; disable outgoing swap
+            // before the switcher runs on the way to the next task.
+            osActiveProcBank = PROC_RESIDENT
+            osActiveProcBaseHi = 0
+            osActiveProcPages = 0
+        }
+    }
     osLockDepth = 0
     __osSoftSwitch()
     // Unreachable: osSchedule will never re-enqueue a FREE task.
@@ -693,6 +714,109 @@ fun osReuStartBlock(): uword {
 // Associate task [tid] with a REU-backed process RAM window `[baseHi<<8 .. +pages<<8)`
 // mirrored in REU bank [procBank] (0 = PROC_RESIDENT, no window swap).
 // Prepared hook for Phase 2 REU-swapped executable processes and overlays.
+private fun osProcDetectMaxBank(): uword {
+    osProcProbeWord = 0x5a5a
+    swapOut(addrOf(osProcProbeWord), 0x000000, 2)
+    var testBank: uword = 2
+    var detected: uword = 256
+    while (testBank < 256) {
+        osProcProbeWord = 0xa5a5
+        swapOut(addrOf(osProcProbeWord), udword(testBank, 0), 2)
+        osProcProbeWord = 0
+        swapIn(addrOf(osProcProbeWord), 0x000000, 2)
+        if (osProcProbeWord == 0xa5a5) {
+            detected = testBank
+            break
+        }
+        testBank = testBank shl 1
+    }
+    return detected
+}
+
+internal fun osProcFindSlot(bank: ubyte): ubyte {
+    if (bank == 0) return TASK_NONE
+    var i: ubyte = 0
+    while (i < MAX_PROCS) {
+        if (osProcBanks[i] == bank) return i
+        i++
+    }
+    return TASK_NONE
+}
+
+internal fun osProcBankInUse(bank: ubyte): bool {
+    return osProcFindSlot(bank) != TASK_NONE
+}
+
+internal fun osProcAllocBank(): ubyte {
+    osLock()
+    if (osProcMaxBank == 0) {
+        osProcMaxBank = osProcDetectMaxBank()
+    }
+    var slot: ubyte = TASK_NONE
+    var i: ubyte = 0
+    while (i < MAX_PROCS) {
+        if (osProcBanks[i] == 0) {
+            slot = i
+            break
+        }
+        i++
+    }
+    var chosen: ubyte = 0
+    if (slot != TASK_NONE) {
+        var b: uword = 2
+        while (b < osProcMaxBank) {
+            val bankId: ubyte = b.toUbyte()
+            if (!osProcBankInUse(bankId)) {
+                chosen = bankId
+                break
+            }
+            b++
+        }
+    }
+    if (chosen != 0) {
+        osProcBanks[slot] = chosen
+        osProcThreads[slot] = 0
+    }
+    osUnlock()
+    return chosen
+}
+
+internal fun osProcFreeBank(bank: ubyte): bool {
+    osLock()
+    val slot: ubyte = osProcFindSlot(bank)
+    var ok: bool = false
+    if (slot != TASK_NONE && osProcThreads[slot] == 0) {
+        osProcBanks[slot] = 0
+        osProcThreads[slot] = 0
+        ok = true
+    }
+    osUnlock()
+    return ok
+}
+
+internal fun osProcAddThread(bank: ubyte): bool {
+    val slot: ubyte = osProcFindSlot(bank)
+    if (slot == TASK_NONE) return false
+    if (osProcThreads[slot] == 0xff) return false
+    osProcThreads[slot] = osProcThreads[slot] + 1
+    return true
+}
+
+// Called by osTaskExit under osLock(). Returns true when the last thread of
+// the process exited and the bank was released.
+internal fun osProcReleaseTask(bank: ubyte): bool {
+    val slot: ubyte = osProcFindSlot(bank)
+    if (slot == TASK_NONE) return false
+    if (osProcThreads[slot] > 0) {
+        osProcThreads[slot] = osProcThreads[slot] - 1
+    }
+    if (osProcThreads[slot] == 0) {
+        osProcBanks[slot] = 0
+        return true
+    }
+    return false
+}
+
 fun osSetTaskProcess(tid: ubyte, procBank: ubyte, baseHi: ubyte, pages: ubyte): bool {
     if (!osInitialized || tid >= MAX_TASKS || osTcbState[tid] == TaskState.FREE) {
         return false

@@ -78,6 +78,9 @@ internal fun sysSpawnThreadImpl() {
         osTcbProcBank[tid] = osActiveProcBank
         osTcbProcBaseHi[tid] = osActiveProcBaseHi
         osTcbProcPages[tid] = osActiveProcPages
+        if (osActiveProcBank != PROC_RESIDENT) {
+            osProcAddThread(osActiveProcBank)
+        }
         osUnlock()
     }
     osSysRetA = tid
@@ -138,7 +141,7 @@ internal fun sysGrowMemImpl() {
     val newPages: ubyte = osSysArgA
     val ok: bool = osActiveProcBank != PROC_RESIDENT &&
         newPages >= osActiveProcPages &&
-        newPages <= 152
+        newPages <= 136
     if (ok) {
         osLock()
         osActiveProcPages = newPages
@@ -151,8 +154,8 @@ internal fun sysGrowMemImpl() {
 }
 
 internal fun sysExecReuImpl() {
-    // Process loader integration fills this in Phase 2 Task 4.
-    osSysRetA = TASK_NONE
+    val tid: ubyte = osLoadProcessFromReu(osSysArgA, osSysArgX)
+    osSysRetA = tid
     osSysRetX = 0
     osSysRetC = 0
 }
@@ -179,7 +182,7 @@ internal fun sysReleaseDisplayImpl() {
 internal fun sysAllocHiresImpl() {
     val ok: bool = osDisplayOwner == osCurTask &&
         osActiveProcBank != PROC_RESIDENT &&
-        osActiveProcPages >= 144
+        osActiveProcPages >= 128
     if (ok) {
         osHiresDd00 = (osHiresDd00 & 0xfc) | 0x01
         osHiresD018 = 0x08

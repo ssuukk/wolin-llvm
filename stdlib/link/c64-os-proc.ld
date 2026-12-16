@@ -3,8 +3,8 @@
  * Memory layout:
  *   $0002-$0021  LLVM-MOS imaginary registers __rc0..__rc31 (swapped per task)
  *   $0050-$008F  Process-private .zp.data, .zp.bss, .zp.noinit (64 bytes)
- *   $3000-$300F  .wproc header ("WP" + ABI/entry/loadEnd/memEnd/ZP metadata)
- *   $3010-$C7FF  Code, rodata, data, bss, noinit, heap
+ *   $4000-$400F  .wproc header ("WP" + ABI/entry/loadEnd/memEnd/ZP metadata)
+ *   $4010-$C7FF  Code, rodata, data, bss, noinit, heap
  *   $C800-$CFFF  Active task soft stack (2 KiB, outside the swapped window)
  *
  * Output is a PRG-style image: two-byte load address $3000 followed by the
@@ -17,20 +17,18 @@ INCLUDE imag-regs.ld
 __proc_zp_start = 0x0050;
 __proc_zp_end = 0x0090;
 __proc_flags = 0x00;
-__proc_header_start = 0x3000;
+__proc_header_start = 0x4000;
 
 MEMORY {
     zp       : ORIGIN = 0x0050, LENGTH = 0x0040
-    ram (rw) : ORIGIN = 0x3000, LENGTH = 0x9800
+    ram (rw) : ORIGIN = 0x4000, LENGTH = 0x8800
 }
-
-INPUT(unmap-basic.o)
 
 REGION_ALIAS("c_readonly", ram)
 REGION_ALIAS("c_writeable", ram)
 
 SECTIONS {
-    .wproc_header 0x3000 : {
+    .wproc_header 0x4000 : {
         BYTE(0x57)
         BYTE(0x50)
         BYTE(0x01)
@@ -45,7 +43,8 @@ SECTIONS {
         __proc_header_end = .;
     } >ram
 
-    . = 0x3010;
+    . = 0x4010;
+    /DISCARD/ : { *(.init.250) }
     INCLUDE text.ld
     INCLUDE rodata.ld
     INCLUDE zp-data.ld

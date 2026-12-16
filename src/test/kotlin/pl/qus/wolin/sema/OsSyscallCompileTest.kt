@@ -24,6 +24,7 @@ class OsSyscallCompileTest {
             stdlib.resolve("wolin/os/kernel.kt"),
             stdlib.resolve("wolin/os/sync.kt"),
             stdlib.resolve("wolin/os/mailbox.kt"),
+            stdlib.resolve("wolin/os/loader.kt"),
             stdlib.resolve("wolin/os/syscall_impl.kt"),
             main,
         )
@@ -69,7 +70,7 @@ class OsSyscallCompileTest {
             val vector = 0x0900 + i * 3
             assertEquals(0x4c, at(vector), "vector $vector must be JMP")
             val target = (at(vector + 1) or (at(vector + 2) shl 8))
-            assertTrue(target in 0x0980 until 0x3000, "vector $vector target $target outside kernel text")
+            assertTrue(target in 0x0980 until 0x4000, "vector $vector target $target outside kernel text")
         }
         for (addr in 0x0930 until 0x0980) {
             assertEquals(0, at(addr), "padding byte at $addr must be zero")
@@ -89,7 +90,7 @@ class OsSyscallCompileTest {
                 val t: uword = sysTicks()
                 out[0] = t.lo
                 out[1] = sysCurrentTask()
-                val tid: ubyte = sysSpawnThread(0x3010, 2)
+                val tid: ubyte = sysSpawnThread(0x4010, 2)
                 out[2] = tid
                 sysSleep(t)
                 if (sysSend(1, 0x1234)) { out[3] = 1 }
@@ -120,7 +121,7 @@ class OsSyscallCompileTest {
         assertEquals(0, rc)
         assertTrue(prg.exists())
         val map = dir.resolve("app.prg.map").readText()
-        assertTrue(map.contains("__proc_header_start = 0x3000"), map)
+        assertTrue(map.contains("__proc_header_start = 0x4000"), map)
         val bytes = prg.readBytes()
         var foundYield = false
         var foundRecv = false

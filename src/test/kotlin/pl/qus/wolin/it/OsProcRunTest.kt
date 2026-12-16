@@ -3,9 +3,12 @@ package pl.qus.wolin.it
 import org.junit.jupiter.api.Test
 import pl.qus.wolin.driver.SdkLocator
 import pl.qus.wolin.driver.compileToPrgFile
+import pl.qus.wolin.driver.runCli
 import pl.qus.wolin.test.ViceRunner
 import java.nio.file.Files
 import java.nio.file.Path
+import kotlin.io.path.writeBytes
+import kotlin.io.path.readBytes
 import kotlin.io.path.writeText
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -29,6 +32,9 @@ class OsProcRunTest {
             stdlib.resolve("wolin/os/kernel.kt"),
             stdlib.resolve("wolin/os/sync.kt"),
             stdlib.resolve("wolin/os/mailbox.kt"),
+            stdlib.resolve("wolin/os/loader.kt"),
+            stdlib.resolve("wolin/os/syscall_impl.kt"),
+            stdlib.resolve("wolin/os/syscalls.kt"),
             main,
         )
         val output = dir.resolve("out.prg").toAbsolutePath()
@@ -138,5 +144,206 @@ class OsProcRunTest {
         assertEquals(6.toByte(), mem[1], "procTaskB kept its ZP and window across switches")
         assertEquals(1.toByte(), mem[2], "resident task completed")
         assertEquals(1.toByte(), mem[3], "osSetTaskProcess succeeded for both tasks")
+    }
+
+    @Test fun `loader rejects malformed headers and frees bank on failure`() {
+        val mem = runKernelProgram(
+            """
+            package app
+            import c64.reu.*
+            import wolin.os.*
+
+            var out: ubyte[16]^0x0400
+            var hdr: ubyte[16]
+
+            fun putHdr(entryLo: ubyte, entryHi: ubyte, loadLo: ubyte, loadHi: ubyte,
+                       memLo: ubyte, memHi: ubyte, zplLo: ubyte, zplHi: ubyte,
+                       zpd: ubyte, zpb: ubyte, flags: ubyte) {
+                hdr[0] = 0x57
+                hdr[1] = 0x50
+                hdr[2] = 1
+                hdr[3] = flags
+                hdr[4] = entryLo
+                hdr[5] = entryHi
+                hdr[6] = loadLo
+                hdr[7] = loadHi
+                hdr[8] = memLo
+                hdr[9] = memHi
+                hdr[10] = zplLo
+                hdr[11] = zplHi
+                hdr[12] = zpd
+                hdr[13] = zpb
+                hdr[14] = 0
+                hdr[15] = 0
+            }
+
+            fun tryBad(bank: ubyte): bool {
+                return osLoadProcessFromReu(bank, 2) == TASK_NONE
+            }
+
+            fun main() {
+                if (osInit(useKernalIrq = false, tickLatch = 19704, quantum = 20)) {
+                    val bank: ubyte = osAllocProcBank()
+                    out[0] = bank
+                    // Valid baseline header: entry 0x4010, loadEnd 0x4100, memEnd 0x4200.
+                    putHdr(0x10, 0x40, 0x00, 0x41, 0x00, 0x42, 0x00, 0x41, 1, 0, 0)
+                    swapOut(addrOf(hdr), udword(bank.toUword(), 0x4000), 16)
+                    // Magic bad.
+                    hdr[0] = 0x00
+                    swapOut(addrOf(hdr), udword(bank.toUword(), 0x4000), 16)
+                    out[1] = if (tryBad(bank)) 1 else 0
+                    // Version bad.
+                    putHdr(0x10, 0x40, 0x00, 0x41, 0x00, 0x42, 0x00, 0x41, 1, 0, 0)
+                    hdr[2] = 2
+                    swapOut(addrOf(hdr), udword(bank.toUword(), 0x4000), 16)
+                    out[2] = if (tryBad(bank)) 1 else 0
+                    // loadEnd > memEnd.
+                    putHdr(0x10, 0x40, 0x00, 0x43, 0x00, 0x42, 0x00, 0x41, 1, 0, 0)
+                    swapOut(addrOf(hdr), udword(bank.toUword(), 0x4000), 16)
+                    out[3] = if (tryBad(bank)) 1 else 0
+                    // ZP sizes overflow 64.
+                    putHdr(0x10, 0x40, 0x00, 0x41, 0x00, 0x42, 0x00, 0x41, 40, 30, 0)
+                    swapOut(addrOf(hdr), udword(bank.toUword(), 0x4000), 16)
+                    out[4] = if (tryBad(bank)) 1 else 0
+                    // Hires flag without memEnd >= 0xC000.
+                    putHdr(0x10, 0x40, 0x00, 0x41, 0x00, 0x42, 0x00, 0x41, 1, 0, 4)
+                    swapOut(addrOf(hdr), udword(bank.toUword(), 0x4000), 16)
+                    out[5] = if (tryBad(bank)) 1 else 0
+                    // Failure leaves caller ownership; free then reallocate same bank.
+                    out[6] = if (osFreeProcBank(bank)) 1 else 0
+                    out[7] = osAllocProcBank()
+                    out[8] = 1
+                }
+                while (true) {}
+            }
+            """.trimIndent(),
+        )
+        assertEquals(2.toByte(), mem[0], "first process bank is Bank 2")
+        for (i in 1..6) {
+            assertEquals(1.toByte(), mem[i], "validation case $i rejected")
+        }
+        assertEquals(2.toByte(), mem[7], "freed bank reused by next allocation")
+        assertEquals(1.toByte(), mem[8], "validation batch completed")
+    }
+
+    @Test fun `wproc loaded from REU runs, grows memory, spawns thread, and frees bank on last exit`() {
+        val procDir = Files.createTempDirectory("wolinc-proc-image")
+        val procSrc = procDir.resolve("proc.kt")
+        procSrc.writeText(
+            """
+            package app
+            import wolin.os.*
+            var out: ubyte[16]^0x0400
+            fun worker(arg: uword) {
+                out[8] = 0x55
+                sysExit()
+            }
+            fun main() {
+                out[2] = 0x7a
+                val t2: ubyte = sysSpawnThread(worker, 2)
+                out[9] = t2
+                while (out[8] != 0x55) {
+                    sysYield()
+                }
+                if (sysGrowMem(10)) { out[6] = 1 }
+                if (!sysGrowMem(5)) { out[7] = 1 }
+                sysExit()
+                while (true) {}
+            }
+            """.trimIndent(),
+        )
+        val procPrg = procDir.resolve("proc.prg").toAbsolutePath()
+        val procRc = runCli(
+            listOf(
+                "--os-proc", "-o", procPrg.toString(),
+                "stdlib/wolin/os/syscalls.kt",
+                procSrc.toString(),
+            ),
+        )
+        assertEquals(0, procRc)
+        val prgBytes = procPrg.readBytes()
+        val procBytes = prgBytes.copyOfRange(2, prgBytes.size)
+
+        val dir = Files.createTempDirectory("wolinc-os-proc-run")
+        dir.resolve("proc.bin").writeBytes(procBytes)
+        val main = dir.resolve("main.kt")
+        main.writeText(
+            """
+            package app
+            import c64.reu.*
+            import wolin.os.*
+            var procBuf: ubyte[${procBytes.size}] = incbin("proc.bin")
+            var out: ubyte[16]^0x0400
+            fun supervisor(arg: uword) {
+                while (out[2] != 0x7a) { osYield() }
+                osSleep(4)
+                val bank2: ubyte = osAllocProcBank()
+                out[4] = bank2
+                out[5] = 1
+                while (true) {}
+            }
+            fun main() {
+                if (osInit(useKernalIrq = false, tickLatch = 19704, quantum = 20)) {
+                    val bank: ubyte = osAllocProcBank()
+                    out[0] = bank
+                    if (bank != 0) {
+                        swapOut(addrOf(procBuf), udword(bank.toUword(), 0x4000), uword(${procBytes.size and 0xff}, ${(procBytes.size shr 8) and 0xff}))
+                        val tid: ubyte = sysExecReu(bank, 2)
+                        out[1] = tid
+                        osSpawn(supervisor, 0, 1)
+                        osStart()
+                    }
+                }
+                while (true) {}
+            }
+            """.trimIndent(),
+        )
+        val stdlib = Path.of("stdlib")
+        val output = dir.resolve("out.prg").toAbsolutePath()
+        val sdk = SdkLocator.locate(
+            env = System.getenv(),
+            globRoots = listOf(Path.of(System.getProperty("user.home"), ".local/share/rust-mos")),
+        )
+        val workDir = Files.createTempDirectory("wolinc-os-proc-run-ir")
+        try {
+            val linked = compileToPrgFile(
+                inputs = listOf(
+                    stdlib.resolve("c64/cia.kt"),
+                    stdlib.resolve("c64/reu.kt"),
+                    stdlib.resolve("c64/ultimate.kt"),
+                    stdlib.resolve("wolin/os/kernel.kt"),
+                    stdlib.resolve("wolin/os/sync.kt"),
+                    stdlib.resolve("wolin/os/mailbox.kt"),
+                    stdlib.resolve("wolin/os/loader.kt"),
+                    stdlib.resolve("wolin/os/syscall_impl.kt"),
+                    stdlib.resolve("wolin/os/syscalls.kt"),
+                    main,
+                ),
+                output = output,
+                sdk = sdk,
+                workDir = workDir,
+                osKernel = true,
+            ) ?: error("wolinc failed to compile embedded-process test")
+            assertTrue(linked.isNotEmpty())
+            val mem = ViceRunner().run(
+                output,
+                0x0400,
+                0x041F,
+                4_500L,
+                listOf("-reu", "-reusize", "512"),
+            )
+            val dump = mem.take(16).joinToString(" ") { "%02x".format(it.toInt() and 0xff) }
+            assertEquals(2.toByte(), mem[0], "process bank dump=$dump")
+            assertTrue((mem[1].toInt() and 0xff) in 0..15, "sysExecReu returned task id dump=$dump")
+            assertEquals(0x7a.toByte(), mem[2], "process ran dump=$dump")
+            assertEquals(0x55.toByte(), mem[8], "intra-process thread ran dump=$dump")
+            assertTrue((mem[9].toInt() and 0xff) in 0..15, "sysSpawnThread returned task id dump=$dump")
+            assertEquals(1.toByte(), mem[6], "grow-mem accepted dump=$dump")
+            assertEquals(1.toByte(), mem[7], "grow-mem rejected shrink dump=$dump")
+            assertEquals(2.toByte(), mem[4], "bank freed and reused after last thread exit dump=$dump")
+            assertEquals(1.toByte(), mem[5], "supervisor completed after process exit dump=$dump")
+        } finally {
+            workDir.toFile().deleteRecursively()
+        }
     }
 }
