@@ -64,7 +64,7 @@ class Linker(private val sdk: Sdk) {
             emptyList()
         }
         run(
-            listOf("-O2") + zpArgs(zpAvail) + llFiles.map { it.toString() } +
+            listOf("-O2") + ltoZpArgs(zpAvail) + llFiles.map { it.toString() } +
                 archives.map { it.toString() } +
                 rustMap.defsymArguments().map { "-Wl,$it" } +
                 scriptArgs +
@@ -75,6 +75,9 @@ class Linker(private val sdk: Sdk) {
 
     private fun zpArgs(zpAvail: Int?): List<String> =
         if (zpAvail == null) emptyList() else listOf("-mllvm", "-zp-avail=$zpAvail")
+
+    private fun ltoZpArgs(zpAvail: Int?): List<String> =
+        if (zpAvail == null) emptyList() else listOf("-mlto-zp=$zpAvail")
 
     private fun run(args: List<String>, workDir: Path?) {
         val command = listOf(sdk.clang.toString()) + args
