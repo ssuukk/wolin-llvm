@@ -28,11 +28,11 @@ output: ../pinball.prg                     # optional
 | Key | Required | Meaning |
 |---|---|---|
 | `name` | yes | Entry source file; the one declaring `main()`. Relative to the config file. |
-| `linker` | no | Linker script passed as `-T`. Relative to the config file. Mutually exclusive with `os`. |
+| `linker` | no | Linker script passed with `-T`. Relative to the config file. Mutually exclusive with the OS profiles. |
 | `os` | no | Boolean; passes `--os` (legacy REU multitasking OS linker script + `--stack-interp`). |
-| `os_kernel` | no | Boolean; passes `--os-kernel` (resident kernel map `$0801-$3FFF`). |
-| `os_proc` | no | Boolean; passes `--os-proc` (standalone `.wproc` at `$4000`). |
-| `os_proc_hires` | no | Boolean; passes `--os-proc-hires` (hires-UI `.wproc` at `$4000`). |
+| `os_kernel` | no | Boolean; passes `--os-kernel` (resident kernel map `$0801-$4FFF`). |
+| `os_proc` | no | Boolean; passes `--os-proc` (standalone `.wproc` at `$5000`). |
+| `os_proc_hires` | no | Boolean; passes `--os-proc-hires` (hires-UI `.wproc` at `$5000`). |
 | `stack_interp` | no | Boolean; passes `--stack-interp` (reentrant stack-allocated string interpolation buffers). |
 | `output` | no | Output `.prg`. Relative to the config file; absolute paths pass through. Defaults to `<config-dir>/<entry-stem>.prg`. |
 

@@ -463,6 +463,139 @@ class OsProcRunTest {
         }
     }
 
+    @Test fun `two disk-independent wproc processes communicate via sysSend and sysRecv`() {
+        fun buildProc(dir: Path, name: String, source: String): ByteArray {
+            val src = dir.resolve("$name.kt")
+            src.writeText(source.trimIndent())
+            val prg = dir.resolve("$name.prg").toAbsolutePath()
+            val rc = runCli(
+                listOf(
+                    "--os-proc", "-o", prg.toString(),
+                    "stdlib/wolin/os/syscalls.kt",
+                    src.toString(),
+                ),
+            )
+            assertEquals(0, rc, "compile $name")
+            val bytes = prg.readBytes()
+            return bytes.copyOfRange(2, bytes.size)
+        }
+        val procDir = Files.createTempDirectory("wolinc-ipc-procs")
+        val bytesA = buildProc(
+            procDir, "app_a",
+            """
+            package demo.proc_a
+            import wolin.os.*
+            fun main() {
+                var n: ubyte = 1
+                while (n <= 3) {
+                    sysSend(1, uword(0, n))
+                    sysSleep(2)
+                    n++
+                }
+                sysExit()
+                while (true) {}
+            }
+            """,
+        )
+        val bytesB = buildProc(
+            procDir, "app_b",
+            """
+            package demo.proc_b
+            import wolin.os.*
+            var out: ubyte[16]^0x0400
+            fun main() {
+                var count: ubyte = 0
+                while (count < 3) {
+                    var msg: uword = 0
+                    if (sysRecv(1, msg)) {
+                        out[2 + count.toUword()] = msg.lo
+                        count++
+                    }
+                }
+                sysExit()
+                while (true) {}
+            }
+            """,
+        )
+        val dir = Files.createTempDirectory("wolinc-ipc-run")
+        dir.resolve("a.bin").writeBytes(bytesA)
+        dir.resolve("b.bin").writeBytes(bytesB)
+        val main = dir.resolve("main.kt")
+        main.writeText(
+            """
+            package demo.os
+            import c64.reu.*
+            import wolin.os.*
+            var bufA: ubyte[${bytesA.size}] = incbin("a.bin")
+            var bufB: ubyte[${bytesB.size}] = incbin("b.bin")
+            var out: ubyte[16]^0x0400
+            fun main() {
+                if (osInit(useKernalIrq = false, tickLatch = 19704, quantum = 20)) {
+                    val bankA: ubyte = osAllocProcBank()
+                    out[0] = bankA
+                    if (bankA != 0) {
+                        swapOut(addrOf(bufA), udword(bankA.toUword(), 0x5000), uword(${bytesA.size and 0xff}, ${(bytesA.size shr 8) and 0xff}))
+                        out[1] = sysExecReu(bankA, 2)
+                    }
+                    val bankB: ubyte = osAllocProcBank()
+                    out[5] = bankB
+                    if (bankB != 0) {
+                        swapOut(addrOf(bufB), udword(bankB.toUword(), 0x5000), uword(${bytesB.size and 0xff}, ${(bytesB.size shr 8) and 0xff}))
+                        out[6] = sysExecReu(bankB, 2)
+                    }
+                    osStart()
+                }
+                while (true) {}
+            }
+            """.trimIndent(),
+        )
+        val stdlib = Path.of("stdlib")
+        val output = dir.resolve("out.prg").toAbsolutePath()
+        val sdk = SdkLocator.locate(
+            env = System.getenv(),
+            globRoots = listOf(Path.of(System.getProperty("user.home"), ".local/share/rust-mos")),
+        )
+        val workDir = Files.createTempDirectory("wolinc-ipc-run-ir")
+        try {
+            val linked = compileToPrgFile(
+                inputs = listOf(
+                    stdlib.resolve("c64/cia.kt"),
+                    stdlib.resolve("c64/reu.kt"),
+                    stdlib.resolve("c64/ultimate.kt"),
+                    stdlib.resolve("wolin/os/kernel.kt"),
+                    stdlib.resolve("wolin/os/sync.kt"),
+                    stdlib.resolve("wolin/os/mailbox.kt"),
+                    stdlib.resolve("wolin/os/loader.kt"),
+                    stdlib.resolve("wolin/os/syscall_impl.kt"),
+                    stdlib.resolve("wolin/os/syscalls.kt"),
+                    main,
+                ),
+                output = output,
+                sdk = sdk,
+                workDir = workDir,
+                osKernel = true,
+            ) ?: error("wolinc failed to compile IPC test")
+            assertTrue(linked.isNotEmpty())
+            val mem = ViceRunner().run(
+                output,
+                0x0400,
+                0x041F,
+                5_000L,
+                listOf("-reu", "-reusize", "512"),
+            )
+            val dump = mem.take(16).joinToString(" ") { "%02x".format(it.toInt() and 0xff) }
+            assertEquals(2.toByte(), mem[0], "process A bank dump=$dump")
+            assertTrue((mem[1].toInt() and 0xff) in 0..15, "process A spawned dump=$dump")
+            assertEquals(3.toByte(), mem[5], "process B bank dump=$dump")
+            assertTrue((mem[6].toInt() and 0xff) in 0..15, "process B spawned dump=$dump")
+            assertEquals(1.toByte(), mem[2], "message 1 dump=$dump")
+            assertEquals(2.toByte(), mem[3], "message 2 dump=$dump")
+            assertEquals(3.toByte(), mem[4], "message 3 dump=$dump")
+        } finally {
+            workDir.toFile().deleteRecursively()
+        }
+    }
+
     @Test fun `hires process saves and restores color shadow and window across foreground switch`() {
         val procDir = Files.createTempDirectory("wolinc-hires-image")
         val procSrc = procDir.resolve("hires.kt")

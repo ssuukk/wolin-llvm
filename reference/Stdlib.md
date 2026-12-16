@@ -1,6 +1,6 @@
 ## Standard library
 
-Twenty-five `.kt` modules and four linker scripts ship in `stdlib/`. Pass the
+Twenty-eight `.kt` modules and seven linker scripts ship in `stdlib/`. Pass the
 modules you use on the command line before your own files; link order is the
 order they appear:
 
@@ -16,8 +16,12 @@ wolinc stdlib/c64/kernal.kt stdlib/c64/petscii.kt stdlib/c64/vic.kt \
   myprog.kt -o myprog.prg
 ```
 
-`wolin/os/kernel.kt`, `wolin/os/sync.kt`, and `wolin/os/mailbox.kt` (`package wolin.os`)
-need `c64/cia.kt`, `c64/reu.kt`, `c64/ultimate.kt`, and `--os` (see [Multitasking OS](Multitasking%20OS.md));
+`wolin/os/` (`package wolin.os`: `kernel.kt`, `sync.kt`, `mailbox.kt`,
+`loader.kt`, `syscall_impl.kt`, `syscalls.kt`) needs `c64/cia.kt`,
+`c64/reu.kt`, and `c64/ultimate.kt`; link with `--os` (legacy single image),
+`--os-kernel` (resident kernel + loader/syscalls), or `--os-proc` /
+`--os-proc-hires` for a standalone `.wproc` that includes only `syscalls.kt`
+(see [Multitasking OS](Multitasking%20OS.md));
 `c64/hires.kt` and `c64/hires_tables.kt` need `--hires` (link the tables
 first); `c64/reu.kt` must precede `wolin/reu_heap.kt`; `c64/io/stream.kt` needs
 `wolin/mem.kt`; `c64/io/file.kt` needs `c64/io/stream.kt`, `kernal.kt`,
@@ -214,6 +218,29 @@ and `util/screen_code.kt`.
   `REU_CACHE_BYTES` (2048). Preemption-safe across `wolin.os` tasks (masks
   `CPU.I` during BAM/cache updates); do not block while holding an explicit pin.
 
+### Multitasking OS (`wolin/os/`, `package wolin.os`)
+
+- `kernel.kt` — preemptive/cooperative REU-backed scheduler: `osInit`,
+  `osStart`, `osSpawn`, `osYield`, `osSleep`, `osTaskExit`, `osTicks`,
+  `osCurrentTask`, `osLock`/`osUnlock`/`osCritical`, panic handling, resident
+  vs process task split (`PROC_RESIDENT`, `OS_PROC_WINDOW_BASE = 0x5000`,
+  `osSetTaskProcess`, process-bank table and first-free bank allocator),
+  display ownership, and hires VIC bank 2 / color-shadow switching.
+- `sync.kt` — `Semaphore`, `Mutex`, `EventFlags`, `osKernalLock`/`Unlock`.
+- `mailbox.kt` — 16-entry `Mailbox` ring buffer.
+- `loader.kt` — `.wproc` validation and process startup:
+  `osAllocProcBank`, `osFreeProcBank`, `osLoadProcessFromReu`,
+  `osLoadProcessFromFile`, `osLoadLastError`; seeds process ZP, color shadow
+  and `.bss`; frees the bank when the last thread exits.
+- `syscall_impl.kt` — resident implementations behind the fixed `$0900`
+  vector table (mailboxes, semaphores, print, grow-memory, exec, display,
+  hires).
+- `syscalls.kt` — fixed-address user declarations `sysYield^0x0900` through
+  `sysReleaseDisplay^0x092D` (import from `.wproc` images; link only this
+  file for processes).
+- `loader.kt`, `syscall_impl.kt`, and `kernel.kt` are kernel-side; process
+  images link only `stdlib/wolin/os/syscalls.kt`.
+
 ### Hardware (`c64/`)
 
 - `kernal.kt` (`package c64.kernal`) — KERNAL entry points as fixed-address
@@ -312,3 +339,12 @@ Not source files; pass them to the compiler with `-T`/`--linker-script`
   `$0801-$afff`, VIC bank 2 screen/sprite/charset at `$b000-$bfff`, tile
   buffers in `$c000-$cc7f`, stack at `$cc80-$cfff`, playfield buffers at
   `$e000-$f8ff`, and the hardware vectors at `$fffa-$ffff`.
+- `c64-os.ld` — legacy single-image OS map (`--os`): ZP `$0022-$008F`,
+  RAM `$0801-$C7FF`, active soft stack `$C800-$CFFF`.
+- `c64-os-kernel.ld` — resident Phase 2 kernel (`--os-kernel`): ZP
+  `$0022-$004F`, RAM `$0801-$4FFF`, syscall jump table fixed at `$0900`,
+  kernel text from `$0980`.
+- `c64-os-proc.ld` — standalone `.wproc` image (`--os-proc`): ZP
+  `$0050-$008F`, header at `$5000`, code at `$5010`, window `$5000-$C7FF`.
+- `c64-os-proc-hires.ld` — hires `.wproc` (`--os-proc-hires`): adds VIC bank 2
+  screen `$8000-$83FF` and bitmap `$A000-$BFFF`; header flags bit 2.

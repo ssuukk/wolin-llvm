@@ -42,7 +42,9 @@ plan: `docs/superpowers/plans/2026-12-15-reu-process-swapping.md`):
 - [x] **File loader** — `osLoadProcessFromFile` loads PRG `.wproc` images from
       IEC/Meatloaf via KERNAL LOAD, preserves active process windows, and
       rejects truncated images.
-- [ ] **Multiprocess example** — `examples/multiprocess_os/` remains.
+- [x] **Multiprocess example** — `examples/multiprocess_os/` (resident kernel plus
+      two disk-loaded `.wproc` apps using `sysSend`/`sysRecv`, `build.sh`,
+      `README.md`).
 
 
 ## Design-level v2 items (spec §3 and §12)

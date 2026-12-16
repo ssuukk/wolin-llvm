@@ -130,10 +130,109 @@ full `$0002-$008F` region to LLVM-MOS and `$0090-$00FA` to the C64 KERNAL.
   live in the process window and swap automatically; the 1 KiB color shadow at
   process bank `+$0160` is saved/restored on foreground switches.
 - **`.wproc` file format:** 2-byte load address `$5000` followed by header at
-  `$5000` (magic `WP`, ABI 1, flags, entry, loadEnd, memEnd, zpDataLma/sizes)
-  and code at `$5010`. Process images do not re-bank `$01` and discard the
-  C64 lowercase-constructor `.init.250`, so they work in both KERNAL-IRQ and
-  all-RAM IRQ modes.
+  `$5000` and code at `$5010`. Process images do not re-bank `$01` and discard
+  the C64 lowercase-constructor `.init.250`, so they work in both KERNAL-IRQ
+  and all-RAM IRQ modes.
+
+#### Phase 2 memory map
+
+```
+$0002-$0021  rc0..rc31          per task (Bank 1 slot +$0100)
+$0022-$004F  kernel ZP          resident (.zp.data/.zp.bss/.zp.noinit)
+$0050-$008F  process ZP         per process (bank +$0120)
+$0090-$00FA  KERNAL ZP          preserved ($01 = $36)
+$00FB-$00FE  switcher ZP        unswapped scratch
+$0100-$01FF  HW stack           per task (Bank 1 slot)
+$02A7-$02A8  switcher temp      unswapped scratch
+$02B0-$02FF  syscall scratch    $02B0..$02B5 args/results; $02B6 file-loader P save
+$033C-$03FB  tape buffer        free
+$0400-$07FF  text screen        shared console (VIC bank 0)
+$0801-$08FF  BASIC header/boot  resident
+$0900-$097F  syscall vectors    16 x 3-byte JMP (padded to $0980)
+$0980-$4FFF  resident kernel    scheduler, switcher, IPC, loader, system tasks
+$5000-$C7FF  process window     30 KiB, swapped per process bank (max 120 pages)
+$C800-$CFFF  soft stack         active slice swapped per task (2 KiB)
+$D000-$DFFF  I/O
+$E000-$FFFF  KERNAL ROM ($01=$36) / RAM ($01=$35)
+```
+
+Process REU bank layout (`bank >= 2`, 64 KiB):
+
+```
++$0120..$015F  64 B    process ZP mirror ($0050-$008F)
++$0160..$055F  1 KiB   hires color RAM shadow ($D800-$DBFF)
++$5000..$C7FF  30 KiB  process window mirror
+```
+
+Banks 0 (scratch/BAM) and 1 (16 task context slots) are reserved. Process
+allocation scans banks `2..maxBank-1` first-free; the bank is freed when its
+last thread exits.
+
+#### `.wproc` header (`$5000`, 16 bytes)
+
+| Offset | Size | Field | Meaning |
+|---|---|---|---|
+| `$5000` | 2 | `magic` | `'W'`, `'P'` (`0x57, 0x50`) |
+| `$5002` | 1 | `abiVersion` | `1` |
+| `$5003` | 1 | `flags` | bit 0 heap; bit 1 needs KERNAL; bit 2 hires UI |
+| `$5004` | 2 | `entryAddr` | task entry (`_start`) |
+| `$5006` | 2 | `loadEnd` | end of file-backed image bytes |
+| `$5008` | 2 | `memEnd` | end of process memory, rounded to 256 B |
+| `$500A` | 2 | `zpDataLma` | load address of `.zp.data` initializers |
+| `$500C` | 1 | `zpDataSize` | `.zp.data` size (`0..64`) |
+| `$500D` | 1 | `zpBssSize` | `.zp.bss` size |
+| `$500E` | 2 | `reserved` | must be `0` |
+
+Loader validation: file/KERNAL load address `$5000`; `entryAddr >= $5010`;
+`$5010 <= loadEnd <= memEnd <= $C800`; `entryAddr < memEnd`;
+`zpDataSize + zpBssSize <= 64`; if `zpDataSize > 0`,
+`$5010 <= zpDataLma` and `zpDataLma + zpDataSize <= loadEnd`; hires flag
+requires `memEnd >= $C000`; file image must be at least `loadEnd - $5000`
+bytes (truncated files rejected).
+
+#### Loader API (`stdlib/wolin/os/loader.kt`)
+
+- `osAllocProcBank(): ubyte` — first-free bank `2..maxBank-1` (0 on failure);
+  `osFreeProcBank(bank: ubyte): bool` — free only if no threads attached.
+- `osLoadProcessFromReu(bank: ubyte, prio: ubyte): ubyte` — bank already
+  contains the image at `+$5000`; validates, seeds ZP mirror/color shadow/bss,
+  spawns task, returns task ID or `TASK_NONE`.
+- `osLoadProcessFromFile(bank: ubyte, nameAddr: uword, nameLen: ubyte, prio: ubyte = 2, dev: ubyte = 8): ubyte` —
+  loads a PRG `.wproc` from IEC device via KERNAL `LOAD`, preserving any active
+  process window/ZP, rejecting truncated files. Returns task ID or `TASK_NONE`.
+- `osLoadLastError: ubyte` — last loader failure code: `0` ok, `1` invalid
+  bank/ownership, `2` KERNAL load error, `3` image end past `$C800`, `4` header
+  validation, `5` truncated image, `6` spawn failure.
+- `sysExecReu(bank, prio)` wraps `osLoadProcessFromReu`; success transfers bank
+  ownership to the new process, failure leaves ownership with the caller (which
+  can retry or call `osFreeProcBank`).
+
+#### Syscall ABI (`stdlib/wolin/os/syscalls.kt`)
+
+| Vector | Declaration |
+|---|---|
+| `$0900` | `sysYield()` |
+| `$0903` | `sysSleep(ticks: uword^CPU.AX)` |
+| `$0906` | `sysExit()` |
+| `$0909` | `sysTicks(): uword^CPU.AX` |
+| `$090C` | `sysCurrentTask(): ubyte^CPU.A` |
+| `$090F` | `sysSpawnThread(entryAddr: uword^CPU.AX, prio: ubyte^CPU.Y): ubyte^CPU.A` |
+| `$0912` | `sysSend(mboxId: ubyte^CPU.Y, msg: uword^CPU.AX): bool` |
+| `$0915` | `sysRecv(mboxId: ubyte^CPU.Y, out msg: uword^CPU.AX): bool` |
+| `$0918` | `sysSemWait(semId: ubyte^CPU.A): bool` |
+| `$091B` | `sysSemSignal(semId: ubyte^CPU.A)` |
+| `$091E` | `sysPrintCh(ch: ubyte^CPU.A)` |
+| `$0921` | `sysGrowMem(newPages: ubyte^CPU.A): bool` (grow-only, `<= 120`) |
+| `$0924` | `sysExecReu(bank: ubyte^CPU.A, prio: ubyte^CPU.X): ubyte^CPU.A` |
+| `$0927` | `sysAllocHires(): bool` |
+| `$092A` | `sysAcquireDisplay(): bool` |
+| `$092D` | `sysReleaseDisplay()` |
+
+`bool` returns use Carry. `sysSpawnThread`/`sysExecReu` return `TASK_NONE`
+(`0xFF`) on failure. `sysAllocHires` requires display ownership, a process
+task (`procBank != 0`), and at least 112 swapped pages. Syscall stubs save and
+restore all 32 LLVM-MOS imaginary registers (`$0002-$0021`) around each kernel
+helper call, so user code may keep live values in ZP across syscalls.
 
 ### Synchronization & IPC (`sync.kt`, `mailbox.kt`)
 
@@ -176,4 +275,6 @@ full `$0002-$008F` region to LLVM-MOS and `$0090-$00FA` to the C64 KERNAL.
    `reuRead`/`reuWrite` cache pin so tasks cannot starve the shared 8-slot REU
    cache.
 
-See `../examples/multitask_os.kt` for a complete 4-task C64 screen demo.
+See `../examples/multitask_os.kt` for a complete legacy `--os` 4-task C64
+screen demo, and `../examples/multiprocess_os/` for a resident kernel plus two
+disk-loaded `.wproc` processes communicating through `sysSend`/`sysRecv`.

@@ -81,7 +81,7 @@
 - Create: `stdlib/wolin/os/syscall_impl.kt`
 - Test: `src/test/kotlin/pl/qus/wolin/sema/OsSyscallCompileTest.kt` (new)
 
-**Interfaces (15 vectors `$0900–$092D`):**
+**Interfaces (16 vectors `$0900–$092D`):**
 - `sysYield`, `sysSleep`, `sysExit`, `sysTicks`, `sysCurrentTask`
 - `sysSpawnThread(entry: uword^CPU.AX, prio: ubyte^CPU.Y): ubyte^CPU.A` (failure `0xFF`)
 - `sysSend(mboxId: ubyte^CPU.Y, msg: uword^CPU.AX): bool^CPU.C`
@@ -134,7 +134,5 @@
 - Hires app linker profile + bitmap clear in app entry.
 
 - [x] **Step 1: Implement hires service and color shadow save/restore.**
-- [ ] **Step 2: Write end-to-end VICE tests**: two process apps over `sysSend`/`sysRecv`, resident system task + process concurrency, hires app drawing via bank 2 then switching to text task and back preserving colors/bitmap.
-  [x] resident system task + process concurrency and hires save/restore switching covered in `OsProcRunTest`; two-process `sysSend`/`sysRecv` IPC test still open.
-- [ ] **Step 3: Add examples, docs, `TODO.md`, and commit** `feat(os): add REU process loader, system tasks, and hires UI`.
-  [x] docs and `TODO.md` updated; `examples/multiprocess_os/` still open.
+- [x] **Step 2: Write end-to-end VICE tests**: two process apps over `sysSend`/`sysRecv`, resident system task + process concurrency, hires app drawing via bank 2 then switching to text task and back preserving colors/bitmap.
+- [x] **Step 3: Add examples, docs, `TODO.md`, and commit** `feat(os): add REU process loader, system tasks, and hires UI`.

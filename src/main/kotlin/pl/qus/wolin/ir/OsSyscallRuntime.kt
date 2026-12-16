@@ -68,7 +68,23 @@ object OsSyscallRuntime {
             asmLines += "  sta \$02b0"
             asmLines += "  stx \$02b1"
             asmLines += "  sty \$02b2"
+            // Fixed-address calls are opaque to LLVM's register allocator, so
+            // preserve all 32 imaginary registers ($0002-$0021) on this task's
+            // hardware stack across the Wolin helper call.
+            asmLines += "  ldx #\$1f"
+            asmLines += ".Los_sys_${e.name}_save:"
+            asmLines += "  lda \$0002,x"
+            asmLines += "  pha"
+            asmLines += "  dex"
+            asmLines += "  bpl .Los_sys_${e.name}_save"
             asmLines += "  jsr \"${helperSymbol(e.helper)}\""
+            asmLines += "  ldx #\$00"
+            asmLines += ".Los_sys_${e.name}_restore:"
+            asmLines += "  pla"
+            asmLines += "  sta \$0002,x"
+            asmLines += "  inx"
+            asmLines += "  cpx #\$20"
+            asmLines += "  bne .Los_sys_${e.name}_restore"
             when (e.result) {
                 Result.VOID -> asmLines += "  rts"
                 Result.UBYTE -> {

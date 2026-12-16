@@ -301,12 +301,25 @@ open up the rest of the 64 KiB address space:
   enabling `--all-ram` are responsible for banking out BASIC, KERNAL, and
   I/O via `$01` before reading or writing above `$9FFF` and for installing
   their own `$FFFE`/`$FFFA` vectors if KERNAL is banked out.
-- `--os`: selects `../stdlib/link/c64-os.ld` for `package wolin.os` REU-backed
-  multitasking (exporting `.zp.noinit`/`.noinit` bounds and a 2 KiB active
-  soft-stack window at `$C800..$CFFF`) and enables `--stack-interp`. See
+- `--os`: selects `../stdlib/link/c64-os.ld` for the legacy single-image
+  `package wolin.os` REU-backed multitasking map (exporting
+  `.zp.noinit`/`.noinit` bounds and a 2 KiB active soft-stack window at
+  `$C800..$CFFF`) and enables `--stack-interp`. See
   [Multitasking OS](Multitasking%20OS.md).
+- `--os-kernel`: selects `../stdlib/link/c64-os-kernel.ld` for the resident
+  Phase 2 kernel: ZP `$0022-$004F` (`-mlto-zp=46`), RAM `$0801-$4FFF`, fixed
+  syscall jump table at `$0900`, bootstrap text from `$0980`, and the REU
+  process loader / syscall implementations. Enables `--stack-interp`.
+- `--os-proc`: selects `../stdlib/link/c64-os-proc.ld` for a standalone
+  `.wproc` process image: ZP `$0050-$008F` (`-mlto-zp=64`), 16-byte header at
+  `$5000`, code at `$5010`, window `$5000-$C7FF`. Enables `--stack-interp`.
+- `--os-proc-hires`: selects `../stdlib/link/c64-os-proc-hires.ld`; same as
+  `--os-proc` with header `flags` bit 2 and VIC bank 2 holes at
+  `$8000-$83FF` (screen) and `$A000-$BFFF` (bitmap). Enables `--stack-interp`.
 - `--stack-interp`: allocates `"${expr}"` interpolation buffers via entry-block
   `alloca [256 x i8]` on the soft stack instead of static `.bss` globals, making
   string interpolation reentrant across tasks.
 - `--linker-script <path>` / `-T <path>`: supplies a custom `.ld` script to
-  `mos-c64-clang`. Mutually exclusive with `--hires`, `--all-ram`, and `--os`.
+  `mos-c64-clang`. All profile selectors (`--hires`, `--all-ram`, `--os`,
+  `--os-kernel`, `--os-proc`, `--os-proc-hires`, and `--linker-script`) are
+  mutually exclusive.
