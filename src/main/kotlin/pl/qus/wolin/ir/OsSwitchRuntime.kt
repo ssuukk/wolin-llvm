@@ -19,7 +19,7 @@ object OsSwitchRuntime {
 
     const val TRIGGER_SYMBOL = "wolin.os.kernel.__osSoftSwitch"
 
-    fun emit(): String {
+    fun emit(extraUsed: List<String> = emptyList()): String {
         val asmLines = listOf(
             ".section .text.__wolin_os_switch,\"ax\",@progbits",
             ".globl \"wolin.os.kernel.__osSoftSwitch\"",
@@ -530,7 +530,7 @@ object OsSwitchRuntime {
             @"wolin.os.kernel.osTcbProcBank" = external global [16 x i8]
             @"wolin.os.kernel.osTcbProcBaseHi" = external global [16 x i8]
             @"wolin.os.kernel.osTcbProcPages" = external global [16 x i8]
-            @llvm.used = appending global [20 x ptr] [
+            @llvm.used = appending global [${20 + extraUsed.size} x ptr] [
               ptr @"wolin.os.kernel.osSchedule$",
               ptr @"wolin.os.kernel.osPanic${'$'}u8",
               ptr @"wolin.os.kernel.osCurTask",
@@ -550,7 +550,7 @@ object OsSwitchRuntime {
               ptr @"wolin.os.kernel.osTcbReuBank",
               ptr @"wolin.os.kernel.osTcbProcBank",
               ptr @"wolin.os.kernel.osTcbProcBaseHi",
-              ptr @"wolin.os.kernel.osTcbProcPages"
+              ptr @"wolin.os.kernel.osTcbProcPages"${if (extraUsed.isEmpty()) "" else ",\n" + extraUsed.joinToString(",\n") { "  ptr @\"$it\"" }}
             ], section "llvm.metadata"
         """.trimIndent()
 
