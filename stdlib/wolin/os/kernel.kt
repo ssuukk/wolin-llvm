@@ -20,9 +20,9 @@ const val NUM_PRIORITIES: ubyte = 8
 const val TASK_SLOT_SIZE: uword = 4096
 const val OS_REU_SLOT_BLOCKS: uword = 256         // 16 tasks x 4 KiB = 64 KiB = 256 REU blocks
 const val PROC_RESIDENT: ubyte = 0                // resident task (no process RAM window swap)
-const val OS_PROC_WINDOW_BASE: uword = 0x4000     // Phase 2 user-process load base ($4000-$C7FF)
+const val OS_PROC_WINDOW_BASE: uword = 0x5000     // Phase 2 user-process load base ($5000-$C7FF)
 const val OS_SYSCALL_TABLE_BASE: uword = 0x0900   // reserved Phase 2 fixed syscall jump table
-const val OS_HIRES_MIN_PAGES: ubyte = 128         // $4000..$BFFF covers screen $8000 + bitmap $A000
+const val OS_HIRES_MIN_PAGES: ubyte = 112         // $5000..$BFFF covers screen $8000 + bitmap $A000
 const val OS_COLOR_SHADOW_OFFSET: uword = 0x0160  // per-process color RAM shadow (1 KiB)
 const val DEFAULT_SLICE_TICKS: ubyte = 2
 const val DEFAULT_TICK_LATCH_PAL: uword = 19704   // ~50 Hz on PAL C64 (985,248 Hz)

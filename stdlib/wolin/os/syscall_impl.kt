@@ -133,7 +133,7 @@ internal fun sysGrowMemImpl() {
     val newPages: ubyte = osSysArgA
     val ok: bool = osActiveProcBank != PROC_RESIDENT &&
         newPages >= osActiveProcPages &&
-        newPages <= 136
+        newPages <= 120
     if (ok) {
         osLock()
         osActiveProcPages = newPages

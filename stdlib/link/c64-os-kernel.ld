@@ -10,8 +10,8 @@
  *   $02A7-$02A8  Unswapped OS switcher temp A/P save (free page-2 RAM)
  *   $0801-$08FF  BASIC header + boot
  *   $0900-$097F  Fixed syscall jump table (.kernel_syscalls, 42 x 3-byte entries)
- *   $0980-$3FFF  Resident kernel code, rodata, data, bss, noinit, system tasks
- *   $4000-$C7FF  Process window (swapped per process, not part of this image)
+ *   $0980-$4FFF  Resident kernel code, rodata, data, bss, noinit, system tasks
+ *   $5000-$C7FF  Process window (swapped per process, not part of this image)
  *   $C800-$CFFF  Active task soft stack (2 KiB, growing down from $D000)
  *   $D000-$DFFF  VIC-II / SID / CIA / REU I/O
  *   $E000-$FFFF  KERNAL ROM ($01 = $36)
@@ -30,7 +30,7 @@ __kernel_text_start = 0x0980;
 
 MEMORY {
     zp       : ORIGIN = __rc31 + 1, LENGTH = __basic_zp_end - (__rc31 + 1)
-    ram (rw) : ORIGIN = 0x0801, LENGTH = 0x37FF
+    ram (rw) : ORIGIN = 0x0801, LENGTH = 0x47FF
 }
 
 INPUT(basic-header.o)

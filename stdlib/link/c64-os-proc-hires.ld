@@ -2,8 +2,8 @@
  *
  * Same as c64-os-proc.ld, with VIC bank 2 hires buffers reserved inside the
  * process window:
- *   $4000-$400F  .wproc header (flags bit 2 set: hires UI)
- *   $4010-$7FFF  Code, rodata, data
+ *   $5000-$500F  .wproc header (flags bit 2 set: hires UI)
+ *   $5010-$7FFF  Code, rodata, data
  *   $8000-$83FF  Hires screen RAM (1 KiB hole, VIC bank 2 offset $0000)
  *   $8400-$9FFF  .bss / .noinit
  *   $A000-$BFFF  Hires bitmap (8 KiB hole, VIC bank 2 offset $2000)
@@ -16,18 +16,18 @@ INCLUDE imag-regs.ld
 __proc_zp_start = 0x0050;
 __proc_zp_end = 0x0090;
 __proc_flags = 0x04;
-__proc_header_start = 0x4000;
+__proc_header_start = 0x5000;
 
 MEMORY {
     zp       : ORIGIN = 0x0050, LENGTH = 0x0040
-    ram (rw) : ORIGIN = 0x4000, LENGTH = 0x8800
+    ram (rw) : ORIGIN = 0x5000, LENGTH = 0x7800
 }
 
 REGION_ALIAS("c_readonly", ram)
 REGION_ALIAS("c_writeable", ram)
 
 SECTIONS {
-    .wproc_header 0x4000 : {
+    .wproc_header 0x5000 : {
         BYTE(0x57)
         BYTE(0x50)
         BYTE(0x01)
@@ -42,7 +42,7 @@ SECTIONS {
         __proc_header_end = .;
     } >ram
 
-    . = 0x4010;
+    . = 0x5010;
     /DISCARD/ : { *(.init.250) }
     INCLUDE text.ld
     INCLUDE rodata.ld

@@ -26,9 +26,9 @@ per process (spec: `docs/superpowers/specs/2026-12-15-reu-process-swapping-desig
 plan: `docs/superpowers/plans/2026-12-15-reu-process-swapping.md`):
 
 - [x] **Split kernel & process linker scripts and CLI profiles** —
-      `c64-os-kernel.ld` (RAM `$0801-$3FFF`, kernel ZP `$0022-$004F`, syscalls
-      at `$0900`), `c64-os-proc.ld` / `c64-os-proc-hires.ld` (window
-      `$4000-$C7FF`, header `$4000`, code `$4010`, process ZP `$0050-$008F`),
+       `c64-os-kernel.ld` (RAM `$0801-$4FFF`, kernel ZP `$0022-$004F`, syscalls
+       at `$0900`), `c64-os-proc.ld` / `c64-os-proc-hires.ld` (window
+       `$5000-$C7FF`, header `$5000`, code `$5010`, process ZP `$0050-$008F`),
       `-mlto-zp` profile limits in `Linker.kt`, CLI + `wolin-build` profiles.
 - [x] **Process-private zero-page swap (`$0050-$008F`)** — `OsSwitchRuntime`
       STASH/FETCHes process ZP on `procBank` change; gated by
@@ -39,8 +39,10 @@ plan: `docs/superpowers/plans/2026-12-15-reu-process-swapping.md`):
 - [x] **Process loader, lifecycle, and hires UI** — `loader.kt` validation,
       bank allocator/refcounts, ZP/color/bss seeding, `sysExecReu`, VICE
       process/hires tests.
-- [ ] **File loader and multiprocess example** — `osLoadProcessFromFile` via
-      IEC/Meatloaf and `examples/multiprocess_os/` remain.
+- [x] **File loader** — `osLoadProcessFromFile` loads PRG `.wproc` images from
+      IEC/Meatloaf via KERNAL LOAD, preserves active process windows, and
+      rejects truncated images.
+- [ ] **Multiprocess example** — `examples/multiprocess_os/` remains.
 
 
 ## Design-level v2 items (spec §3 and §12)

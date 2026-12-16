@@ -185,29 +185,29 @@ class OsProcRunTest {
                 if (osInit(useKernalIrq = false, tickLatch = 19704, quantum = 20)) {
                     val bank: ubyte = osAllocProcBank()
                     out[0] = bank
-                    // Valid baseline header: entry 0x4010, loadEnd 0x4100, memEnd 0x4200.
-                    putHdr(0x10, 0x40, 0x00, 0x41, 0x00, 0x42, 0x00, 0x41, 1, 0, 0)
-                    swapOut(addrOf(hdr), udword(bank.toUword(), 0x4000), 16)
+                    // Valid baseline header: entry 0x5010, loadEnd 0x5100, memEnd 0x5200.
+                    putHdr(0x10, 0x50, 0x00, 0x51, 0x00, 0x52, 0x00, 0x51, 1, 0, 0)
+                    swapOut(addrOf(hdr), udword(bank.toUword(), 0x5000), 16)
                     // Magic bad.
                     hdr[0] = 0x00
-                    swapOut(addrOf(hdr), udword(bank.toUword(), 0x4000), 16)
+                    swapOut(addrOf(hdr), udword(bank.toUword(), 0x5000), 16)
                     out[1] = if (tryBad(bank)) 1 else 0
                     // Version bad.
-                    putHdr(0x10, 0x40, 0x00, 0x41, 0x00, 0x42, 0x00, 0x41, 1, 0, 0)
+                    putHdr(0x10, 0x50, 0x00, 0x51, 0x00, 0x52, 0x00, 0x51, 1, 0, 0)
                     hdr[2] = 2
-                    swapOut(addrOf(hdr), udword(bank.toUword(), 0x4000), 16)
+                    swapOut(addrOf(hdr), udword(bank.toUword(), 0x5000), 16)
                     out[2] = if (tryBad(bank)) 1 else 0
                     // loadEnd > memEnd.
-                    putHdr(0x10, 0x40, 0x00, 0x43, 0x00, 0x42, 0x00, 0x41, 1, 0, 0)
-                    swapOut(addrOf(hdr), udword(bank.toUword(), 0x4000), 16)
+                    putHdr(0x10, 0x50, 0x00, 0x53, 0x00, 0x52, 0x00, 0x51, 1, 0, 0)
+                    swapOut(addrOf(hdr), udword(bank.toUword(), 0x5000), 16)
                     out[3] = if (tryBad(bank)) 1 else 0
                     // ZP sizes overflow 64.
-                    putHdr(0x10, 0x40, 0x00, 0x41, 0x00, 0x42, 0x00, 0x41, 40, 30, 0)
-                    swapOut(addrOf(hdr), udword(bank.toUword(), 0x4000), 16)
+                    putHdr(0x10, 0x50, 0x00, 0x51, 0x00, 0x52, 0x00, 0x51, 40, 30, 0)
+                    swapOut(addrOf(hdr), udword(bank.toUword(), 0x5000), 16)
                     out[4] = if (tryBad(bank)) 1 else 0
                     // Hires flag without memEnd >= 0xC000.
-                    putHdr(0x10, 0x40, 0x00, 0x41, 0x00, 0x42, 0x00, 0x41, 1, 0, 4)
-                    swapOut(addrOf(hdr), udword(bank.toUword(), 0x4000), 16)
+                    putHdr(0x10, 0x50, 0x00, 0x51, 0x00, 0x52, 0x00, 0x51, 1, 0, 4)
+                    swapOut(addrOf(hdr), udword(bank.toUword(), 0x5000), 16)
                     out[5] = if (tryBad(bank)) 1 else 0
                     // Failure leaves caller ownership; free then reallocate same bank.
                     out[6] = if (osFreeProcBank(bank)) 1 else 0
@@ -287,7 +287,7 @@ class OsProcRunTest {
                     val bank: ubyte = osAllocProcBank()
                     out[0] = bank
                     if (bank != 0) {
-                        swapOut(addrOf(procBuf), udword(bank.toUword(), 0x4000), uword(${procBytes.size and 0xff}, ${(procBytes.size shr 8) and 0xff}))
+                        swapOut(addrOf(procBuf), udword(bank.toUword(), 0x5000), uword(${procBytes.size and 0xff}, ${(procBytes.size shr 8) and 0xff}))
                         val tid: ubyte = sysExecReu(bank, 2)
                         out[1] = tid
                         osSpawn(supervisor, 0, 1)
@@ -342,6 +342,122 @@ class OsProcRunTest {
             assertEquals(1.toByte(), mem[7], "grow-mem rejected shrink dump=$dump")
             assertEquals(2.toByte(), mem[4], "bank freed and reused after last thread exit dump=$dump")
             assertEquals(1.toByte(), mem[5], "supervisor completed after process exit dump=$dump")
+        } finally {
+            workDir.toFile().deleteRecursively()
+        }
+    }
+
+    private fun c1541(vararg args: String) {
+        val process = ProcessBuilder(listOf("c1541") + args)
+            .redirectErrorStream(true)
+            .start()
+        val output = process.inputStream.bufferedReader().readText()
+        val rc = process.waitFor()
+        if (rc != 0) error("c1541 failed ($rc): $output")
+    }
+
+    @Test fun `wproc loaded from disk via KERNAL rejects truncation and runs valid image`() {
+        val procDir = Files.createTempDirectory("wolinc-file-proc")
+        val procSrc = procDir.resolve("proc.kt")
+        procSrc.writeText(
+            """
+            package app
+            import wolin.os.*
+            var out: ubyte[16]^0x0400
+            fun main() {
+                out[3] = 0x7a
+                sysExit()
+                while (true) {}
+            }
+            """.trimIndent(),
+        )
+        val procPrg = procDir.resolve("proc.prg").toAbsolutePath()
+        val procRc = runCli(
+            listOf(
+                "--os-proc", "-o", procPrg.toString(),
+                "stdlib/wolin/os/syscalls.kt",
+                procSrc.toString(),
+            ),
+        )
+        assertEquals(0, procRc)
+        val fullBytes = procPrg.readBytes()
+        val truncPrg = procDir.resolve("trunc.prg")
+        truncPrg.writeBytes(fullBytes.copyOfRange(0, fullBytes.size - 12))
+        val d64 = procDir.resolve("disk.d64")
+        c1541("-format", "wolin,01", "d64", d64.toString())
+        c1541("-attach", d64.toString(), "-write", procPrg.toString(), "proc")
+        c1541("-attach", d64.toString(), "-write", truncPrg.toString(), "trunc")
+
+        val dir = Files.createTempDirectory("wolinc-file-run")
+        val main = dir.resolve("main.kt")
+        main.writeText(
+            """
+            package app
+            import wolin.os.*
+            var out: ubyte[16]^0x0400
+            var nameGood: ubyte[4] = [80, 82, 79, 67]
+            var nameBad: ubyte[5] = [84, 82, 85, 78, 67]
+            fun main() {
+                if (osInit(useKernalIrq = false, tickLatch = 19704, quantum = 20)) {
+                    val bank: ubyte = osAllocProcBank()
+                    out[0] = bank
+                    val bad: ubyte = osLoadProcessFromFile(bank, addrOf(nameBad), 5, 2, 8)
+                    out[1] = if (bad == TASK_NONE) 1 else 0
+                    out[4] = osLoadLastError
+                    val tid: ubyte = osLoadProcessFromFile(bank, addrOf(nameGood), 4, 2, 8)
+                    out[2] = tid
+                    out[5] = osLoadLastError
+                    osStart()
+                }
+                while (true) {}
+            }
+            """.trimIndent(),
+        )
+        val stdlib = Path.of("stdlib")
+        val output = dir.resolve("out.prg").toAbsolutePath()
+        val sdk = SdkLocator.locate(
+            env = System.getenv(),
+            globRoots = listOf(Path.of(System.getProperty("user.home"), ".local/share/rust-mos")),
+        )
+        val workDir = Files.createTempDirectory("wolinc-file-run-ir")
+        try {
+            val linked = compileToPrgFile(
+                inputs = listOf(
+                    stdlib.resolve("c64/cia.kt"),
+                    stdlib.resolve("c64/reu.kt"),
+                    stdlib.resolve("c64/ultimate.kt"),
+                    stdlib.resolve("wolin/os/kernel.kt"),
+                    stdlib.resolve("wolin/os/sync.kt"),
+                    stdlib.resolve("wolin/os/mailbox.kt"),
+                    stdlib.resolve("wolin/os/loader.kt"),
+                    stdlib.resolve("wolin/os/syscall_impl.kt"),
+                    stdlib.resolve("wolin/os/syscalls.kt"),
+                    main,
+                ),
+                output = output,
+                sdk = sdk,
+                workDir = workDir,
+                osKernel = true,
+            ) ?: error("wolinc failed to compile file loader test")
+            assertTrue(linked.isNotEmpty())
+            val mem = ViceRunner().run(
+                output,
+                0x0400,
+                0x041F,
+                5_000L,
+                listOf(
+                    "-reu", "-reusize", "512",
+                    "-autostartprgmode", "1",
+                    "-8", d64.toString(),
+                ),
+            )
+            val dump = mem.take(16).joinToString(" ") { "%02x".format(it.toInt() and 0xff) }
+            assertEquals(2.toByte(), mem[0], "process bank dump=$dump")
+            assertEquals(1.toByte(), mem[1], "truncated image rejected dump=$dump")
+            assertTrue((mem[2].toInt() and 0xff) in 0..15, "valid file loader returned task id dump=$dump")
+            assertEquals(0x7a.toByte(), mem[3], "file-loaded process ran dump=$dump")
+            assertEquals(5.toByte(), mem[4], "truncated error code dump=$dump")
+            assertEquals(0.toByte(), mem[5], "valid load error code dump=$dump")
         } finally {
             workDir.toFile().deleteRecursively()
         }
@@ -414,7 +530,7 @@ class OsProcRunTest {
                 if (osInit(useKernalIrq = false, tickLatch = 19704, quantum = 20)) {
                     val bank: ubyte = osAllocProcBank()
                     if (bank != 0) {
-                        swapOut(addrOf(procBuf), udword(bank.toUword(), 0x4000), uword(${procBytes.size and 0xff}, ${(procBytes.size shr 8) and 0xff}))
+                        swapOut(addrOf(procBuf), udword(bank.toUword(), 0x5000), uword(${procBytes.size and 0xff}, ${(procBytes.size shr 8) and 0xff}))
                         sysExecReu(bank, 2)
                         osSpawn(supervisor, 0, 1)
                         osStart()
