@@ -17,7 +17,7 @@ class Linker(private val sdk: Sdk) {
      * another one: validating a file alone would reject every cross-module
      * call as an undefined value.
      */
-    fun validate(llFiles: List<Path>) {
+    fun validate(llFiles: List<Path>, zpAvail: Int? = null) {
         if (llFiles.isEmpty()) return
         // Every module is compiled in one go, so the modules can call into
         // each other: the compiler resolves the cross-module references
@@ -26,7 +26,8 @@ class Linker(private val sdk: Sdk) {
         val outDir = Files.createTempDirectory("wolinc-validate")
         try {
             run(
-                listOf("-fno-lto", "-O2", "-x", "ir", "-c") + llFiles.map { it.toString() },
+                listOf("-fno-lto", "-O2", "-x", "ir", "-c") +
+                    zpArgs(zpAvail) + llFiles.map { it.toString() },
                 workDir = outDir,
             )
         } finally {
@@ -50,6 +51,7 @@ class Linker(private val sdk: Sdk) {
         archives: List<Path> = emptyList(),
         rustMap: RustMap = RustMap(emptyList()),
         linkerScript: Path? = null,
+        zpAvail: Int? = null,
     ) {
         val map = output.resolveSibling(output.fileName.toString() + ".map")
         // The SDK linker is invoked with `-Tlink.ld`. A `link.ld` in a
@@ -62,7 +64,7 @@ class Linker(private val sdk: Sdk) {
             emptyList()
         }
         run(
-            listOf("-O2") + llFiles.map { it.toString() } +
+            listOf("-O2") + zpArgs(zpAvail) + llFiles.map { it.toString() } +
                 archives.map { it.toString() } +
                 rustMap.defsymArguments().map { "-Wl,$it" } +
                 scriptArgs +
@@ -70,6 +72,9 @@ class Linker(private val sdk: Sdk) {
             workDir,
         )
     }
+
+    private fun zpArgs(zpAvail: Int?): List<String> =
+        if (zpAvail == null) emptyList() else listOf("-mllvm", "-zp-avail=$zpAvail")
 
     private fun run(args: List<String>, workDir: Path?) {
         val command = listOf(sdk.clang.toString()) + args

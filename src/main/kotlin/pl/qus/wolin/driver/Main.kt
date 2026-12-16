@@ -26,6 +26,9 @@ wolinc [options] <file.kt>...
       --hires             link with the hi-res memory map
       --all-ram           link with the all-RAM memory map (${'$'}0801-${'$'}FFFF)
       --os                link with the REU multitasking OS memory map (enables --stack-interp)
+      --os-kernel         link with the resident OS kernel map ($0801-$2FFF)
+      --os-proc           link a swappable process image (.wproc) at $3000
+      --os-proc-hires     link a hires-UI process image (.wproc) at $3000
       --stack-interp      allocate string interpolation buffers on the soft stack
   -T, --linker-script <f> use a custom linker script
       --rust-archive <f>  link a Rust archive into the program (repeatable)
@@ -50,6 +53,12 @@ private data class Options(
     val allRam: Boolean = false,
     /** Link with the REU multitasking OS memory map (and reentrant stack interpolation). */
     val os: Boolean = false,
+    /** Link with the resident OS kernel map ($0801-$2FFF). */
+    val osKernel: Boolean = false,
+    /** Link a swappable process image (.wproc) at $3000. */
+    val osProc: Boolean = false,
+    /** Link a hires-UI process image (.wproc) at $3000. */
+    val osProcHires: Boolean = false,
     /** Allocate string interpolation buffers on the soft stack instead of static .bss. */
     val stackInterp: Boolean = false,
     /** Custom linker script path. */
@@ -92,6 +101,9 @@ private fun parseArgs(args: List<String>): Options? {
     var hires = false
     var allRam = false
     var os = false
+    var osKernel = false
+    var osProc = false
+    var osProcHires = false
     var stackInterp = false
     var linkerScript: Path? = null
     var rustMap: Path? = null
@@ -108,6 +120,9 @@ private fun parseArgs(args: List<String>): Options? {
             "--hires" -> hires = true
             "--all-ram" -> allRam = true
             "--os" -> os = true
+            "--os-kernel" -> osKernel = true
+            "--os-proc" -> osProc = true
+            "--os-proc-hires" -> osProcHires = true
             "--stack-interp" -> stackInterp = true
             "-T", "--linker-script" -> { if (i + 1 >= args.size) return null; i++; linkerScript = Path.of(args[i]) }
             "--rust-archive" -> {
@@ -125,7 +140,8 @@ private fun parseArgs(args: List<String>): Options? {
     }
     return Options(
         inputs, output, debug, emitIr, sdk, target, keepIr, rustArchives, rustMap,
-        hires, allRam, os, stackInterp || os, linkerScript,
+        hires, allRam, os, osKernel, osProc, osProcHires,
+        stackInterp || os || osKernel || osProc || osProcHires, linkerScript,
     )
 }
 
@@ -158,14 +174,21 @@ private fun run(opts: Options): Int {
         return 0
     }
     val workDir = Files.createTempDirectory("wolinc")
-    val profileCount = listOf(opts.hires, opts.allRam, opts.os, opts.linkerScript != null).count { it }
+    val profileCount = listOf(
+        opts.hires, opts.allRam, opts.os, opts.osKernel, opts.osProc, opts.osProcHires,
+        opts.linkerScript != null,
+    ).count { it }
     if (profileCount > 1) {
-        System.err.println("error: --hires, --all-ram, --os, and --linker-script are mutually exclusive")
+        System.err.println(
+            "error: --hires, --all-ram, --os, --os-kernel, --os-proc, --os-proc-hires, " +
+                "and --linker-script are mutually exclusive"
+        )
         return 1
     }
     val llFiles = compileToPrgFile(
         opts.inputs, output, sdk, workDir, opts.rustArchives, opts.rustMap,
         opts.hires, opts.allRam, opts.linkerScript, opts.os, opts.stackInterp,
+        opts.osKernel, opts.osProc, opts.osProcHires,
     )
     if (llFiles == null) {
         workDir.deleteRecursively()
@@ -202,14 +225,22 @@ internal fun compileToPrgFile(
     linkerScript: Path? = null,
     os: Boolean = false,
     stackInterp: Boolean = os,
+    osKernel: Boolean = false,
+    osProc: Boolean = false,
+    osProcHires: Boolean = false,
 ): List<Path>? {
     val compiled = compileFiles(inputs, stackInterp) ?: return null
     val llFiles = writeIrFiles(compiled, workDir)
     val linker = Linker(sdk)
+    val zpAvail = when {
+        osKernel -> 46
+        osProc || osProcHires -> 64
+        else -> null
+    }
     try {
         // The modules are validated together: a module may call into
         // another one, which a single-module compile rejects.
-        linker.validate(llFiles)
+        linker.validate(llFiles, zpAvail)
     } catch (e: IllegalStateException) {
         System.err.println(e.message)
         return null
@@ -271,10 +302,34 @@ internal fun compileToPrgFile(
             }
             script
         }
+        osKernel -> {
+            val script = Path.of("stdlib/link/c64-os-kernel.ld")
+            if (!Files.exists(script)) {
+                System.err.println("error: OS kernel linker script not found: $script")
+                return null
+            }
+            script
+        }
+        osProc -> {
+            val script = Path.of("stdlib/link/c64-os-proc.ld")
+            if (!Files.exists(script)) {
+                System.err.println("error: OS process linker script not found: $script")
+                return null
+            }
+            script
+        }
+        osProcHires -> {
+            val script = Path.of("stdlib/link/c64-os-proc-hires.ld")
+            if (!Files.exists(script)) {
+                System.err.println("error: hires process linker script not found: $script")
+                return null
+            }
+            script
+        }
         else -> null
     }
     try {
-        linker.link(llFiles, output, workDir, rustArchives, map, resolvedScript)
+        linker.link(llFiles, output, workDir, rustArchives, map, resolvedScript, zpAvail)
     } catch (e: IllegalStateException) {
         System.err.println(e.message)
         return null

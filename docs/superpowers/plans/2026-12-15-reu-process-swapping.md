@@ -2,42 +2,58 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Enable independently compiled Wolin user programs (`.wproc`, linked at `$3000–$C7FF`) to be loaded into dedicated 64 KiB REU banks and preemptively multitasked by a resident `wolin.os` kernel (`$0801–$2FFF`) via a fixed `$0900` syscall jump table.
+**Goal:** Enable two task classes under one resident `wolin.os` kernel (`$0801–$2FFF`):
 
-**Architecture:** Builds directly on Phase 1's REU active-slice switcher (`OsSwitchRuntime.kt`, which already swaps `[baseHi<<8 .. +pages<<8)` whenever `osTcbProcBank[next] != osActiveProcBank`). Phase 2 splits the linker scripts into kernel (`$0801–$2FFF`, ZP `$0022–$004F`) and user process (`$3000–$C7FF`, ZP `$0050–$008F`), adds process-ZP swapping (`$0050–$008F`), exposes a fixed `$0900` syscall jump table (`stdlib/wolin/os/syscalls.kt`), and implements a `.wproc` loader from REU and IEC/Meatloaf files.
+- **Resident system tasks** (`procBank = 0`) linked into the kernel image; cheap switches with no code/data window swap.
+- **Process tasks** (big/foreground apps) compiled independently as `.wproc` at fixed `$3000–$C7FF`, loaded into dedicated 64 KiB REU banks, swapped on process change, with optional hires UI inside their own window.
+
+**Architecture:** Extends Phase 1's REU active-slice switcher (`OsSwitchRuntime.kt`) with process-window swapping (`$3000–$C7FF`), process-ZP swapping (`$0050–$008F`), and VIC bank 2 hires buffers (`$8000–$83FF` screen, `$A000–$BFFF` bitmap) that swap with the process automatically.
 
 **Tech Stack:** Kotlin 2.2.10 (JVM 21), LLVM-MOS SDK (`mos-c64-clang`), 6502 GAS assembly, VICE (`x64sc -reu`), JUnit 5, Rust (`tools/wolin-build`).
 
 **Spec:** `docs/superpowers/specs/2026-12-15-reu-process-swapping-design.md`
 
+## Locked design decisions
+
+- `sysGrowMem`: **grow-only**, `currentPages <= newPages <= 152`; shrink rejected.
+- `sysRecv`: `fun sysRecv^0x0915(mboxId: ubyte^CPU.Y, out msg: uword^CPU.AX): bool^CPU.C`.
+- Spawn failure: `TASK_NONE` (`0xFF`) returned in `A` by `sysSpawnThread` / `sysExecReu`.
+- Display token: explicit `sysAcquireDisplay` (`$092A`) / `sysReleaseDisplay` (`$092D`); auto-release on `sysExit`.
+- Color RAM shadow: fixed process-bank slot `+$0160..$055F` (1 KiB), kernel save/restore on foreground switch; loader zeroes.
+- Initial ZP seeding: loader copies `zpData` to `procBank+$0120` and zeroes `zpBss`; `_proc_start` only zeroes RAM `.bss`.
+- Hires build: separate profile `--os-proc-hires` → `c64-os-proc-hires.ld`, header `flags` bit 2.
+- Matrix: process banks first-free in `2..maxBank-1`; banks 0/1 reserved; free bank when last thread exits.
+
 ## Prerequisite Already Completed (Phase 1.5)
 
 - `osTcbProcBank`, `osTcbProcBaseHi`, `osTcbProcPages`, `osActiveProcBank`, `osActiveProcBaseHi`, `osActiveProcPages`, `osSetTaskProcess`, `OS_PROC_WINDOW_BASE = 0x3000`, `OS_SYSCALL_TABLE_BASE = 0x0900` are in `stdlib/wolin/os/kernel.kt`.
-- `OsSwitchRuntime.kt` already swaps the active process RAM window when `osTcbProcBank` changes, and skips in ~10 cycles when equal.
+- `OsSwitchRuntime.kt` swaps the active process RAM window when `osTcbProcBank` changes and skips in ~10 cycles when equal.
 
 ---
 
-### Task 1: Split Linker Scripts (`c64-os-kernel.ld` & `c64-os-proc.ld`) and CLI Profiles (`--os-kernel`, `--os-proc`)
+### Task 1: Split Linker Scripts and CLI Profiles (`--os-kernel`, `--os-proc`, `--os-proc-hires`)
 
 **Files:**
 - Create: `stdlib/link/c64-os-kernel.ld`
 - Create: `stdlib/link/c64-os-proc.ld`
+- Create: `stdlib/link/c64-os-proc-hires.ld`
 - Modify: `src/main/kotlin/pl/qus/wolin/driver/Main.kt`
-- Modify: `src/main/kotlin/pl/qus/wolin/driver/Linker.kt` (pass `-mllvm -zp-avail=...` matching split ZP budgets!)
+- Modify: `src/main/kotlin/pl/qus/wolin/driver/Linker.kt`
 - Test: `src/test/kotlin/pl/qus/wolin/driver/OsProcLinkerTest.kt` (new)
 
 **Interfaces:**
-- `c64-os-kernel.ld`: ZP `$0022–$004F` (`-zp-avail=46`), RAM `$0801–$2FFF`, places `.kernel_syscalls` at fixed `$0900`.
-- `c64-os-proc.ld`: ZP `$0050–$008F` (`-zp-avail=64`), RAM `$3000–$C7FF`, emits 16-byte `.wproc` header at `$3000` (no BASIC header), code starts at `$3010`, exports `__proc_load_end` / `__proc_mem_end`.
-- `Main.kt`: `--os-kernel` and `--os-proc` mutually exclusive linker profiles (both enable `--stack-interp`).
+- `c64-os-kernel.ld`: ZP `$0022–$004F` (`-zp-avail=46`), RAM `$0801–$2FFF`, `.kernel_syscalls` fixed at `$0900`; overflow past `$2FFF` fails at link.
+- `c64-os-proc.ld`: ZP `$0050–$008F` (`-zp-avail=64`), RAM `$3000–$C7FF`, 16-byte header at `$3000`, code at `$3010`; exports `__proc_load_end` / `__proc_mem_end`, `__zp_data_*` symbols; output starts with load address `$3000`.
+- `c64-os-proc-hires.ld`: same header with `flags` bit 2 (`0x04`), holes `$8000–$83FF` and `$A000–$BFFF`, code regions `$3010–$7FFF`, `$8400–$9FFF`, `$C000–$C7FF`; `memEnd >= $C000`.
+- `Main.kt`: `--os-kernel`, `--os-proc`, `--os-proc-hires` mutually exclusive profiles; all enable `--stack-interp`.
 
-- [ ] **Step 1: Write failing `OsProcLinkerTest`** verifying disjoint ZP ranges, `.kernel_syscalls` at `$0900`, `.wproc` `"WP"` header at `$3000`, and zero ZP overflow under LTO.
-- [ ] **Step 2: Implement `c64-os-kernel.ld`, `c64-os-proc.ld`, `Linker.kt` `-zp-avail`, and `Main.kt` flags.**
-- [ ] **Step 3: Run `OsProcLinkerTest` and existing driver tests; commit** `feat(driver): add split kernel/process linker scripts and --os-kernel/--os-proc`.
+- [ ] **Step 1: Write failing `OsProcLinkerTest`** covering disjoint ZP ranges, `.kernel_syscalls` at `$0900`, `"WP"` header at `$3000`, hires flags/holes, and zero ZP overflow under LTO.
+- [ ] **Step 2: Implement linker scripts, `Linker.kt` `-zp-avail`, and `Main.kt` flags.**
+- [ ] **Step 3: Run `OsProcLinkerTest` and existing driver tests; commit** `feat(driver): add split kernel/process linker scripts and profiles`.
 
 ---
 
-### Task 2: Process-Private Zero-Page Swapping (`$0050–$008F`) in `OsSwitchRuntime.kt`
+### Task 2: Process-Private Zero-Page Swapping (`$0050–$008F`)
 
 **Files:**
 - Modify: `src/main/kotlin/pl/qus/wolin/ir/OsSwitchRuntime.kt`
@@ -45,44 +61,78 @@
 
 **Interfaces:**
 - Inside `.Los_proc_swap` (only when `incoming.procBank != osActiveProcBank`):
-  - If `osActiveProcBank != 0`: also `STASH` 64 bytes `$0050–$008F` to `osActiveProcBank:$0120`.
-  - If `newBank != 0`: also `FETCH` 64 bytes `$0050–$008F` from `newBank:$0120`.
-- Zero extra cycles when `procBank` doesn't change.
+  - If `osActiveProcBank != 0`: STASH 64 bytes `$0050–$008F` to `osActiveProcBank:$0120`.
+  - If `newBank != 0`: FETCH 64 bytes `$0050–$008F` from `newBank:$0120`.
+- Ordering: process ZP swap runs before incoming task-slice FETCH, so per-task `.zp.noinit` from the Bank 1 slot wins.
+- Zero extra cycles when `procBank` doesn't change; resident tasks skip (bank 0).
 
-- [ ] **Step 1: Write VICE test** proving two processes with different `procBank`s have isolated `$0050–$008F` zero-page globals as well as isolated `$3000+` RAM.
+- [ ] **Step 1: Write VICE test** proving two processes isolated `$0050–$008F` + `$3000+` RAM, and resident `procBank = 0` leaves process ZP untouched.
 - [ ] **Step 2: Update `OsSwitchRuntime.kt` and run test.**
-- [ ] **Step 3: Commit** `feat(ir): swap process-private zero page ($0050-$008F) on procBank change`.
+- [ ] **Step 3: Commit** `feat(ir): swap process-private zero page on procBank change`.
 
 ---
 
-### Task 3: Resident Syscall Jump Table (`$0900`) & User Bindings (`stdlib/wolin/os/syscalls.kt`)
+### Task 3: Resident Syscall Jump Table (`$0900`) and User Bindings
 
 **Files:**
 - Create: `src/main/kotlin/pl/qus/wolin/ir/OsSyscallRuntime.kt`
 - Modify: `src/main/kotlin/pl/qus/wolin/driver/DriverModule.kt`
 - Create: `stdlib/wolin/os/syscalls.kt`
-- Create: `stdlib/wolin/os/syscall_impl.kt` (kernel-side fixed table of 8 mailboxes, 8 semaphores, `sysPrintCh`, `sysSpawnThread`, `sysGrowMem`, `sysExecReu`)
+- Create: `stdlib/wolin/os/syscall_impl.kt`
 - Test: `src/test/kotlin/pl/qus/wolin/sema/OsSyscallCompileTest.kt` (new)
 
-**Interfaces:**
-- `$0900` `.kernel_syscalls` jump table: 3-byte `jmp` entries for `sysYield`, `sysSleep`, `sysExit`, `sysTicks`, `sysCurrentTask`, `sysSpawnThread`, `sysSend`, `sysRecv`, `sysSemWait`, `sysSemSignal`, `sysPrintCh`, `sysGrowMem`, `sysExecReu`.
-- `stdlib/wolin/os/syscalls.kt`: fixed-address ROM-style declarations callable from any `--os-proc` program with zero kernel source dependency.
+**Interfaces (15 vectors `$0900–$092D`):**
+- `sysYield`, `sysSleep`, `sysExit`, `sysTicks`, `sysCurrentTask`
+- `sysSpawnThread(entry: uword^CPU.AX, prio: ubyte^CPU.Y): ubyte^CPU.A` (failure `0xFF`)
+- `sysSend(mboxId: ubyte^CPU.Y, msg: uword^CPU.AX): bool^CPU.C`
+- `sysRecv(mboxId: ubyte^CPU.Y, out msg: uword^CPU.AX): bool^CPU.C`
+- `sysSemWait`, `sysSemSignal`, `sysPrintCh`
+- `sysGrowMem(newPages: ubyte^CPU.A): bool^CPU.C` (grow-only, `<= 152`)
+- `sysExecReu(bank: ubyte^CPU.A, prio: ubyte^CPU.X): ubyte^CPU.A` (failure `0xFF`)
+- `sysAllocHires`: `fun sysAllocHires^0x0927(): bool^CPU.C` (requires display ownership, process task `procBank >= 2`, `memEnd >= $C000`)
+- `sysAcquireDisplay(): bool^CPU.C`, `sysReleaseDisplay()`
 
-- [ ] **Step 1: Write compile/link tests** for both a kernel binary (`--os-kernel`, verifying `$0900` jump vectors in `.map`) and a standalone user `.wproc` (`--os-proc`, calling `sysYield`, `sysSleep`, `sysSend`, `sysPrintCh`).
-- [ ] **Step 2: Implement `OsSyscallRuntime.kt`, `syscall_impl.kt`, and `syscalls.kt`.**
+- [ ] **Step 1: Write compile/link tests** for kernel map `$0900` vectors and standalone `.wproc` calling `sysYield`, `sysRecv`, `sysGrowMem`, `sysAcquireDisplay`, `sysAllocHires`.
+- [ ] **Step 2: Implement runtime, kernel syscall impl (mailboxes, semaphores, print mutex), and `syscalls.kt`.**
 - [ ] **Step 3: Run tests and commit** `feat(os): add fixed $0900 syscall jump table and user bindings`.
 
 ---
 
-### Task 4: Process Loader (`loader.kt`), Multi-Process VICE Tests, and `wolin-build` Support
+### Task 4: Process Loader, Lifecycle, Bank Ownership, and System Tasks
 
 **Files:**
-- Create: `stdlib/wolin/os/loader.kt` (`osAllocProcBank`, `osFreeProcBank`, `osLoadProcessFromReu`, `osLoadProcessFromFile`, `osSpawnProcess`)
-- Modify: `tools/wolin-build/src/{config.rs,build.rs,resolve.rs}` (`os_kernel: true`, `os_proc: true`)
-- Test: `src/test/kotlin/pl/qus/wolin/it/OsProcRunTest.kt` (expand with full 2-process `.wproc` execution test on VICE `-reu -reusize 512`)
-- Create: `examples/multiprocess_os/` (kernel + 2 standalone `.wproc` apps communicating over `sysSend`/`sysRecv`!)
+- Create: `stdlib/wolin/os/loader.kt` (`osAllocProcBank`, `osFreeProcBank`, `osLoadProcessFromReu`, `osLoadProcessFromFile`, `osSpawnProcess`, process table)
+- Modify: `stdlib/wolin/os/kernel.kt` (`sysExit` ordering, grow-only `sysGrowMem`, display token, hires VIC/color shadow)
+- Modify: `tools/wolin-build/src/{config.rs,build.rs,resolve.rs}` (`os_kernel`, `os_proc`, `os_proc_hires`)
+- Test: `src/test/kotlin/pl/qus/wolin/it/OsProcRunTest.kt` (expand)
+
+**Interfaces:**
+- Header validation per spec §5: load address `$3000`, magic/version/reserved, bounds `loadEnd <= memEnd <= $C800`, file size, ZP bounds, hires `memEnd >= $C000`.
+- Loader seeds `bank+$0120` with `zpData` and zeroed `zpBss`, zeroes `bank+$0160..$055F`, zeroes window `.bss`.
+- Bank allocation first-free `2..maxBank-1`; process table refcounts threads; free only when last thread exits.
+- `sysExecReu` ownership transfer on success; `TASK_NONE` failure keeps ownership with caller.
+- `sysExit`: STASH outgoing process before freeing bank; never free while switcher may stash.
+- Resident system tasks spawned from kernel boot via `osCreateTask` (`procBank = 0`); no syscall needed.
+
+- [ ] **Step 1: Implement loader, validation, bank allocator, process table, ZP/color seeding.**
+- [ ] **Step 2: Implement lifecycle syscalls and exit ordering in kernel.**
+- [ ] **Step 3: Write VICE tests** for truncated/bad headers, grow-only `sysGrowMem`, two processes + intra-process threads, `sysExecReu` failure/success ownership, and resident system task switching with no window DMA.
+
+---
+
+### Task 5: Hires UI Service, Multi-Process Example, and `wolin-build`
+
+**Files:**
+- Modify: `stdlib/wolin/os/kernel.kt` (VIC bank 2 setup, color save/restore, display token)
+- Create: `examples/multiprocess_os/` (kernel + 2 `.wproc` apps + 1 hires `.wproc` demo)
 - Modify: `reference/Multitasking OS.md`, `TODO.md`
 
-- [ ] **Step 1: Implement `loader.kt` with `"WP"` header validation, `.bss`/`.zp.data` init, and bank reclamation when the last thread of a process exits.**
-- [ ] **Step 2: Write end-to-end VICE test** compiling kernel (`--os-kernel`) + two standalone user `.wproc` programs (`--os-proc`, each using its own globals, local functions, and `sysSend`/`sysRecv`/`sysSleep`), staging both `.wproc` images into REU Banks 2 & 3, and verifying concurrent execution and IPC on real 6502 hardware.
-- [ ] **Step 3: Add `examples/multiprocess_os/`, update `reference/Multitasking OS.md` and `TODO.md`, and commit** `feat(os): add REU process loader and multi-process example`.
+**Interfaces:**
+- `sysAcquireDisplay` / `sysReleaseDisplay`; auto-release + text mode restore on `sysExit`.
+- `sysAllocHires` programs `$DD00` bank 2, `$D018 = $08`, bitmap mode; rejects without display, resident task (`procBank == 0`), or `memEnd < $C000`.
+- Foreground switch saves/restores `$D800–$DBFF` via bank `+$0160`.
+- Hires app linker profile + bitmap clear in app entry.
+
+- [ ] **Step 1: Implement hires service and color shadow save/restore.**
+- [ ] **Step 2: Write end-to-end VICE tests**: two process apps over `sysSend`/`sysRecv`, resident system task + process concurrency, hires app drawing via bank 2 then switching to text task and back preserving colors/bitmap.
+- [ ] **Step 3: Add examples, docs, `TODO.md`, and commit** `feat(os): add REU process loader, system tasks, and hires UI`.
