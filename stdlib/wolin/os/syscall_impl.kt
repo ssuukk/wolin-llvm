@@ -24,14 +24,6 @@ private var osSysMailboxes: Mailbox[8]
 private var osSysSemaphores: Semaphore[8]
 private var osSysInitDone: bool = false
 
-// --- Foreground display ownership ---
-internal var osDisplayOwner: ubyte = TASK_NONE
-
-private var osHiresDd00: ubyte^0xdd00
-private var osHiresD018: ubyte^0xd018
-private var osHiresD011: ubyte^0xd011
-private var osHiresD016: ubyte^0xd016
-
 private fun osSysEnsureInit() {
     if (!osSysInitDone) {
         var i: ubyte = 0
@@ -161,34 +153,18 @@ internal fun sysExecReuImpl() {
 }
 
 internal fun sysAcquireDisplayImpl() {
-    val ok: bool = osDisplayOwner == TASK_NONE || osDisplayOwner == osCurTask
-    if (ok) {
-        osDisplayOwner = osCurTask
-    }
+    val ok: bool = osAcquireDisplay()
     osSysRetA = 0
     osSysRetX = 0
     osSysRetC = if (ok) 1 else 0
 }
 
 internal fun sysReleaseDisplayImpl() {
-    if (osDisplayOwner == osCurTask) {
-        osDisplayOwner = TASK_NONE
-        osHiresDd00 = (osHiresDd00 & 0xfc) | 0x03
-        osHiresD011 = osHiresD011 & 0xdf
-        osHiresD016 = osHiresD016 & 0xef
-    }
+    osReleaseDisplay()
 }
 
 internal fun sysAllocHiresImpl() {
-    val ok: bool = osDisplayOwner == osCurTask &&
-        osActiveProcBank != PROC_RESIDENT &&
-        osActiveProcPages >= 128
-    if (ok) {
-        osHiresDd00 = (osHiresDd00 & 0xfc) | 0x01
-        osHiresD018 = 0x08
-        osHiresD011 = osHiresD011 | 0x20
-        osHiresD016 = osHiresD016 & 0xef
-    }
+    val ok: bool = osAllocHires()
     osSysRetA = 0
     osSysRetX = 0
     osSysRetC = if (ok) 1 else 0

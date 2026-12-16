@@ -87,15 +87,50 @@ full `$0002-$008F` region to LLVM-MOS and `$0090-$00FA` to the C64 KERNAL.
   nestable IRQ-masked critical sections.
 - `osSetPanicHandler(handler: uword)`, `osLastPanicCode(): ubyte`,
   `osPanic(code: ubyte)`.
-- **Process-window swap hook (Phase 2 preparation):**
-  `PROC_RESIDENT = 0`, `OS_PROC_WINDOW_BASE = 0x3000`,
-  `OS_SYSCALL_TABLE_BASE = 0x0900`, and
+- **Process-window swap (Phase 2):** `PROC_RESIDENT = 0`,
+  `OS_PROC_WINDOW_BASE = 0x4000`, `OS_SYSCALL_TABLE_BASE = 0x0900`, and
   `osSetTaskProcess(tid, procBank, baseHi, pages): bool` associate a task with
-  a REU-backed RAM window (`[baseHi<<8 .. +pages<<8)` in `procBank`). When
-  switching between tasks with different `procBank`s, `OsSwitchRuntime` swaps
-  the window automatically; resident threads (`0`) and threads sharing the same
-  `procBank` skip it in ~12 cycles. See
-  `../docs/superpowers/specs/2026-12-15-reu-process-swapping-design.md`.
+  a REU-backed RAM window (`$4000-$C7FF`, 34 KiB, in `procBank`). When switching
+  between tasks with different `procBank`s, `OsSwitchRuntime` swaps the window
+  and the 64-byte process ZP (`$0050-$008F` ↔ `procBank:$0120`); resident
+  threads (`0`) and threads sharing the same `procBank` skip both in ~12
+  cycles. See `../docs/superpowers/specs/2026-12-15-reu-process-swapping-design.md`.
+
+### Phase 2: resident kernel, `.wproc` processes, and hires UI
+
+- **Profiles:** `--os` (legacy single-image OS), `--os-kernel`
+  (`stdlib/link/c64-os-kernel.ld`: ZP `$0022-$004F`, RAM `$0801-$3FFF`, syscall
+  jump table at `$0900`, kernel text from `$0980`), `--os-proc`
+  (`stdlib/link/c64-os-proc.ld`: ZP `$0050-$008F`, `.wproc` header at `$4000`,
+  code at `$4010`, window `$4000-$C7FF`), and `--os-proc-hires`
+  (`stdlib/link/c64-os-proc-hires.ld`: adds VIC bank 2 screen `$8000-$83FF` and
+  bitmap `$A000-$BFFF`, flags bit 2). All enable `--stack-interp`.
+- **Resident system tasks** are linked into the kernel image with `procBank = 0`
+  and switch only task-state slices (no code/data window swap). **Process tasks**
+  live in a dedicated 64 KiB REU bank, are linked at fixed `$4000`, and switch
+  by DMA-swapping their window + process ZP.
+- **Fixed syscall ABI (`$0900-$092D`):** `stdlib/wolin/os/syscalls.kt` declares
+  `sysYield`, `sysSleep`, `sysExit`, `sysTicks`, `sysCurrentTask`,
+  `sysSpawnThread`, `sysSend`, `sysRecv(mboxId, out msg): bool`,
+  `sysSemWait`, `sysSemSignal`, `sysPrintCh`, `sysGrowMem` (grow-only, max 136
+  pages), `sysExecReu`, `sysAllocHires`, `sysAcquireDisplay`, and
+  `sysReleaseDisplay`. `OsSyscallRuntime.kt` emits the 3-byte JMP table and
+  A/X/Y/carry marshalling stubs; kernel helpers live in
+  `stdlib/wolin/os/syscall_impl.kt`.
+- **Loader (`stdlib/wolin/os/loader.kt`):** `osAllocProcBank()` /
+  `osFreeProcBank(bank)` manage first-free REU banks `2..maxBank-1` (banks 0/1
+  reserved); `osLoadProcessFromReu(bank, prio)` validates the 16-byte `"WP"`
+  header, seeds ZP mirror/color shadow/bss, and spawns the entry task. A bank
+  is freed when its last thread exits (`osTaskExit`).
+- **Hires UI:** a process holding display ownership and with at least 128
+  swapped pages calls `sysAllocHires()` to program VIC bank 2. Screen/bitmap
+  live in the process window and swap automatically; the 1 KiB color shadow at
+  process bank `+$0160` is saved/restored on foreground switches.
+- **`.wproc` file format:** 2-byte load address `$4000` followed by header at
+  `$4000` (magic `WP`, ABI 1, flags, entry, loadEnd, memEnd, zpDataLma/sizes)
+  and code at `$4010`. Process images do not re-bank `$01` and discard the
+  C64 lowercase-constructor `.init.250`, so they work in both KERNAL-IRQ and
+  all-RAM IRQ modes.
 
 ### Synchronization & IPC (`sync.kt`, `mailbox.kt`)
 

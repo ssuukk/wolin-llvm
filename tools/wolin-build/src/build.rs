@@ -57,6 +57,9 @@ pub fn compiler_args(
     classpath: &str,
     linker: Option<&Path>,
     os: bool,
+    os_kernel: bool,
+    os_proc: bool,
+    os_proc_hires: bool,
     stack_interp: bool,
     inputs: &[PathBuf],
     output: &Path,
@@ -68,11 +71,18 @@ pub fn compiler_args(
     ];
     if os {
         args.push("--os".into());
+    } else if os_kernel {
+        args.push("--os-kernel".into());
+    } else if os_proc {
+        args.push("--os-proc".into());
+    } else if os_proc_hires {
+        args.push("--os-proc-hires".into());
     } else if let Some(linker) = linker {
         args.push("-T".into());
         args.push(linker.into());
     }
-    if stack_interp && !os {
+    let any_os = os || os_kernel || os_proc || os_proc_hires;
+    if stack_interp && !any_os {
         args.push("--stack-interp".into());
     }
     args.extend(inputs.iter().map(Into::into));
@@ -139,6 +149,9 @@ mod tests {
         let args = compiler_args(
             "/cp",
             Some(Path::new("/l.ld")),
+            false,
+            false,
+            false,
             false,
             false,
             &[PathBuf::from("/a dir/main.wtk")],

@@ -346,4 +346,127 @@ class OsProcRunTest {
             workDir.toFile().deleteRecursively()
         }
     }
+
+    @Test fun `hires process saves and restores color shadow and window across foreground switch`() {
+        val procDir = Files.createTempDirectory("wolinc-hires-image")
+        val procSrc = procDir.resolve("hires.kt")
+        procSrc.writeText(
+            """
+            package app
+            import wolin.os.*
+            var out: ubyte[16]^0x0400
+            var colorRam: ubyte[uword]^0xd800
+            var screenRam: ubyte[uword]^0x8000
+            var bitmap: ubyte[uword]^0xa000
+            fun main() {
+                if (sysAcquireDisplay()) {
+                    if (sysAllocHires()) { out[2] = 1 }
+                }
+                colorRam[0] = 5
+                screenRam[0] = 0x11
+                bitmap[0] = 0x22
+                sysSleep(3)
+                out[3] = if (colorRam[0] == 5) 1 else 0
+                out[4] = if (screenRam[0] == 0x11 && bitmap[0] == 0x22) 1 else 0
+                out[5] = 1
+                while (true) {
+                    sysYield()
+                }
+            }
+            """.trimIndent(),
+        )
+        val procPrg = procDir.resolve("hires.prg").toAbsolutePath()
+        val procRc = runCli(
+            listOf(
+                "--os-proc-hires", "-o", procPrg.toString(),
+                "stdlib/wolin/os/syscalls.kt",
+                procSrc.toString(),
+            ),
+        )
+        assertEquals(0, procRc)
+        val prgBytes = procPrg.readBytes()
+        val procBytes = prgBytes.copyOfRange(2, prgBytes.size)
+
+        val dir = Files.createTempDirectory("wolinc-hires-run")
+        dir.resolve("hires.bin").writeBytes(procBytes)
+        val main = dir.resolve("main.kt")
+        main.writeText(
+            """
+            package app
+            import c64.reu.*
+            import wolin.os.*
+            var procBuf: ubyte[${procBytes.size}] = incbin("hires.bin")
+            var out: ubyte[16]^0x0400
+            var colorRam: ubyte[uword]^0xd800
+            var screenRam: ubyte[uword]^0x8000
+            var bitmap: ubyte[uword]^0xa000
+            fun supervisor(arg: uword) {
+                while (out[2] != 1) { osYield() }
+                colorRam[0] = 9
+                screenRam[0] = 0x99
+                bitmap[0] = 0x99
+                out[6] = 1
+                while (out[5] == 0) { osYield() }
+                out[7] = 1
+                while (true) { osYield() }
+            }
+            fun main() {
+                if (osInit(useKernalIrq = false, tickLatch = 19704, quantum = 20)) {
+                    val bank: ubyte = osAllocProcBank()
+                    if (bank != 0) {
+                        swapOut(addrOf(procBuf), udword(bank.toUword(), 0x4000), uword(${procBytes.size and 0xff}, ${(procBytes.size shr 8) and 0xff}))
+                        sysExecReu(bank, 2)
+                        osSpawn(supervisor, 0, 1)
+                        osStart()
+                    }
+                }
+                while (true) {}
+            }
+            """.trimIndent(),
+        )
+        val stdlib = Path.of("stdlib")
+        val output = dir.resolve("out.prg").toAbsolutePath()
+        val sdk = SdkLocator.locate(
+            env = System.getenv(),
+            globRoots = listOf(Path.of(System.getProperty("user.home"), ".local/share/rust-mos")),
+        )
+        val workDir = Files.createTempDirectory("wolinc-hires-run-ir")
+        try {
+            val linked = compileToPrgFile(
+                inputs = listOf(
+                    stdlib.resolve("c64/cia.kt"),
+                    stdlib.resolve("c64/reu.kt"),
+                    stdlib.resolve("c64/ultimate.kt"),
+                    stdlib.resolve("wolin/os/kernel.kt"),
+                    stdlib.resolve("wolin/os/sync.kt"),
+                    stdlib.resolve("wolin/os/mailbox.kt"),
+                    stdlib.resolve("wolin/os/loader.kt"),
+                    stdlib.resolve("wolin/os/syscall_impl.kt"),
+                    stdlib.resolve("wolin/os/syscalls.kt"),
+                    main,
+                ),
+                output = output,
+                sdk = sdk,
+                workDir = workDir,
+                osKernel = true,
+            ) ?: error("wolinc failed to compile hires switching test")
+            assertTrue(linked.isNotEmpty())
+            val mem = ViceRunner().run(
+                output,
+                0x0400,
+                0x041F,
+                5_000L,
+                listOf("-reu", "-reusize", "512"),
+            )
+            val dump = mem.take(16).joinToString(" ") { "%02x".format(it.toInt() and 0xff) }
+            assertEquals(1.toByte(), mem[2], "hires allocation succeeded dump=$dump")
+            assertEquals(1.toByte(), mem[3], "color shadow restored after switch dump=$dump")
+            assertEquals(1.toByte(), mem[4], "hires screen/bitmap restored after window swap dump=$dump")
+            assertEquals(1.toByte(), mem[5], "hires process completed checks dump=$dump")
+            assertEquals(1.toByte(), mem[6], "resident task ran and overwrote live color/window dump=$dump")
+            assertEquals(1.toByte(), mem[7], "resident task observed hires completion dump=$dump")
+        } finally {
+            workDir.toFile().deleteRecursively()
+        }
+    }
 }
