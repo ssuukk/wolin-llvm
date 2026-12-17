@@ -60,6 +60,8 @@ pub fn compiler_args(
     os_kernel: bool,
     os_proc: bool,
     os_proc_hires: bool,
+    os_gui_kernel: bool,
+    os_gui_proc: bool,
     stack_interp: bool,
     inputs: &[PathBuf],
     output: &Path,
@@ -77,11 +79,15 @@ pub fn compiler_args(
         args.push("--os-proc".into());
     } else if os_proc_hires {
         args.push("--os-proc-hires".into());
+    } else if os_gui_kernel {
+        args.push("--os-gui-kernel".into());
+    } else if os_gui_proc {
+        args.push("--os-gui-proc".into());
     } else if let Some(linker) = linker {
         args.push("-T".into());
         args.push(linker.into());
     }
-    let any_os = os || os_kernel || os_proc || os_proc_hires;
+    let any_os = os || os_kernel || os_proc || os_proc_hires || os_gui_kernel || os_gui_proc;
     if stack_interp && !any_os {
         args.push("--stack-interp".into());
     }
@@ -149,6 +155,8 @@ mod tests {
         let args = compiler_args(
             "/cp",
             Some(Path::new("/l.ld")),
+            false,
+            false,
             false,
             false,
             false,

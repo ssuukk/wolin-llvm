@@ -33,6 +33,8 @@ output: ../pinball.prg                     # optional
 | `os_kernel` | no | Boolean; passes `--os-kernel` (resident kernel map `$0801-$4FFF`). |
 | `os_proc` | no | Boolean; passes `--os-proc` (standalone `.wproc` at `$5000`). |
 | `os_proc_hires` | no | Boolean; passes `--os-proc-hires` (hires-UI `.wproc` at `$5000`). |
+| `os_gui_kernel` | no | Boolean; passes `--os-gui-kernel` (no-KERNAL hires GUI OS kernel `$0801-$5FFF`). |
+| `os_gui_proc` | no | Boolean; passes `--os-gui-proc` (standalone GUI `.wproc` at `$6000`). |
 | `stack_interp` | no | Boolean; passes `--stack-interp` (reentrant stack-allocated string interpolation buffers). |
 | `output` | no | Output `.prg`. Relative to the config file; absolute paths pass through. Defaults to `<config-dir>/<entry-stem>.prg`. |
 

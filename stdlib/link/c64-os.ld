@@ -17,7 +17,11 @@ __basic_zp_start = 0x0002;
 __basic_zp_end = 0x0090;
 
 /* Legacy single-image OS profile has no process-private ZP window. */
+__os_proc_zp_start = 0x0000;
 __os_proc_zp_size = 0x0000;
+__os_proc_window_base = 0x5000;
+__os_proc_window_end = 0xC800;
+__os_proc_min_bank = 2;
 
 __rc0 = __basic_zp_start;
 INCLUDE imag-regs.ld

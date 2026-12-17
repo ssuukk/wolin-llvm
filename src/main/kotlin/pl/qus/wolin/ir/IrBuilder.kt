@@ -18,7 +18,7 @@ package pl.qus.wolin.ir
  * produces no value, so nothing is bound and no SSA name is consumed:
  * `instr(IrType.Void, "ldy #0")` renders `ldy #0`.
  */
-class IrBuilder {
+class IrBuilder(private val defaultFunctionAttrs: List<String> = emptyList()) {
     private class Block(val label: String) {
         /** Phi nodes come first in a block, so they are kept apart. */
         val phis = mutableListOf<String>()
@@ -74,7 +74,12 @@ class IrBuilder {
         attributes: List<String> = emptyList(),
     ) {
         check(open == null) { "function ${open?.name} is still open" }
-        val fn = Function(name, retType, params, linkage, attributes)
+        val mergedAttrs = if (defaultFunctionAttrs.isEmpty() || "alwaysinline" in attributes) {
+            attributes
+        } else {
+            (attributes + defaultFunctionAttrs).distinct()
+        }
+        val fn = Function(name, retType, params, linkage, mergedAttrs)
         fn.blocks += Block("entry")
         fn.usedLabels += "entry"
         params.forEach { fn.usedLabels += it.name.removePrefix("%") }

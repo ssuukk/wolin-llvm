@@ -269,6 +269,7 @@ class StmtEmitter(
         private val lexicalSlotFrame: SlotFrame,
         val lexicalLoops: List<LoopEntry>,
         val paramModes: List<FunctionParamSpec> = emptyList(),
+        val receiverType: WolinType? = null,
     ) {
         internal fun slotFrame(): SlotFrame = lexicalSlotFrame
     }
@@ -310,7 +311,11 @@ class StmtEmitter(
      * `entry`, in source order), emits the body, and closes off the last
      * block.
      */
-    internal fun bindDefaultInlinedLambda(lit: FunctionLit, paramModes: List<FunctionParamSpec>): BoundInlinedLambda =
+    internal fun bindDefaultInlinedLambda(
+        lit: FunctionLit,
+        paramModes: List<FunctionParamSpec>,
+        receiverType: WolinType? = null,
+    ): BoundInlinedLambda =
         BoundInlinedLambda(
             lit = lit,
             lexicalVars = vars.snapshot(),
@@ -320,6 +325,7 @@ class StmtEmitter(
             lexicalSlotFrame = activeSlotFrame,
             lexicalLoops = emptyList(),
             paramModes = paramModes,
+            receiverType = receiverType,
         )
 
     internal inline fun <R> withDefaultEvalScope(
@@ -737,17 +743,20 @@ class StmtEmitter(
         if (d.isConst) return
         when (val loc = d.location) {
             is FixedAddress -> {
-                d.init?.let { init ->
-                    val v = expr.emit(init)
-                    expr.emitStoreFixed(loc.address, v, TypeMapper.ir(d.type))
-                }
-                vars.declare(d.name, VarStorage.Fixed(loc.address))
                 if (d.type.kind == TypeKind.STRUCT) {
+                    vars.declare(d.name, VarStorage.Fixed(loc.address))
                     val decl = structOf(d.type)
+                    val base = b.instr(IrType.Ptr, "inttoptr i64 ${loc.address} to i8*")
                     if (expr.structNeedsInitialisation(decl)) {
-                        val base = b.instr(IrType.Ptr, "inttoptr i64 ${loc.address} to i8*")
                         expr.emitStructDefaults(base, decl, volatile = true)
                     }
+                    d.init?.let { init -> expr.emitStructCtorInit(init, base, decl, volatile = true) }
+                } else {
+                    d.init?.let { init ->
+                        val v = expr.emit(init)
+                        expr.emitStoreFixed(loc.address, v, TypeMapper.ir(d.type))
+                    }
+                    vars.declare(d.name, VarStorage.Fixed(loc.address))
                 }
             }
             is FixedArray -> {
@@ -793,19 +802,21 @@ class StmtEmitter(
                         expr.emitArrayStructDefaults(ptr, d.type, volatile = true)
                     }
                 }
-                d.init?.let { init ->
-                    if (d.type.kind == TypeKind.ARRAY) {
-                        emitLocalArrayInit(init, ptr, d.type, volatile = true)
-                    } else {
-                        val v = expr.emit(init)
-                        val ty = TypeMapper.ir(d.type)
-                        b.instr(IrType.Void, "store volatile ${ty.llvmName()} ${v.name}, ptr ${ptr.name}")
-                    }
-                }
                 if (d.type.kind == TypeKind.STRUCT) {
                     val decl = structOf(d.type)
                     if (expr.structNeedsInitialisation(decl)) {
                         expr.emitStructDefaults(ptr, decl, volatile = true)
+                    }
+                    d.init?.let { init -> expr.emitStructCtorInit(init, ptr, decl, volatile = true) }
+                } else {
+                    d.init?.let { init ->
+                        if (d.type.kind == TypeKind.ARRAY) {
+                            emitLocalArrayInit(init, ptr, d.type, volatile = true)
+                        } else {
+                            val v = expr.emit(init)
+                            val ty = TypeMapper.ir(d.type)
+                            b.instr(IrType.Void, "store volatile ${ty.llvmName()} ${v.name}, ptr ${ptr.name}")
+                        }
                     }
                 }
             }
@@ -895,9 +906,11 @@ class StmtEmitter(
                 }
                 if (d.type.kind == TypeKind.STRUCT) {
                     vars.declare(d.name, localStorage)
+                    val decl = structOf(d.type)
                     val owning = containsOwn(d.type)
                     if (owning) zeroOwnSlots(ptr, d.type, d.isVolatile)
-                    expr.emitStructDefaults(ptr, structOf(d.type), volatile = d.isVolatile)
+                    expr.emitStructDefaults(ptr, decl, volatile = d.isVolatile)
+                    d.init?.let { init -> expr.emitStructCtorInit(init, ptr, decl, volatile = d.isVolatile) }
                     if (owning) pushAggregateCleanup(d, ptr, d.type)
                     return
                 }
@@ -2101,6 +2114,7 @@ class StmtEmitter(
             boundLambdas[param.name] = BoundInlinedLambda(
                 lit, callerVars, callerLambdas, callerThis, callerPrefix, callerSlotFrame, callerLoops,
                 paramModes = param.type.paramModes,
+                receiverType = param.type.receiverType,
             )
         }
         for ((idx, fwd) in forwardedLambdas) {
@@ -2201,7 +2215,12 @@ class StmtEmitter(
         return loaded
     }
 
-    internal fun emitInlinedLambdaCall(call: Call, bound: BoundInlinedLambda, argVals: List<IrValue>): IrValue {
+    internal fun emitInlinedLambdaCall(
+        call: Call,
+        bound: BoundInlinedLambda,
+        argVals: List<IrValue>,
+        receiverValue: IrValue? = null,
+    ): IrValue {
         val savedVars = vars.snapshot()
         val savedLambdas = HashMap(inlineLambdas)
         val savedThis = thisValue
@@ -2236,7 +2255,7 @@ class StmtEmitter(
             }
         }
         inlineLambdas = newLambdas
-        thisValue = bound.outerThisValue
+        thisValue = receiverValue ?: bound.outerThisValue
         currentModulePrefix = bound.ownerPrefix
         activeSlotFrame = lambdaSlotFrame
         loops.clear()

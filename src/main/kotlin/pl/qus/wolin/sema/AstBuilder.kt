@@ -1489,6 +1489,7 @@ class AstBuilder(private val baseDir: Path? = null) {
         ctx.BooleanLiteral()?.let { return BoolLit(it.text == "true", Types.bool) }
         ctx.RealLiteral()?.let { return RealLit(it.text.replace("_", "").toDouble(), Types.float) }
         ctx.CharacterLiteral()?.let { return CharLit(characterValue(it.text), Types.ubyte) }
+        ctx.AsciiCharacterLiteral()?.let { return CharLit(asciiCharacterValue(it.text), Types.ubyte) }
         ctx.stringLiteral()?.let { return buildStringLiteral(it) }
         ctx.NullLiteral()?.let { return NullLit(WolinType(TypeKind.UNIT, nullable = true)) }
         ctx.IntegerLiteral()?.let { return IntLit(integerValue(it.text), Types.unit) }
@@ -1587,6 +1588,19 @@ class AstBuilder(private val baseDir: Path? = null) {
     }
 
     private fun buildFunctionType(ctx: KotlinParser.FunctionTypeContext): TypeInfo {
+        val recvInfo = ctx.functionTypeReceiver()?.let { r ->
+            r.typeReference()?.let { buildTypeReference(it) }
+                ?: r.parenthesizedType()?.let { buildType(it.type()) }
+                ?: r.nullableType()?.let { nullable ->
+                    val inner = nullable.typeReference()?.let { buildTypeReference(it) }
+                        ?: nullable.parenthesizedType()?.let { buildType(it.type()) }
+                        ?: unsupported("nullable receiver type")
+                    TypeInfo(inner.type.copy(nullable = true), inner.location)
+                }
+        }
+        if (recvInfo?.location != null) {
+            throw SemaException("Function receiver type cannot specify a fixed address", ctx.start.line)
+        }
         val parameters = ctx.functionTypeParameters()
         val params = mutableListOf<WolinType>()
         val modes = mutableListOf<FunctionParamSpec>()
@@ -1610,7 +1624,7 @@ class AstBuilder(private val baseDir: Path? = null) {
         }
         val ret = retInfo?.type ?: Types.unit
         val paramModes = if (modes.any { it.isView }) modes else emptyList()
-        return TypeInfo(Types.function(params, ret, paramModes), null)
+        return TypeInfo(Types.function(params, ret, paramModes, receiverType = recvInfo?.type), null)
     }
 
     private fun baseType(name: String): WolinType {
@@ -1722,6 +1736,26 @@ class AstBuilder(private val baseDir: Path? = null) {
         return petscii(PetsciiConverter.codePointToPetscii(body.codePointAt(0)))
     }
 
+    private fun asciiCharacterValue(text: String): Int {
+        val body = text.removePrefix("a'").removeSuffix("'")
+        if (body.startsWith("\\")) {
+            return when (body.getOrNull(1)) {
+                'n' -> 0x0A
+                't' -> 0x09
+                'r' -> 0x0D
+                'b' -> 0x08
+                '\\' -> '\\'.code
+                '\'' -> '\''.code
+                '"' -> '"'.code
+                '$' -> '$'.code
+                'u' -> body.drop(2).toInt(16) and 0xFF
+                else -> throw SemaException("Unsupported character literal $text")
+            }
+        }
+        if (body.isEmpty()) throw SemaException("Unsupported character literal $text")
+        return body.codePointAt(0) and 0xFF
+    }
+
     /**
      * Builds a string literal as a plain [StringLit] or, when it contains
      * `${}` / `$name`, a [StringTemplate] of literal runs and expressions.
@@ -1732,6 +1766,11 @@ class AstBuilder(private val baseDir: Path? = null) {
      */
     private fun buildStringLiteral(ctx: KotlinParser.StringLiteralContext): Expr {
         val parts = mutableListOf<StringPart>()
+        val isAscii = ctx.lineStringLiteral()?.ASCII_QUOTE_OPEN() != null ||
+            ctx.multiLineStringLiteral()?.ASCII_TRIPLE_QUOTE_OPEN() != null
+
+        fun decode(text: String): ByteArray =
+            if (isAscii) decodeAsciiContent(text) else decodeStringContent(text)
 
         fun addLiteral(bytes: ByteArray) {
             if (bytes.isEmpty()) return
@@ -1750,8 +1789,8 @@ class AstBuilder(private val baseDir: Path? = null) {
         fun visitLine(lit: KotlinParser.LineStringLiteralContext) {
             for (child in lit.children) when (child) {
                 is KotlinParser.LineStringContentContext -> {
-                    child.LineStrText()?.let { addLiteral(decodeStringContent(it.text)) }
-                    child.LineStrEscapedChar()?.let { addLiteral(decodeStringContent(it.text)) }
+                    child.LineStrText()?.let { addLiteral(decode(it.text)) }
+                    child.LineStrEscapedChar()?.let { addLiteral(decode(it.text)) }
                     child.LineStrRef()?.let {
                         addValue(VarRef(it.text.removePrefix("$").removeSurrounding("`"), Types.unit))
                     }
@@ -1765,8 +1804,8 @@ class AstBuilder(private val baseDir: Path? = null) {
         fun visitMulti(lit: KotlinParser.MultiLineStringLiteralContext) {
             for (child in lit.children) when (child) {
                 is KotlinParser.MultiLineStringContentContext -> {
-                    child.MultiLineStrText()?.let { addLiteral(decodeStringContent(it.text)) }
-                    child.MultiLineStrEscapedChar()?.let { addLiteral(decodeStringContent(it.text)) }
+                    child.MultiLineStrText()?.let { addLiteral(decode(it.text)) }
+                    child.MultiLineStrEscapedChar()?.let { addLiteral(decode(it.text)) }
                     child.MultiLineStrRef()?.let {
                         addValue(VarRef(it.text.removePrefix("$").removeSurrounding("`"), Types.unit))
                     }
@@ -1776,7 +1815,7 @@ class AstBuilder(private val baseDir: Path? = null) {
                 is KotlinParser.LineStringLiteralContext -> visitLine(child)
                 is TerminalNode ->
                     if (child.symbol.type == KotlinParser.MultiLineStringQuote) {
-                        addLiteral(decodeStringContent(child.text))
+                        addLiteral(decode(child.text))
                     }
                 else -> Unit
             }
@@ -1791,7 +1830,7 @@ class AstBuilder(private val baseDir: Path? = null) {
             }
             return StringLit(bytes, Types.string)
         }
-        return StringTemplate(parts, Types.string)
+        return StringTemplate(parts, Types.string, ascii = isAscii)
     }
 
     /** Unwraps [ctx] when it is a plain string-literal expression with no operators or suffixes. */
@@ -1879,6 +1918,41 @@ class AstBuilder(private val baseDir: Path? = null) {
             ?: ctx.multiLineStringLiteral()?.let(::visitMulti)
             ?: false
         return if (ok) sb.toString() else null
+    }
+
+    private fun decodeAsciiContent(text: String): ByteArray {
+        val out = ArrayList<Byte>(text.length)
+        val points = text.codePoints().toArray()
+        var p = 0
+        while (p < points.size) {
+            val cp = points[p]
+            if (cp != '\\'.code || p + 1 >= points.size) {
+                out += (cp and 0xFF).toByte()
+                p++
+                continue
+            }
+            when (val e = points[p + 1].toChar()) {
+                'n' -> out += 0x0A.toByte()
+                't' -> out += 0x09.toByte()
+                'r' -> out += 0x0D.toByte()
+                'b' -> out += 0x08.toByte()
+                '0' -> out += 0x00.toByte()
+                '\\' -> out += '\\'.code.toByte()
+                '"' -> out += '"'.code.toByte()
+                '\'' -> out += '\''.code.toByte()
+                '$' -> out += '$'.code.toByte()
+                'u' -> {
+                    val hex = text.substring(p + 2, minOf(p + 6, text.length))
+                    val code = hex.toIntOrNull(16)
+                        ?: throw SemaException("Unsupported escape \\u$hex in string literal")
+                    out += (code and 0xFF).toByte()
+                    p += 4
+                }
+                else -> throw SemaException("Unsupported escape \\$e in string literal")
+            }
+            p += 2
+        }
+        return out.toByteArray()
     }
 
     /**

@@ -714,11 +714,22 @@ class ExprEmitter(
                         "declare i16 @__wolin_interp_append_dword(ptr, i16, i32)",
                         listOf(buf, pos, value),
                     )
-                    TypeKind.BOOL -> pos = appendInterp(
-                        "__wolin_interp_append_bool",
-                        "declare i16 @__wolin_interp_append_bool(ptr, i16, i1)",
-                        listOf(buf, pos, value),
-                    )
+                    TypeKind.BOOL -> pos = if (e.ascii) {
+                        val tPtr = stringPtr("true".toByteArray(Charsets.US_ASCII))
+                        val fPtr = stringPtr("false".toByteArray(Charsets.US_ASCII))
+                        val sel = b.instr(IrType.Ptr, "select i1 ${value.name}, ptr ${tPtr.name}, ptr ${fPtr.name}")
+                        appendInterp(
+                            "__wolin_interp_append_string",
+                            "declare i16 @__wolin_interp_append_string(ptr, i16, ptr)",
+                            listOf(buf, pos, sel),
+                        )
+                    } else {
+                        appendInterp(
+                            "__wolin_interp_append_bool",
+                            "declare i16 @__wolin_interp_append_bool(ptr, i16, i1)",
+                            listOf(buf, pos, value),
+                        )
+                    }
                     TypeKind.STRING, TypeKind.ARRAY -> pos = appendInterp(
                         "__wolin_interp_append_string",
                         "declare i16 @__wolin_interp_append_string(ptr, i16, ptr)",
@@ -2225,6 +2236,47 @@ class ExprEmitter(
     }
 
     /**
+     * Stores field initializers from a struct constructor call (`StructName(x = 1, ...)`)
+     * into [base]. Struct field defaults have already been applied by the caller.
+     */
+    internal fun emitStructCtorInit(
+        init: Expr,
+        base: IrValue,
+        decl: StructDecl,
+        volatile: Boolean = false,
+    ) {
+        val call = init as? Call ?: return
+        if (call.resolvedStructCtor == null) return
+        val structVolatile = volatile || decl.isVolatile
+        for ((field, value) in call.structFieldInits) {
+            val offset = decl.fieldOffsets[field.name]
+                ?: error("Struct field ${field.name} has no offset")
+            val fieldBase = b.instr(
+                IrType.Ptr,
+                "getelementptr i8, ptr ${base.name}, i16 $offset",
+            )
+            val fieldVolatile = structVolatile || field.isVolatile
+            when {
+                value is Call && value.resolvedStructCtor != null ->
+                    emitStructCtorInit(value, fieldBase, structOf(field.type), fieldVolatile)
+                field.type.kind == TypeKind.ARRAY && value is ArrayLiteral -> {
+                    val elem = field.type.elementType
+                        ?: error("Array field ${field.name} has no element type")
+                    value.elements.forEachIndexed { idx, elemExpr ->
+                        storeArrayElement(fieldBase, elem, idx, emit(elemExpr), fieldVolatile)
+                    }
+                }
+                field.type.kind == TypeKind.OWN ->
+                    storeField(fieldBase, field.type, emitMove(value), fieldVolatile)
+                field.type.kind == TypeKind.RC ->
+                    storeField(fieldBase, field.type, emitRcAcquire(value), fieldVolatile)
+                else ->
+                    storeField(fieldBase, field.type, emit(value), fieldVolatile)
+            }
+        }
+    }
+
+    /**
      * Stores the positional field lists of a struct-array initialiser into
      * [base]. Field defaults have already been applied by the caller.
      */
@@ -2596,6 +2648,16 @@ class ExprEmitter(
             val member = call.callee as? MemberAccess
                 ?: throw error("Extension call without a receiver")
             emitExtensionReceiver(call, member.receiver, fn)
+        } else if (call.resolvedMethod != null) {
+            val member = call.callee as? MemberAccess
+                ?: throw error("Method call without a receiver")
+            val reu = reuOwnerInfo(member.receiver)
+            if (reu != null) {
+                val ptr = emitReuPin(reu.cleanup, true, reu.handle, record = true)
+                pinnedMemberBase(member.receiver, reu, ptr)
+            } else {
+                structBase(member.receiver)
+            }
         } else {
             null
         }
@@ -2642,7 +2704,9 @@ class ExprEmitter(
                 for ((paramIdx, defExpr) in call.defaultArgs) {
                     val param = fn.params[paramIdx]
                     if (defExpr is FunctionLit && defExpr.isInlined) {
-                        forwardedLambdas[paramIdx] = stmt.bindDefaultInlinedLambda(defExpr, param.type.paramModes)
+                        forwardedLambdas[paramIdx] = stmt.bindDefaultInlinedLambda(
+                            defExpr, param.type.paramModes, param.type.receiverType,
+                        )
                     } else {
                         val value = emitCallArg(
                             call, paramIdx, defExpr,
@@ -2666,6 +2730,30 @@ class ExprEmitter(
     private fun emitCallInner(e: Call): IrValue {
         e.inlinedCallee?.let { inlined ->
             return emitInlinedHigherOrderCall(e, inlined)
+        }
+        e.receiverLambdaName?.let { lambdaName ->
+            val bound = stmt.lookupInlinedLambda(lambdaName)
+                ?: throw error("Unbound receiver lambda $lambdaName")
+            val recvExpr = e.receiverLambdaReceiver
+                ?: throw error("Receiver lambda call $lambdaName missing receiver")
+            val recvVal = when (bound.receiverType?.kind) {
+                TypeKind.STRUCT -> {
+                    val reu = reuOwnerInfo(recvExpr)
+                    if (reu != null) {
+                        val ptr = emitReuPin(reu.cleanup, true, reu.handle, record = true)
+                        pinnedMemberBase(recvExpr, reu, ptr)
+                    } else {
+                        structBase(recvExpr)
+                    }
+                }
+                else -> emit(recvExpr)
+            }
+            val valueArgs = if (e.receiverLambdaArg0) e.args.drop(1) else e.args
+            val argVals = valueArgs.mapIndexed { index, arg ->
+                val isView = bound.paramModes.getOrNull(index)?.isView == true
+                emitCallArg(e, if (e.receiverLambdaArg0) index + 1 else index, arg, isOut = isView)
+            }
+            return stmt.emitInlinedLambdaCall(e, bound, argVals, receiverValue = recvVal)
         }
         if (e.traitSlot >= 0) {
             val member = e.callee as? MemberAccess

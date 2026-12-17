@@ -191,6 +191,8 @@ REIFIED: 'reified' ;
 
 QUOTE_OPEN: '"' -> pushMode(LineString) ;
 TRIPLE_QUOTE_OPEN: '"""' -> pushMode(MultiLineString) ;
+ASCII_QUOTE_OPEN: 'a"' -> pushMode(LineString) ;
+ASCII_TRIPLE_QUOTE_OPEN: 'a"""' -> pushMode(MultiLineString) ;
 
 RealLiteral
     : FloatLiteral
@@ -322,6 +324,10 @@ CharacterLiteral
     : '\'' (EscapeSeq | .) '\''
     ;
 
+AsciiCharacterLiteral
+    : 'a\'' (EscapeSeq | .) '\''
+    ;
+
 fragment EscapeSeq
     : UniCharacterLiteral
     | EscapedIdentifier
@@ -410,6 +416,8 @@ Inside_EQEQEQ: EQEQEQ  -> type(EQEQEQ) ;
 Inside_SINGLE_QUOTE: SINGLE_QUOTE  -> type(SINGLE_QUOTE) ;
 Inside_QUOTE_OPEN: QUOTE_OPEN -> pushMode(LineString), type(QUOTE_OPEN) ;
 Inside_TRIPLE_QUOTE_OPEN: TRIPLE_QUOTE_OPEN -> pushMode(MultiLineString), type(TRIPLE_QUOTE_OPEN) ;
+Inside_ASCII_QUOTE_OPEN: ASCII_QUOTE_OPEN -> pushMode(LineString), type(ASCII_QUOTE_OPEN) ;
+Inside_ASCII_TRIPLE_QUOTE_OPEN: ASCII_TRIPLE_QUOTE_OPEN -> pushMode(MultiLineString), type(ASCII_TRIPLE_QUOTE_OPEN) ;
 
 Inside_VAL: VAL -> type(VAL) ;
 Inside_VAR: VAR -> type(VAR) ;
@@ -484,6 +492,7 @@ Inside_IntegerLiteral: IntegerLiteral -> type(IntegerLiteral) ;
 Inside_HexLiteral: HexLiteral -> type(HexLiteral) ;
 Inside_BinLiteral: BinLiteral -> type(BinLiteral) ;
 Inside_CharacterLiteral: CharacterLiteral -> type(CharacterLiteral) ;
+Inside_AsciiCharacterLiteral: AsciiCharacterLiteral -> type(AsciiCharacterLiteral) ;
 Inside_RealLiteral: RealLiteral -> type(RealLiteral) ;
 Inside_NullLiteral: NullLiteral -> type(NullLiteral) ;
 
@@ -610,12 +619,15 @@ StrExpr_EQEQEQ: EQEQEQ  -> type(EQEQEQ) ;
 StrExpr_SINGLE_QUOTE: SINGLE_QUOTE  -> type(SINGLE_QUOTE) ;
 StrExpr_QUOTE_OPEN: QUOTE_OPEN -> pushMode(LineString), type(QUOTE_OPEN) ;
 StrExpr_TRIPLE_QUOTE_OPEN: TRIPLE_QUOTE_OPEN -> pushMode(MultiLineString), type(TRIPLE_QUOTE_OPEN) ;
+StrExpr_ASCII_QUOTE_OPEN: ASCII_QUOTE_OPEN -> pushMode(LineString), type(ASCII_QUOTE_OPEN) ;
+StrExpr_ASCII_TRIPLE_QUOTE_OPEN: ASCII_TRIPLE_QUOTE_OPEN -> pushMode(MultiLineString), type(ASCII_TRIPLE_QUOTE_OPEN) ;
 
 StrExpr_BooleanLiteral: BooleanLiteral -> type(BooleanLiteral) ;
 StrExpr_IntegerLiteral: IntegerLiteral -> type(IntegerLiteral) ;
 StrExpr_HexLiteral: HexLiteral -> type(HexLiteral) ;
 StrExpr_BinLiteral: BinLiteral -> type(BinLiteral) ;
 StrExpr_CharacterLiteral: CharacterLiteral -> type(CharacterLiteral) ;
+StrExpr_AsciiCharacterLiteral: AsciiCharacterLiteral -> type(AsciiCharacterLiteral) ;
 StrExpr_RealLiteral: RealLiteral -> type(RealLiteral) ;
 StrExpr_NullLiteral: NullLiteral -> type(NullLiteral) ;
 StrExpr_LongLiteral: LongLiteral -> type(LongLiteral) ;

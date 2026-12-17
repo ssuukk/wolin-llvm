@@ -10,6 +10,8 @@ pub struct Config {
     pub os_kernel: bool,
     pub os_proc: bool,
     pub os_proc_hires: bool,
+    pub os_gui_kernel: bool,
+    pub os_gui_proc: bool,
     pub stack_interp: bool,
 }
 
@@ -34,6 +36,8 @@ pub fn parse(text: &str) -> Result<Config, String> {
     let mut os_kernel = false;
     let mut os_proc = false;
     let mut os_proc_hires = false;
+    let mut os_gui_kernel = false;
+    let mut os_gui_proc = false;
     let mut stack_interp = false;
     for (key, value) in map {
         let key = key
@@ -53,7 +57,8 @@ pub fn parse(text: &str) -> Result<Config, String> {
                     _ => unreachable!(),
                 }
             }
-            "os" | "os_kernel" | "os_proc" | "os_proc_hires" | "stack_interp" => {
+            "os" | "os_kernel" | "os_proc" | "os_proc_hires" | "os_gui_kernel"
+            | "os_gui_proc" | "stack_interp" => {
                 let b = match value {
                     yaml_rust2::Yaml::Boolean(b) => *b,
                     yaml_rust2::Yaml::Null => false,
@@ -64,6 +69,8 @@ pub fn parse(text: &str) -> Result<Config, String> {
                     "os_kernel" => os_kernel = b,
                     "os_proc" => os_proc = b,
                     "os_proc_hires" => os_proc_hires = b,
+                    "os_gui_kernel" => os_gui_kernel = b,
+                    "os_gui_proc" => os_gui_proc = b,
                     _ => stack_interp = b,
                 }
             }
@@ -71,13 +78,23 @@ pub fn parse(text: &str) -> Result<Config, String> {
         }
     }
 
-    let profiles = [os, os_kernel, os_proc, os_proc_hires]
-        .iter()
-        .filter(|&&b| b)
-        .count()
+    let profiles = [
+        os,
+        os_kernel,
+        os_proc,
+        os_proc_hires,
+        os_gui_kernel,
+        os_gui_proc,
+    ]
+    .iter()
+    .filter(|&&b| b)
+    .count()
         + usize::from(linker.is_some());
     if profiles > 1 {
-        return Err("`os`, `os_kernel`, `os_proc`, `os_proc_hires`, and `linker` are mutually exclusive".to_string());
+        return Err(
+            "`os`, `os_kernel`, `os_proc`, `os_proc_hires`, `os_gui_kernel`, `os_gui_proc`, and `linker` are mutually exclusive"
+                .to_string(),
+        );
     }
 
     let name = name
@@ -91,6 +108,8 @@ pub fn parse(text: &str) -> Result<Config, String> {
         os_kernel,
         os_proc,
         os_proc_hires,
+        os_gui_kernel,
+        os_gui_proc,
         stack_interp,
     })
 }

@@ -139,7 +139,7 @@ impl EventFlags {
         osUnlock()
     }
 
-    fun set(mask: uword) {
+    noinline fun set(mask: uword) {
         osLock()
         defer { osUnlock() }
         this.bits = this.bits | mask

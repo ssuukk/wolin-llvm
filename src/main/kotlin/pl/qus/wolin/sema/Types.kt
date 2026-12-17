@@ -54,6 +54,8 @@ data class WolinType(
     val typeParamName: String? = null,
     /** View/mutability modes per parameter for [TypeKind.FUNCTION]. */
     val paramModes: List<FunctionParamSpec> = emptyList(),
+    /** Optional receiver type `R.(...) -> T` for [TypeKind.FUNCTION] on `inline fun` parameters. */
+    val receiverType: WolinType? = null,
 ) {
     /** True for the six integer types, which take part in arithmetic. */
     val isInteger: Boolean
@@ -73,7 +75,10 @@ data class WolinType(
                 "${elementType ?: "?"}[${indexType ?: "?"}$suffix]"
             }
         }
-        TypeKind.FUNCTION -> "(${params.joinToString(", ")})->${retType ?: "unit"}"
+        TypeKind.FUNCTION -> {
+            val recv = receiverType?.let { "$it." } ?: ""
+            "$recv(${params.joinToString(", ")})->${retType ?: "unit"}"
+        }
         TypeKind.OWN -> "own ${elementType ?: "?"}" + if (nullable) "?" else ""
         TypeKind.REU_OWN -> "reuOwn ${elementType ?: "?"}" + if (nullable) "?" else ""
         TypeKind.RC -> "Rc<${elementType ?: "?"}>" + if (nullable) "?" else ""
@@ -199,7 +204,9 @@ fun sameType(a: WolinType, b: WolinType): Boolean =
             }
         }
         TypeKind.FUNCTION ->
-            a.params.size == b.params.size &&
+            ((a.receiverType == null && b.receiverType == null) ||
+                (a.receiverType != null && b.receiverType != null && sameType(a.receiverType, b.receiverType))) &&
+                a.params.size == b.params.size &&
                 a.params.zip(b.params).all { (x, y) -> sameType(x, y) } &&
                 sameType(a.retType ?: Types.unit, b.retType ?: Types.unit) &&
                 (0 until a.params.size).all { idx ->
@@ -310,12 +317,19 @@ object Types {
     fun slice(element: WolinType): WolinType =
         WolinType(TypeKind.ARRAY, elementType = element, indexType = uword, count = null, isSlice = true)
 
-    /** The function type `(params)->ret`. */
+    /** The function type `[receiverType.](params)->ret`. */
     fun function(
         params: List<WolinType>,
         ret: WolinType,
         paramModes: List<FunctionParamSpec> = emptyList(),
-    ): WolinType = WolinType(TypeKind.FUNCTION, params = params, retType = ret, paramModes = paramModes)
+        receiverType: WolinType? = null,
+    ): WolinType = WolinType(
+        TypeKind.FUNCTION,
+        params = params,
+        retType = ret,
+        paramModes = paramModes,
+        receiverType = receiverType,
+    )
 
     /** A named type parameter `T`. */
     fun typeParam(name: String): WolinType =

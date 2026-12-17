@@ -112,6 +112,7 @@ class ModuleEmitter(
 
         for (fn in (program.functions + program.monomorphizedFunctions)) {
             if (fn.typeParams.isNotEmpty()) continue
+            if (fn.isInline && fn.params.any { it.type.kind == TypeKind.FUNCTION && it.type.receiverType != null }) continue
             val params = functionIrParams(fn)
             if (fn.isExternal) {
                 // An external function's body lives outside the program, so
@@ -170,6 +171,7 @@ class ModuleEmitter(
         // struct storage address and the body reaches its fields through it.
         for (impl in program.impls) {
             for (fn in impl.methods) {
+                if (fn.isInline && fn.params.any { it.type.kind == TypeKind.FUNCTION && it.type.receiverType != null }) continue
                 val self = IrValue("%this", IrType.Ptr)
                 val params = listOf(self) + fn.params.map {
                     IrValue("%${it.name}", TypeMapper.irParam(it.type, it.isOut, it.isView))
@@ -487,6 +489,7 @@ class ModuleEmitter(
         }
         for (impl in program.impls) {
             for (fn in impl.methods) {
+                if (fn.isInline && fn.params.any { it.type.kind == TypeKind.FUNCTION && it.type.receiverType != null }) continue
                 val shared = fn.sharedDefaultTarget ?: continue
                 if (shared.ownerPrefix != prefix && shared.ownerPrefix.isNotEmpty()) {
                     foreign[Mangler.functionSymbol(shared.ownerPrefix, shared.sharedFn)] = shared.sharedFn
@@ -523,6 +526,7 @@ class ModuleEmitter(
         for (g in program.globals) g.init?.let { collectVarRefs(it, refs, visitedInlines, visitedDefaults, "", extOut) }
         for (fn in (program.functions + program.monomorphizedFunctions)) {
             if (fn.typeParams.isNotEmpty()) continue
+            if (fn.isInline && fn.params.any { it.type.kind == TypeKind.FUNCTION && it.type.receiverType != null }) continue
             for (stmt in fn.body) collectStmtVarRefs(stmt, refs, visitedInlines, visitedDefaults, "", extOut)
         }
         for (impl in program.impls) for (fn in impl.methods) {
@@ -549,13 +553,14 @@ class ModuleEmitter(
                 collectVarRefs(expr.right, out, visitedInlines, visitedDefaults, ownerPrefix, extOut)
             }
             is Call -> {
+                val calleeExpr = expr.callee
                 if (expr.inlinedCallee == null) {
-                    collectVarRefs(expr.callee, out, visitedInlines, visitedDefaults, ownerPrefix, extOut)
+                    collectVarRefs(calleeExpr, out, visitedInlines, visitedDefaults, ownerPrefix, extOut)
                     expr.resolvedExtension?.let { extFn ->
                         extOut?.add(extFn to expr.extensionPrefix.ifEmpty { ownerPrefix })
                     }
-                } else if (expr.callee is MemberAccess) {
-                    collectVarRefs(expr.callee.receiver, out, visitedInlines, visitedDefaults, ownerPrefix, extOut)
+                } else if (calleeExpr is MemberAccess) {
+                    collectVarRefs(calleeExpr.receiver, out, visitedInlines, visitedDefaults, ownerPrefix, extOut)
                 }
                 expr.args.forEach { collectVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix, extOut) }
                 if (expr.defaultArgs.isNotEmpty()) {

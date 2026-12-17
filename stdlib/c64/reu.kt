@@ -94,7 +94,7 @@ fun setReuAddress(reuAddr: udword) {
 // Run one DMA command after loading both base addresses and the length.
 // This is the primitive the named helpers use; it is also the way to run
 // ReuCommand.SWAP or ReuCommand.COMPARE.
-fun transfer(c64Addr: uword, reuAddr: udword, length: uword, command: ReuCommand) {
+noinline fun transfer(c64Addr: uword, reuAddr: udword, length: uword, command: ReuCommand) {
     val savedI: bool = reuIrqMask
     reuIrqMask = true
     defer { reuIrqMask = savedI }
@@ -108,12 +108,12 @@ fun transfer(c64Addr: uword, reuAddr: udword, length: uword, command: ReuCommand
 }
 
 // Copy `length` bytes from the REU to C64 RAM at c64Addr.
-fun swapIn(c64Addr: uword, reuAddr: udword, length: uword) {
+noinline fun swapIn(c64Addr: uword, reuAddr: udword, length: uword) {
     transfer(c64Addr, reuAddr, length, ReuCommand.FETCH)
 }
 
 // Copy `length` bytes from C64 RAM at c64Addr to the REU address.
-fun swapOut(c64Addr: uword, reuAddr: udword, length: uword) {
+noinline fun swapOut(c64Addr: uword, reuAddr: udword, length: uword) {
     transfer(c64Addr, reuAddr, length, ReuCommand.STASH)
 }
 

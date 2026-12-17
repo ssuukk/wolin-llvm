@@ -496,6 +496,7 @@ literalConstant
     | HexLiteral
     | BinLiteral
     | CharacterLiteral
+    | AsciiCharacterLiteral
     | RealLiteral
     | NullLiteral
     | LongLiteral
@@ -507,11 +508,11 @@ stringLiteral
     ;
 
 lineStringLiteral
-    : QUOTE_OPEN (lineStringContent | lineStringExpression)* QUOTE_CLOSE
+    : (QUOTE_OPEN | ASCII_QUOTE_OPEN) (lineStringContent | lineStringExpression)* QUOTE_CLOSE
     ;
 
 multiLineStringLiteral
-    : TRIPLE_QUOTE_OPEN (multiLineStringContent | multiLineStringExpression | lineStringLiteral | MultiLineStringQuote)* TRIPLE_QUOTE_CLOSE
+    : (TRIPLE_QUOTE_OPEN | ASCII_TRIPLE_QUOTE_OPEN) (multiLineStringContent | multiLineStringExpression | lineStringLiteral | MultiLineStringQuote)* TRIPLE_QUOTE_CLOSE
     ;
 
 lineStringContent

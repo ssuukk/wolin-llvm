@@ -26,9 +26,11 @@ wolinc [options] <file.kt>...
       --hires             link with the hi-res memory map
       --all-ram           link with the all-RAM memory map (${'$'}0801-${'$'}FFFF)
       --os                link with the REU multitasking OS memory map (enables --stack-interp)
-      --os-kernel         link with the resident OS kernel map ($0801-$2FFF)
-      --os-proc           link a swappable process image (.wproc) at $3000
-      --os-proc-hires     link a hires-UI process image (.wproc) at $3000
+      --os-kernel         link with the resident OS kernel map (${'$'}0801-${'$'}4FFF)
+      --os-proc           link a swappable process image (.wproc) at ${'$'}5000
+      --os-proc-hires     link a hires-UI process image (.wproc) at ${'$'}5000
+      --os-gui-kernel     link with the no-KERNAL hires GUI OS microkernel map (${'$'}0801-${'$'}5FFF)
+      --os-gui-proc       link a GUI OS process/server image (.wproc) at ${'$'}6000
       --stack-interp      allocate string interpolation buffers on the soft stack
   -T, --linker-script <f> use a custom linker script
       --rust-archive <f>  link a Rust archive into the program (repeatable)
@@ -57,8 +59,12 @@ private data class Options(
     val osKernel: Boolean = false,
     /** Link a swappable process image (.wproc) at $3000. */
     val osProc: Boolean = false,
-    /** Link a hires-UI process image (.wproc) at $3000. */
+    /** Link a hires-UI process image (.wproc) at $5000. */
     val osProcHires: Boolean = false,
+    /** Link with the no-KERNAL hires GUI OS kernel map ($0801-$5FFF). */
+    val osGuiKernel: Boolean = false,
+    /** Link a GUI OS process image (.wproc) at $6000. */
+    val osGuiProc: Boolean = false,
     /** Allocate string interpolation buffers on the soft stack instead of static .bss. */
     val stackInterp: Boolean = false,
     /** Custom linker script path. */
@@ -104,6 +110,8 @@ private fun parseArgs(args: List<String>): Options? {
     var osKernel = false
     var osProc = false
     var osProcHires = false
+    var osGuiKernel = false
+    var osGuiProc = false
     var stackInterp = false
     var linkerScript: Path? = null
     var rustMap: Path? = null
@@ -123,6 +131,8 @@ private fun parseArgs(args: List<String>): Options? {
             "--os-kernel" -> osKernel = true
             "--os-proc" -> osProc = true
             "--os-proc-hires" -> osProcHires = true
+            "--os-gui-kernel" -> osGuiKernel = true
+            "--os-gui-proc" -> osGuiProc = true
             "--stack-interp" -> stackInterp = true
             "-T", "--linker-script" -> { if (i + 1 >= args.size) return null; i++; linkerScript = Path.of(args[i]) }
             "--rust-archive" -> {
@@ -140,8 +150,9 @@ private fun parseArgs(args: List<String>): Options? {
     }
     return Options(
         inputs, output, debug, emitIr, sdk, target, keepIr, rustArchives, rustMap,
-        hires, allRam, os, osKernel, osProc, osProcHires,
-        stackInterp || os || osKernel || osProc || osProcHires, linkerScript,
+        hires, allRam, os, osKernel, osProc, osProcHires, osGuiKernel, osGuiProc,
+        stackInterp || os || osKernel || osProc || osProcHires || osGuiKernel || osGuiProc,
+        linkerScript,
     )
 }
 
@@ -176,19 +187,19 @@ private fun run(opts: Options): Int {
     val workDir = Files.createTempDirectory("wolinc")
     val profileCount = listOf(
         opts.hires, opts.allRam, opts.os, opts.osKernel, opts.osProc, opts.osProcHires,
-        opts.linkerScript != null,
+        opts.osGuiKernel, opts.osGuiProc, opts.linkerScript != null,
     ).count { it }
     if (profileCount > 1) {
         System.err.println(
             "error: --hires, --all-ram, --os, --os-kernel, --os-proc, --os-proc-hires, " +
-                "and --linker-script are mutually exclusive"
+                "--os-gui-kernel, --os-gui-proc, and --linker-script are mutually exclusive"
         )
         return 1
     }
     val llFiles = compileToPrgFile(
         opts.inputs, output, sdk, workDir, opts.rustArchives, opts.rustMap,
         opts.hires, opts.allRam, opts.linkerScript, opts.os, opts.stackInterp,
-        opts.osKernel, opts.osProc, opts.osProcHires,
+        opts.osKernel, opts.osProc, opts.osProcHires, opts.osGuiKernel, opts.osGuiProc,
     )
     if (llFiles == null) {
         workDir.deleteRecursively()
@@ -228,13 +239,18 @@ internal fun compileToPrgFile(
     osKernel: Boolean = false,
     osProc: Boolean = false,
     osProcHires: Boolean = false,
+    osGuiKernel: Boolean = false,
+    osGuiProc: Boolean = false,
 ): List<Path>? {
-    val compiled = compileFiles(inputs, stackInterp) ?: return null
+    val optSize = osGuiKernel || osGuiProc
+    val compiled = compileFiles(inputs, stackInterp, optSize) ?: return null
     val llFiles = writeIrFiles(compiled, workDir)
     val linker = Linker(sdk)
     val zpAvail = when {
         osKernel -> 46
         osProc || osProcHires -> 64
+        osGuiKernel -> 94
+        osGuiProc -> 122
         else -> null
     }
     try {
@@ -326,10 +342,27 @@ internal fun compileToPrgFile(
             }
             script
         }
+        osGuiKernel -> {
+            val script = Path.of("stdlib/link/c64-gui-kernel.ld")
+            if (!Files.exists(script)) {
+                System.err.println("error: GUI kernel linker script not found: $script")
+                return null
+            }
+            script
+        }
+        osGuiProc -> {
+            val script = Path.of("stdlib/link/c64-gui-proc.ld")
+            if (!Files.exists(script)) {
+                System.err.println("error: GUI process linker script not found: $script")
+                return null
+            }
+            script
+        }
         else -> null
     }
+    val optLevel = if (osGuiKernel || osGuiProc) "-Oz" else "-O2"
     try {
-        linker.link(llFiles, output, workDir, rustArchives, map, resolvedScript, zpAvail)
+        linker.link(llFiles, output, workDir, rustArchives, map, resolvedScript, zpAvail, optLevel)
     } catch (e: IllegalStateException) {
         System.err.println(e.message)
         return null
@@ -347,7 +380,11 @@ internal fun compileToPrgFile(
  * through an import; each file is then emitted into its own module. Null on
  * failure.
  */
-private fun compileFiles(inputs: List<Path>, stackInterp: Boolean = false): List<CompiledFile>? {
+private fun compileFiles(
+    inputs: List<Path>,
+    stackInterp: Boolean = false,
+    optSize: Boolean = false,
+): List<CompiledFile>? {
     val sources = mutableListOf<SourceFile>()
     for (input in inputs) {
         val source = try {
@@ -365,16 +402,24 @@ private fun compileFiles(inputs: List<Path>, stackInterp: Boolean = false): List
         System.err.println("error: $msg")
         return null
     }
-    return emitFiles(program, stackInterp)
+    return emitFiles(program, stackInterp, optSize)
 }
 
 /**
  * Emits one module per file from the whole-program view.
  */
-private fun emitFiles(program: Ast.Program, stackInterp: Boolean = false): List<CompiledFile>? {
+private fun emitFiles(
+    program: Ast.Program,
+    stackInterp: Boolean = false,
+    optSize: Boolean = false,
+): List<CompiledFile>? {
     val compiled = mutableListOf<CompiledFile>()
+    val fnAttrs = if (optSize) listOf("optsize", "minsize") else emptyList()
     for (scope in program.files) {
-        val moduleEmitter = ModuleEmitter(stackInterp = stackInterp)
+        val moduleEmitter = ModuleEmitter(
+            b = pl.qus.wolin.ir.IrBuilder(fnAttrs),
+            stackInterp = stackInterp,
+        )
         val moduleIr = moduleEmitter.emitFile(
             Ast.Program(
                 globals = scope.globals,

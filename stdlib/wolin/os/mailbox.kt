@@ -47,7 +47,7 @@ impl Mailbox {
         return true
     }
 
-    fun send(msg: uword, timeout: uword = 0): bool {
+    noinline fun send(msg: uword, timeout: uword = 0): bool {
         osLock()
         defer { osUnlock() }
         while (this.len >= MAILBOX_CAPACITY) {
@@ -82,7 +82,7 @@ impl Mailbox {
         return true
     }
 
-    fun recv(var msg: uword^, timeout: uword = 0): bool {
+    noinline fun recv(var msg: uword^, timeout: uword = 0): bool {
         osLock()
         defer { osUnlock() }
         while (this.len == 0) {

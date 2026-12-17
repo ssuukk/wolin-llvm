@@ -71,6 +71,8 @@ class OsSwitchRuntimeTest {
             @zeropage internal var osActiveProcBank: ubyte = 0
             @zeropage internal var osActiveProcBaseHi: ubyte = 0
             @zeropage internal var osActiveProcPages: ubyte = 0
+            @zeropage internal var osActiveZpBank: ubyte = 0
+            internal var osHiresEnabled: bool = false
 
             internal var osTcbHwSp: ubyte[16]
             internal var osTcbReuLo: ubyte[16]

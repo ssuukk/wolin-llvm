@@ -1,11 +1,27 @@
-## REU-backed multitasking OS (`wolin.os`)
+## REU-backed multitasking OS (`wolin.os` + `wolin.gui`)
 
 `package wolin.os` provides a `pico]OS`-inspired preemptive and cooperative
 multitasking kernel for the Commodore 64 with a RAM Expansion Unit (1700 /
 1764 / 1750 / Ultimate 64 / VICE `-reu`).
 
-Build OS programs with `--os` (which links `stdlib/link/c64-os.ld` and enables
-`--stack-interp`), or set `os: true` in a `wolin-build` YAML file:
+> **Current status (2026-12-17):**
+> - **Current graphical OS (`wolin.gui`):** built with `--os-gui-kernel` and
+>   `--os-gui-proc`. **No C64 KERNAL or BASIC ROM at runtime** (`$01 = $35`
+>   throughout), hardware IRQ at `$FFFE`, VIC Bank 3 320×200 hires, resident
+>   microkernel (`$0801-$5FFF`) plus standalone `gui_server.wproc` display
+>   server in REU Bank 5, and no-KERNAL IEC/JiffyDOS loading via the
+>   `c64-nokernal` bridge (`tools/c64-iec-bridge`). See
+>   `../docs/superpowers/specs/2026-12-17-hires-gui-os-design.md` and
+>   `../examples/gui_os/`.
+> - **Legacy/raw OS profiles (`--os`, `--os-kernel`, `--os-proc`,
+>   `--os-proc-hires`):** the original `wolin.os` single-image and
+>   process-window profiles. These remain supported and may optionally use
+>   KERNAL IRQ (`$01 = $36`) or KERNAL `LOAD`; KERNAL references in the
+>   "Phase 2" sections below describe those legacy profiles unless explicitly
+>   marked as the current GUI OS.
+
+Build legacy OS programs with `--os` (which links `stdlib/link/c64-os.ld` and
+enables `--stack-interp`), or set `os: true` in a `wolin-build` YAML file:
 
 ```yaml
 name: multitask_os.kt
@@ -67,7 +83,8 @@ full `$0002-$008F` region to LLVM-MOS and `$0090-$00FA` to the C64 KERNAL.
 - `osInit(reuBase: udword = 0x010000, useKernalIrq: bool = true, tickLatch: uword = DEFAULT_TICK_LATCH_PAL, quantum: ubyte = 2, turbo: bool = true): bool` —
   probes the REU at `reuBase` (must be 4 KiB aligned), initializes TCBs and
   ready queues, selects either KERNAL-compatible `$0314` (`$01 = $36`,
-  default) or all-RAM hardware `$FFFE` (`$01 = $35`) IRQ dispatch, and when
+  legacy default) or all-RAM hardware `$FFFE` (`$01 = $35`, always used by
+  `--os-gui-kernel`) IRQ dispatch, and when
   `turbo = true` enables Ultimate 64 48 MHz turbo mode (badlines disabled) by
   writing `TurboEnableWrite.MENU` (`$01`) to `$D030` and
   `TurboSpeedU64.MHZ_48 | TurboBadline.DISABLED` (`$8F`) to `$D031` (activates
@@ -98,18 +115,23 @@ full `$0002-$008F` region to LLVM-MOS and `$0090-$00FA` to the C64 KERNAL.
 
 ### Phase 2: resident kernel, `.wproc` processes, and hires UI
 
-- **Profiles:** `--os` (legacy single-image OS), `--os-kernel`
+- **Profiles:** legacy `--os` (single-image OS), legacy `--os-kernel`
   (`stdlib/link/c64-os-kernel.ld`: ZP `$0022-$004F`, RAM `$0801-$4FFF`, syscall
-  jump table at `$0900`, kernel text from `$0980`), `--os-proc`
+  jump table at `$0900`, kernel text from `$0980`), legacy `--os-proc`
   (`stdlib/link/c64-os-proc.ld`: ZP `$0050-$008F`, `.wproc` header at `$5000`,
-  code at `$5010`, window `$5000-$C7FF`), and `--os-proc-hires`
+  code at `$5010`, window `$5000-$C7FF`), and legacy `--os-proc-hires`
   (`stdlib/link/c64-os-proc-hires.ld`: adds VIC bank 2 screen `$8000-$83FF` and
-  bitmap `$A000-$BFFF`, flags bit 2). All enable `--stack-interp`.
+  bitmap `$A000-$BFFF`, flags bit 2). Current GUI profiles are
+  `--os-gui-kernel` (`stdlib/link/c64-gui-kernel.ld`, `$01 = $35`,
+  microkernel `$0801-$5FFF`, VIC Bank 3) and `--os-gui-proc`
+  (`stdlib/link/c64-gui-proc.ld`, header `$6000`, code `$6010`, window
+  `$6000-$BFFF`, flags bit 3). All enable `--stack-interp`.
 - **Resident system tasks** are linked into the kernel image with `procBank = 0`
   and switch only task-state slices (no code/data window swap). **Process tasks**
   live in a dedicated 64 KiB REU bank, are linked at fixed `$5000`, and switch
   by DMA-swapping their window + process ZP.
-- **Fixed syscall ABI (`$0900-$092D`):** `stdlib/wolin/os/syscalls.kt` declares
+- **Fixed syscall ABI (`$0900-$092D`, plus GUI vectors `$0930-$095D`):**
+  `stdlib/wolin/os/syscalls.kt` declares
   `sysYield`, `sysSleep`, `sysExit`, `sysTicks`, `sysCurrentTask`,
   `sysSpawnThread`, `sysSend`, `sysRecv(mboxId, out msg): bool`,
   `sysSemWait`, `sysSemSignal`, `sysPrintCh`, `sysGrowMem` (grow-only, max 120
@@ -118,23 +140,31 @@ full `$0002-$008F` region to LLVM-MOS and `$0090-$00FA` to the C64 KERNAL.
   A/X/Y/carry marshalling stubs; kernel helpers live in
   `stdlib/wolin/os/syscall_impl.kt`.
 - **Loader (`stdlib/wolin/os/loader.kt`):** `osAllocProcBank()` /
-  `osFreeProcBank(bank)` manage first-free REU banks `2..maxBank-1` (banks 0/1
-  reserved);   `osLoadProcessFromReu(bank, prio)` validates the 16-byte `"WP"`
-  header, seeds ZP mirror/color shadow/bss, and spawns the entry task;
-  `osLoadProcessFromFile(bank, nameAddr, nameLen, prio, dev)` loads a PRG
-  `.wproc` from disk via KERNAL LOAD, preserving an active process window and
-  rejecting truncated images. A bank is freed when its last thread exits
-  (`osTaskExit`).
-- **Hires UI:** a process holding display ownership and with at least 112
-  swapped pages calls `sysAllocHires()` to program VIC bank 2. Screen/bitmap
-  live in the process window and swap automatically; the 1 KiB color shadow at
-  process bank `+$0160` is saved/restored on foreground switches.
-- **`.wproc` file format:** 2-byte load address `$5000` followed by header at
-  `$5000` and code at `$5010`. Process images do not re-bank `$01` and discard
-  the C64 lowercase-constructor `.init.250`, so they work in both KERNAL-IRQ
-  and all-RAM IRQ modes.
+  `osFreeProcBank(bank)` manage first-free REU banks from `__osProcMinBank()`
+  upward (legacy: banks `2..maxBank-1`; GUI kernel: min bank `5`), with
+  banks 0/1 reserved; `osLoadProcessFromReu(bank, prio)` validates the 16-byte
+  `"WP"` header, seeds ZP mirror/color shadow/bss, and spawns the entry task.
+  Legacy `osLoadProcessFromFile(bank, nameAddr, nameLen, prio, dev)` loads a
+  PRG `.wproc` via **KERNAL LOAD** (temporarily maps `$01 = $36`); GUI kernels
+  instead use `wolin.gui.osLoadGuiProcessFromIec()` backed by the no-KERNAL
+  `c64-iec-bridge` and keep `$01 = $35` throughout. A bank is freed when its
+  last thread exits (`osTaskExit`).
+- **Legacy Hires UI (`--os-proc-hires`):** a process holding display ownership
+  and with at least 112 swapped pages calls `sysAllocHires()` to program VIC
+  bank 2. Screen/bitmap live in the process window and swap automatically; the
+  1 KiB color shadow at process bank `+$0160` is saved/restored on foreground
+  switches.
+- **Current GUI Hires UI (`--os-gui-kernel` / `--os-gui-proc`):** VIC Bank 3
+  screen/bitmap sprites are owned by the resident OS (`$C000/$E000`) and are
+  **never** part of the swapped process window; see the `wolin.gui` section
+  below.
+- **Legacy `.wproc` file format:** 2-byte load address `$5000` followed by
+  header at `$5000` and code at `$5010`. Process images do not re-bank `$01`
+  and discard the C64 lowercase-constructor `.init.250`, so they work in both
+  KERNAL-IRQ and all-RAM IRQ modes. Current GUI `.wproc` uses load address
+  `$6000`, header `$6000`, code `$6010` (see below).
 
-#### Phase 2 memory map
+#### Legacy Phase 2 memory map (`--os-kernel` / `--os-proc`, KERNAL-capable)
 
 ```
 $0002-$0021  rc0..rc31          per task (Bank 1 slot +$0100)
@@ -189,6 +219,13 @@ Loader validation: file/KERNAL load address `$5000`; `entryAddr >= $5010`;
 `$5010 <= zpDataLma` and `zpDataLma + zpDataSize <= loadEnd`; hires flag
 requires `memEnd >= $C000`; file image must be at least `loadEnd - $5000`
 bytes (truncated files rejected).
+
+> **GUI `.wproc` variant (`--os-gui-proc`):** same 16-byte header format, but
+> placed at `$6000` with code at `$6010`, window `$6000-$BFFF`, 122-byte
+> process ZP (`$0080-$00F9`), and `flags` bit 3 (`0x08`) set. Validation uses
+> the linker-provided `__osProcWindowBase/End` and `__osProcZpSize()`;
+> `osLoadProcessFromReu` enforces the bank floor `__osProcMinBank()` (Bank 5
+> in the GUI kernel).
 
 #### Loader API (`stdlib/wolin/os/loader.kt`)
 
@@ -247,23 +284,36 @@ helper call, so user code may keep live values in ZP across syscalls.
 - **`Mailbox`:** 16-entry `uword` ring buffer with `init()`, `count()`,
   `trySend(msg)`, `send(msg, timeout = 0)`, `tryRecv(var msg: uword^)`,
   `recv(var msg: uword^, timeout = 0)`, `recvBlocking(): uword`.
-- **KERNAL serialization:** `osKernalLock()`, `osKernalUnlock()`, and
-  `inline fun osWithKernal(body: () -> unit)`.
+- **Legacy KERNAL serialization:** `osKernalLock()`, `osKernalUnlock()`, and
+  `inline fun osWithKernal(body: () -> Unit)` (legacy profiles only; GUI
+  profiles do not map KERNAL ROM).
+- **GUI IEC serialization:** `guiIecMutex` inside `wolin.gui.iec_io` serializes
+  all `c64-iec-bridge` bus operations and applies the 1 MHz turbo guard.
+- **GUI staging lock:** `guiBatchMutex` (`sysGuiBatchLock/Unlock`) serializes
+  construction/submission of `guiSysBatchBuf`.
 
 ### Rules for multitasking programs
 
 1. **Never share stack pointers across tasks.** Because all tasks reuse
    `$C800-$CFFF`, never pass `addrOf(local)` to another task; share globals,
    C64 heap blocks (`own`/`Rc`/`heapAlloc`), or REU handles (`reuOwn`).
-2. **Serialize KERNAL & screen I/O with `osWithKernal { ... }`.** The C64
-   KERNAL (`chrout`, `print`, `printAt`, `getin`, IEC/Meatloaf) is not
-   reentrant.
-3. **Use `--os` (or `--stack-interp`)** when formatting `"${expr}"` strings
-   across tasks so interpolation buffers live on each task's soft stack instead
-   of shared static `.bss`.
-4. **Reserve the OS REU bank when combining `wolin.os` with `wolin/reu_heap.kt`.**
-   Call `reuHeapInit()` first (it probes REU banks for wraparound), reserve the
-   OS's 64 KiB bank in the shared BAM, and then call `osInit()`:
+2. **Legacy profiles: serialize KERNAL & screen I/O with `osWithKernal { ... }`.**
+   The C64 KERNAL (`chrout`, `print`, `printAt`, `getin`, IEC/Meatloaf) is not
+   reentrant. **Current GUI profiles (`--os-gui-*`) have no KERNAL ROM:** use
+   `wolin.gui.iec_io` (`guiIec*` / `osLoadGuiProcessFromIec`) for IEC/Meatloaf,
+   and never call KERNAL vectors.
+3. **Use `--os` / `--os-gui-*` (or `--stack-interp`)** when formatting
+   `"${expr}"` strings across tasks so interpolation buffers live on each task's
+   soft stack instead of shared static `.bss`.
+4. **GUI apps: serialize `guiSysBatchBuf` access.** `GuiWindow.open/draw/menuBar`
+   already use `sysGuiBatchLock/Unlock`; raw code writing `$0300-$04FF` must
+   bracket staging + RPC with the same pair to avoid cross-app batch crosstalk.
+5. **Reserve the OS REU bank when combining `wolin.os` with `wolin/reu_heap.kt`.**
+   Legacy `--os`: call `reuHeapInit()` first (it probes REU banks for
+   wraparound), reserve the OS's 64 KiB bank in the shared BAM, then call
+   `osInit()`. GUI profiles reserve Bank 0 (heap BAM/scratch), Bank 1 (task
+   slots), Banks 2..4 (12 window surfaces), Bank 5 (display server), and Banks
+   6+ for `.wproc` apps.
 
    ```kotlin
    reuHeapInit()
@@ -275,6 +325,136 @@ helper call, so user code may keep live values in ZP across syscalls.
    `reuRead`/`reuWrite` cache pin so tasks cannot starve the shared 8-slot REU
    cache.
 
+### Current no-KERNAL graphical OS (`wolin.gui`)
+
+The current graphical OS is built from `--os-gui-kernel` (resident microkernel)
+plus `--os-gui-proc` (standalone display server and user apps). It **never uses
+the C64 KERNAL or BASIC ROM**: `$01 = $35` from boot, hardware IRQ at `$FFFE`,
+no `$0314` vector, and no KERNAL `LOAD`/`CHROUT`.
+
+#### Architecture
+
+- **Resident microkernel (`kernel.prg`, `$0801-$5FFF`):**
+  `wolin.os` scheduler/switcher, 50 Hz Input Driver (`prio 6`, CIA1 keyboard
+  matrix + 1351 mouse + Joystick Port 2 fallback + ±1 LSB ADC jitter deadzone),
+  hardware Sprite 0/1 cursor, `GuiEvent` queues, GUI RPC bridge, kernel task/REU
+  snapshot syscalls, and no-KERNAL IEC service (`wolin.gui.iec_io`).
+- **Display Server (`gui_server.wproc`, REU Bank 5, `$6000-$BFFF`, `prio 5`):**
+  standalone `.wproc` owning window table/z-order, 8×8 cell-snapped windows,
+  title bars/close gadgets, Top Menu Bar + dropdowns, resident 864-byte
+  proportional/monospace font, 2D draw-batch engine, zero-copy REU→VIC span
+  compositor, and the server-owned `W -> Task Info` popup. Communicates with
+  the microkernel via synchronous RPC (`$02C4-$02CB` header + `$0300-$04FF`
+  staging buffer) and server syscalls `$0948-$0951`.
+- **GUI apps (`.wproc`, REU Banks 6+, `prio 1..3`):** linked with
+  `--os-gui-proc` at `$6000`, block in `guiWaitEvent(ev, timeout)` loops, and
+  use the client toolkit in `stdlib/wolin/gui/client/` (`GuiWindow`,
+  `DrawBatch`, `MenuBarBuilder`, `Label`, `Button`, `CheckBox`, `TextBox`,
+  `ListView`, `Canvas`). `TextBox` supports cursor `LEFT`/`RIGHT`, mid-string
+  insert, and `BACKSPACE`; Wolin `a"..."` ASCII literals, receiver lambdas,
+  and named-field struct constructors are used throughout.
+- **VIC Bank 3 hires (`$C000-$FFFF`):** screen matrix `$C000-$C3FF` (40×25
+  fg/bg cells), sprites `$C400-$C7FF`, bitmap `$E000-$FF3F`, vectors
+  `$FFFA-$FFFF`; VIC Bank 3 is outside every `.wproc` window, so process swaps
+  never touch or flicker the display.
+- **No-KERNAL IEC / Meatloaf (`tools/c64-iec-bridge`):** selectively adapted
+  from `c64-nokernal` as `libc64_iec_bridge.a` (JiffyDOS-aware). Serialized by
+  `guiIecMutex`; each IEC transfer temporarily drops Ultimate 64 turbo to
+  1 MHz with badlines enabled, then restores the caller's turbo setting.
+  Public helpers live in `stdlib/wolin/gui/iec_io.kt`: `guiIecInit`,
+  `guiIecAnyDevice`, `guiIecOpen/Read/Write/Close`, `guiIecCommand`,
+  `guiIecReadStatus`, `guiIecReadToReu`, `guiMeatloafFetchToReu`, and
+  `osLoadGuiProcessFromIec` (streams a PRG `.wproc` directly into a newly
+  allocated REU bank, preserving `$01 = $35` and the active `$6000-$BFFF`
+  process window).
+
+#### Current GUI memory map
+
+```text
+$0002-$0021  __rc0..__rc31       swapped per task (Bank 1 slot +$0100)
+$0022-$007F  Resident kernel/GUI ZP (94 B; .zp.data/.zp.bss/.zp.noinit)
+$0080-$00F9  Process ZP          swapped per process (122 B; bank +$0120)
+$00FB-$00FE  OsSwitchRuntime ZP  unswapped scratch
+$0100-$01FF  HW stack            active slice swapped per task
+$0200-$02A6  Input/cursor state  resident driver state
+$02A7-$02A8  OsSwitchRuntime tmp unswapped scratch
+$02B0-$02B5  Syscall args/results
+$02B8-$02BF  Client GuiEvent exchange buffer ($02D0-$02D7 server copy)
+$02C4-$02CB  Microkernel <-> Display Server RPC header
+$0300-$04FF  GUI staging buffer  512 B; guarded by guiBatchMutex
+$0500-$063F  GUI cell-row draw cache (320 B)
+$0640-$075F  Window titles        12 x 24 B
+$0760-$07DC  Dirty-cell bitmask   125 B (40x25 bits)
+$0801-$08FF  BASIC boot stub/init sets $01=$35 and turbo then jumps to kernel
+$0900-$092F  Kernel syscall vectors (16 x 3-byte JMP)
+$0930-$097F  GUI/IO syscall vectors (26 x 3-byte JMP slots; $0930-$095D used)
+$0980-$5FFF  Resident microkernel (~21.5 KiB)
+$6000-$BFFF  24 KiB process window (Bank 5 server, Banks 6+ apps)
+$C000-$C3FF  VIC Bank 3 screen matrix (40x25 color cells + sprite ptrs)
+$C400-$C7FF  VIC Bank 3 sprites (cursor, hourglass, I-beam)
+$C800-$CFFF  Active task soft stack (2 KiB, swapped)
+$D000-$DFFF  VIC-II / SID / CIA / REU / U64 turbo I/O
+$E000-$FF3F  VIC Bank 3 hires bitmap (320x200 direct R/W)
+$FFFA-$FFFF  Hardware NMI / RESET / IRQ ($FFFE = __osTickIrqHw)
+```
+
+GUI REU bank layout (window `winId` `0..11`, 12 windows max):
+
+```text
+Bank 0       scratch + reu_heap BAM
+Bank 1       16 x 4 KiB task context slots
+Banks 2..4   12 x 16 KiB window surfaces:
+               bank = 2 + (winId >> 2), base = (winId & 3) << 14
+               +$0000  client bitmap (cell-row layout)
+               +$2000  client color cells
+               +$2400  per-window menu data
+Bank 5       gui_server.wproc ($6000-$BFFF)
+Banks 6+     user GUI .wproc apps (24 KiB window + 122 B ZP mirror at +$0120)
+```
+
+#### GUI syscall ABI (`$0930-$095D`)
+
+| Vector | Declaration |
+|---|---|
+| `$0930` | `sysGuiCreateWindow(arg: uword^CPU.AX, flags: ubyte^CPU.Y): ubyte^CPU.A` |
+| `$0933` | `sysGuiDestroyWindow(winId: ubyte^CPU.A)` |
+| `$0936` | `sysGuiWaitEventRaw(timeout: uword^CPU.AX): bool` |
+| `$0939` | `sysGuiPollEventRaw(): bool` |
+| `$093C` | `sysGuiPostUserEvent(targetTid: ubyte^CPU.Y, param: uword^CPU.AX): bool` |
+| `$093F` | `sysGuiDraw(winId: ubyte^CPU.Y, len: uword^CPU.AX): bool` |
+| `$0942` | `sysGuiSetMenu(winId: ubyte^CPU.Y, len: uword^CPU.AX): bool` |
+| `$0945` | `sysGuiMeasureText(len: ubyte^CPU.A, style: ubyte^CPU.Y): uword^CPU.AX` |
+| `$0948` | `sysGuiServerWait(): ubyte^CPU.A` |
+| `$094B` | `sysGuiServerPopInput(): bool` |
+| `$094E` | `sysGuiServerReply()` |
+| `$0951` | `sysGuiServerPostApp(targetTid: ubyte^CPU.Y): bool` |
+| `$0954` | `sysGuiTaskInfo(taskId: ubyte^CPU.A): uword^CPU.AX` (`A=(prio<<4)|state`, `X=procBank`) |
+| `$0957` | `sysGuiMemInfo(kind: ubyte^CPU.A): uword^CPU.AX` (`0` total REU banks, `1` used proc banks, `2` free proc banks) |
+| `$095A` | `sysGuiBatchLock()` (locks resident `guiSysBatchBuf`) |
+| `$095D` | `sysGuiBatchUnlock()` |
+
+`GuiWindow.open()`, `draw()`, and `menuBar()` hold `sysGuiBatchLock` /
+`sysGuiBatchUnlock` around staging-buffer construction and the RPC. This is
+required because `$0300-$04FF` is shared by all preempting apps; without it one
+app can overwrite another's in-progress batch and flush mixed commands to its
+own window surface.
+
+#### Graphical OS examples & build
+
+- `sh examples/gui_os/build.sh` builds `kernel.prg`, `gui_server.prg`,
+  `app_hello.prg`, `app_clock.prg`, `app_notes.prg`, `app_calc.prg`, packs
+  `gui_os.reu` (Bank 5 server, Banks 6..9 fallback apps), and creates
+  `disk.d64` (`HELLO`, `CLOCK`, `NOTES`, `CALC`) when `c1541` is available.
+- Run in VICE with `-reu -reusize 1024 -reuimage examples/gui_os/gui_os.reu`
+  and either `-drive8type 1541 -drive8truedrive -8 examples/gui_os/disk.d64`
+  (disk-loaded apps without KERNAL) or instant REU-only boot; full commands are
+  in `examples/gui_os/README.md`.
+- See `../examples/gui_os/` for the desktop demo and
+  `../docs/superpowers/specs/2026-12-17-hires-gui-os-design.md` for design
+  rationale.
+
 See `../examples/multitask_os.kt` for a complete legacy `--os` 4-task C64
-screen demo, and `../examples/multiprocess_os/` for a resident kernel plus two
-disk-loaded `.wproc` processes communicating through `sysSend`/`sysRecv`.
+screen demo, `../examples/multiprocess_os/` for a resident legacy kernel plus
+two disk-loaded `.wproc` processes communicating through `sysSend`/`sysRecv`,
+and `../examples/gui_os/` for the current no-KERNAL 320×200 hires graphical OS
+desktop (microkernel + display server + disk-loaded apps).

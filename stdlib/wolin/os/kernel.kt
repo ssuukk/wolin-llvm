@@ -66,6 +66,11 @@ internal external fun __zpNoinitSize(): uword
 internal external fun __noinitStart(): uword
 internal external fun __noinitSize(): uword
 internal external fun __osStackTop(): uword
+internal external fun __osProcZpStart(): uword
+internal external fun __osProcZpSize(): uword
+internal external fun __osProcWindowBase(): uword
+internal external fun __osProcWindowEnd(): uword
+internal external fun __osProcMinBank(): uword
 
 // --- Hardware vectors and CPU registers ---
 
@@ -103,6 +108,7 @@ internal const val OS_HIGHEST_BIT: ubyte[256] = { i ->
 @zeropage internal var osActiveProcBank: ubyte = PROC_RESIDENT
 @zeropage internal var osActiveProcBaseHi: ubyte = 0
 @zeropage internal var osActiveProcPages: ubyte = 0
+@zeropage internal var osActiveZpBank: ubyte = PROC_RESIDENT
 
 // --- Switcher-shared TCB arrays (.bss, NEVER swapped!) ---
 
@@ -173,19 +179,29 @@ private var osStageBuf: ubyte[32]
 
 // --- Critical section & lock helpers ---
 
-fun osLock() {
+@section(".bss") private var osSavedBootIrq: bool = false
+
+noinline fun osLock() {
+    val wasMasked: bool = osIrqMask
     osIrqMask = true
+    if (osLockDepth == 0) {
+        osSavedBootIrq = wasMasked
+    }
     osLockDepth++
 }
 
-fun osUnlock() {
+noinline fun osUnlock() {
     if (osLockDepth > 0) {
         osLockDepth--
         if (osLockDepth == 0) {
-            if (osRunning && osReschedFlag != 0) {
-                osSwitchFromLocked()
+            if (osRunning) {
+                if (osReschedFlag != 0) {
+                    osSwitchFromLocked()
+                }
+                osIrqMask = false
+            } else {
+                osIrqMask = osSavedBootIrq
             }
-            osIrqMask = false
         }
     }
 }
@@ -194,6 +210,17 @@ inline fun osCritical(body: () -> unit) {
     osLock()
     defer { osUnlock() }
     body()
+}
+
+// Mask/unmask hardware IRQs without modifying osLockDepth. Used by resident
+// syscall helpers to guard shared $02B0-$02BF scratch across __rc save/restore
+// without interfering with osLock()/osUnlock() nesting depth.
+inline fun osIrqDisable() {
+    osIrqMask = true
+}
+
+inline fun osIrqEnable() {
+    osIrqMask = false
 }
 
 // Caller holds IRQs disabled (I = true) and osLockDepth >= 0.
@@ -209,7 +236,7 @@ internal noinline fun osSwitchFromLocked() {
 
 // --- Ready queue & wait queue internals (caller must hold IRQs disabled) ---
 
-internal fun osEnqueueReady(tid: ubyte) {
+internal noinline fun osEnqueueReady(tid: ubyte) {
     val p: ubyte = osTcbPrio[tid]
     osTcbState[tid] = TaskState.READY
     osTcbNext[tid] = TASK_NONE
@@ -224,7 +251,7 @@ internal fun osEnqueueReady(tid: ubyte) {
     }
 }
 
-internal fun osDequeueReady(prio: ubyte): ubyte {
+internal noinline fun osDequeueReady(prio: ubyte): ubyte {
     val tid: ubyte = osReadyHead[prio]
     if (tid == TASK_NONE) {
         return TASK_NONE
@@ -239,12 +266,12 @@ internal fun osDequeueReady(prio: ubyte): ubyte {
     return tid
 }
 
-internal fun osWaitQueueInit(var q: WaitQueue^) {
+fun osWaitQueueInit(var q: WaitQueue^) {
     q.head = TASK_NONE
     q.tail = TASK_NONE
 }
 
-internal fun osWaitQueuePush(qAddr: uword, tid: ubyte) {
+internal noinline fun osWaitQueuePush(qAddr: uword, tid: ubyte) {
     var q: WaitQueue^qAddr
     osTcbNext[tid] = TASK_NONE
     osTcbWaitQueue[tid] = qAddr
@@ -258,7 +285,7 @@ internal fun osWaitQueuePush(qAddr: uword, tid: ubyte) {
     }
 }
 
-internal fun osWaitQueuePop(qAddr: uword): ubyte {
+noinline fun osWaitQueuePop(qAddr: uword): ubyte {
     var q: WaitQueue^qAddr
     val tid: ubyte = q.head
     if (tid == TASK_NONE) {
@@ -274,7 +301,7 @@ internal fun osWaitQueuePop(qAddr: uword): ubyte {
     return tid
 }
 
-internal fun osWaitQueueRemove(qAddr: uword, target: ubyte) {
+internal noinline fun osWaitQueueRemove(qAddr: uword, target: ubyte) {
     if (qAddr == 0) {
         return
     }
@@ -302,7 +329,7 @@ internal fun osWaitQueueRemove(qAddr: uword, target: ubyte) {
 }
 
 // Recompute osNextWakeLo/Hi and osSleepPending across all timed tasks.
-internal fun osRecomputeNextWake() {
+internal noinline fun osRecomputeNextWake() {
     val now: uword = uword(osTicksHi, osTicksLo)
     var found: bool = false
     var bestRem: uword = 0xffff
@@ -339,7 +366,7 @@ internal fun osRecomputeNextWake() {
 
 // Block the current task on wait queue [qAddr] with optional [timeout] ticks
 // (0 = infinite wait). Caller must hold osLock(). Returns WaitResult.
-internal fun osBlockOnQueue(qAddr: uword, timeout: uword): ubyte {
+noinline fun osBlockOnQueue(qAddr: uword, timeout: uword): ubyte {
     val tid: ubyte = osCurTask
     osTcbState[tid] = TaskState.WAITING
     osTcbWaitResult[tid] = WaitResult.OK
@@ -359,7 +386,7 @@ internal fun osBlockOnQueue(qAddr: uword, timeout: uword): ubyte {
 
 // Wake a specific waiting task with WaitResult.OK. Caller holds IRQs disabled.
 // Returns true if the woken task has strictly higher priority than osCurTask.
-internal fun osWakeTask(tid: ubyte): bool {
+noinline fun osWakeTask(tid: ubyte): bool {
     if (osTcbHasTimeout[tid]) {
         osTcbHasTimeout[tid] = false
         osRecomputeNextWake()
@@ -424,7 +451,7 @@ internal noinline fun osSchedule() {
 
 // --- Display ownership and hires UI ---
 
-private fun osSaveColorToBank(bank: ubyte) {
+private noinline fun osSaveColorToBank(bank: ubyte) {
     var off: uword = 0
     while (off < 1024) {
         var i: ubyte = 0
@@ -441,7 +468,7 @@ private fun osSaveColorToBank(bank: ubyte) {
     }
 }
 
-private fun osRestoreColorFromBank(bank: ubyte) {
+private noinline fun osRestoreColorFromBank(bank: ubyte) {
     var off: uword = 0
     while (off < 1024) {
         swapIn(
@@ -509,9 +536,10 @@ internal fun osReleaseDisplay() {
 
 internal fun osAllocHires(): bool {
     if (osDisplayOwner != osCurTask) return false
-    if (osActiveProcBank == PROC_RESIDENT) return false
-    if (osActiveProcPages < OS_HIRES_MIN_PAGES) return false
-    osHiresOwnerBank = osActiveProcBank
+    val curBank: ubyte = osTcbProcBank[osCurTask]
+    if (curBank == PROC_RESIDENT) return false
+    if (osTcbProcPages[osCurTask] < OS_HIRES_MIN_PAGES) return false
+    osHiresOwnerBank = curBank
     osHiresEnabled = true
     if (!osHiresShown) {
         osRestoreColorFromBank(osHiresOwnerBank)
@@ -571,6 +599,7 @@ fun osInit(
     osActiveProcBank = PROC_RESIDENT
     osActiveProcBaseHi = 0
     osActiveProcPages = 0
+    osActiveZpBank = PROC_RESIDENT
     osDisplayOwner = TASK_NONE
     osHiresEnabled = false
     osHiresShown = false
@@ -652,7 +681,7 @@ fun osInit(
 
 // Allocate a free TCB, synthesize its initial HW stack + __rc0..__rc31 frame in
 // REU, and mark it READY. Returns task ID (0..15) or TASK_NONE (0xFF) on failure.
-fun osSpawn(entryAddr: uword, arg: uword = 0, prio: ubyte = 1): ubyte {
+noinline fun osSpawn(entryAddr: uword, arg: uword = 0, prio: ubyte = 1): ubyte {
     if (!osInitialized) {
         return TASK_NONE
     }
@@ -771,7 +800,7 @@ fun osYield() {
     __osSoftSwitch()
 }
 
-fun osSleep(ticks: uword) {
+noinline fun osSleep(ticks: uword) {
     if (ticks == 0) {
         osYield()
         return
@@ -813,6 +842,9 @@ fun osTaskExit() {
             osActiveProcBaseHi = 0
             osActiveProcPages = 0
         }
+        if (last && osActiveZpBank == bank) {
+            osActiveZpBank = PROC_RESIDENT
+        }
     }
     osLockDepth = 0
     __osSoftSwitch()
@@ -835,6 +867,11 @@ fun osCurrentTask(): ubyte {
     return osCurTask
 }
 
+fun osTaskIsFree(tid: ubyte): bool {
+    if (tid >= MAX_TASKS) return true
+    return osTcbState[tid] == TaskState.FREE
+}
+
 // Start 256-byte REU block index of the OS task-slot region (default 256 = Bank 1).
 fun osReuStartBlock(): uword {
     return (osReuBaseAddr shr 8).toUword()
@@ -843,7 +880,7 @@ fun osReuStartBlock(): uword {
 // Associate task [tid] with a REU-backed process RAM window `[baseHi<<8 .. +pages<<8)`
 // mirrored in REU bank [procBank] (0 = PROC_RESIDENT, no window swap).
 // Prepared hook for Phase 2 REU-swapped executable processes and overlays.
-private fun osProcDetectMaxBank(): uword {
+private noinline fun osProcDetectMaxBank(): uword {
     osProcProbeWord = 0x5a5a
     swapOut(addrOf(osProcProbeWord), 0x000000, 2)
     var testBank: uword = 2
@@ -862,7 +899,7 @@ private fun osProcDetectMaxBank(): uword {
     return detected
 }
 
-internal fun osProcFindSlot(bank: ubyte): ubyte {
+internal noinline fun osProcFindSlot(bank: ubyte): ubyte {
     if (bank == 0) return TASK_NONE
     var i: ubyte = 0
     while (i < MAX_PROCS) {
@@ -892,7 +929,7 @@ internal fun osProcAllocBank(): ubyte {
     }
     var chosen: ubyte = 0
     if (slot != TASK_NONE) {
-        var b: uword = 2
+        var b: uword = __osProcMinBank()
         while (b < osProcMaxBank) {
             val bankId: ubyte = b.toUbyte()
             if (!osProcBankInUse(bankId)) {

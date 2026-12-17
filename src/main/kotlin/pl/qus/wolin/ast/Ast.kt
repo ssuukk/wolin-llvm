@@ -379,7 +379,11 @@ sealed interface Ast {
      * An interpolated string: literal byte runs and expressions, in source
      * order. A literal-only string stays a [StringLit].
      */
-    data class StringTemplate(val parts: List<Part>, override var type: WolinType) : Expr {
+    data class StringTemplate(
+        val parts: List<Part>,
+        override var type: WolinType,
+        val ascii: Boolean = false,
+    ) : Expr {
         sealed interface Part : Ast
         data class Literal(val bytes: ByteArray) : Part
         data class Value(val expr: Expr) : Part
@@ -402,7 +406,7 @@ sealed interface Ast {
         override var type: WolinType,
     ) : Expr
     data class Call(
-        val callee: Expr,
+        var callee: Expr,
         val args: List<Expr>,
         override var type: WolinType,
         val line: Int? = null,
@@ -438,6 +442,16 @@ sealed interface Ast {
         var defaultOwnerPrefix: String = ""
         /** Parameter names of the declaration that owns [defaultArgs], for resolving earlier-parameter references. */
         var defaultParamNames: List<String> = emptyList()
+        /** Non-null when this call invokes a receiver-lambda inline parameter (`recv.body(...)` or `body(recv, ...)`). */
+        var receiverLambdaName: String? = null
+        /** The receiver expression passed as `this` to [receiverLambdaName]. */
+        var receiverLambdaReceiver: Expr? = null
+        /** True when [receiverLambdaReceiver] came from `args[0]` (`body(recv, ...)`) rather than `callee.receiver` (`recv.body(...)`). */
+        var receiverLambdaArg0: Boolean = false
+        /** Non-null when this call is a struct constructor initializer (`StructName(x = 1, ...)`). */
+        var resolvedStructCtor: StructDecl? = null
+        /** Resolved `(field, expr)` pairs for [resolvedStructCtor], in evaluation order. */
+        var structFieldInits: List<Pair<GlobalDecl, Expr>> = emptyList()
     }
     /** `this` inside an impl method: the receiver's storage. */
     data class ThisRef(override var type: WolinType) : Expr

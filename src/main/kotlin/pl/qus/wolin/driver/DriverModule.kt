@@ -4,6 +4,7 @@ import pl.qus.wolin.ir.InterpRuntime
 import pl.qus.wolin.ir.IrBuilder
 import pl.qus.wolin.ir.IrType
 import pl.qus.wolin.ir.IrValue
+import pl.qus.wolin.ir.GuiSyscallRuntime
 import pl.qus.wolin.ir.OsSwitchRuntime
 import pl.qus.wolin.ir.OsSyscallRuntime
 
@@ -96,22 +97,53 @@ class DriverModule(private val b: IrBuilder) {
             if ("wolin.os.kernel.__osStackTop" in externals) {
                 add(linkerSymGetter("wolin.os.kernel.__osStackTop", "__stack"))
             }
+            if ("wolin.os.kernel.__osProcZpStart" in externals) {
+                add(linkerSymGetter("wolin.os.kernel.__osProcZpStart", "__os_proc_zp_start"))
+            }
+            if ("wolin.os.kernel.__osProcZpSize" in externals) {
+                add(linkerSymGetter("wolin.os.kernel.__osProcZpSize", "__os_proc_zp_size"))
+            }
+            if ("wolin.os.kernel.__osProcWindowBase" in externals) {
+                add(linkerSymGetter("wolin.os.kernel.__osProcWindowBase", "__os_proc_window_base"))
+            }
+            if ("wolin.os.kernel.__osProcWindowEnd" in externals) {
+                add(linkerSymGetter("wolin.os.kernel.__osProcWindowEnd", "__os_proc_window_end"))
+            }
+            if ("wolin.os.kernel.__osProcMinBank" in externals) {
+                add(linkerSymGetter("wolin.os.kernel.__osProcMinBank", "__os_proc_min_bank"))
+            }
         }.joinToString("\n\n")
         val hasOsSwitch = OsSwitchRuntime.TRIGGER_SYMBOL in externals
         val hasOsSyscalls = OsSyscallRuntime.TRIGGER_SYMBOL in externals
+        val hasGuiSyscalls = GuiSyscallRuntime.TRIGGER_SYMBOL in externals
+        val extraUsed = buildList {
+            if (hasOsSyscalls) addAll(OsSyscallRuntime.usedSymbols())
+            if (hasGuiSyscalls) addAll(GuiSyscallRuntime.usedSymbols())
+        }
         val osSwitchRuntime = if (hasOsSwitch) {
-            OsSwitchRuntime.emit(if (hasOsSyscalls) OsSyscallRuntime.usedSymbols() else emptyList())
+            OsSwitchRuntime.emit(extraUsed)
         } else {
             ""
         }
         val osSyscallRuntime = if (hasOsSyscalls) {
-            OsSyscallRuntime.emit(includeUsed = !hasOsSwitch)
+            OsSyscallRuntime.emit(includeUsed = !hasOsSwitch && !hasGuiSyscalls)
+        } else {
+            ""
+        }
+        val guiSyscallRuntime = if (hasGuiSyscalls) {
+            GuiSyscallRuntime.emit(includeUsed = !hasOsSwitch && !hasOsSyscalls)
+        } else {
+            ""
+        }
+        val combinedSyscallUsed = if (!hasOsSwitch && hasOsSyscalls && hasGuiSyscalls) {
+            val usedList = extraUsed.joinToString(",\n") { "  ptr @\"$it\"" }
+            "@llvm.used = appending global [${extraUsed.size} x ptr] [\n$usedList\n], section \"llvm.metadata\""
         } else {
             ""
         }
         val body = listOf(
-            runtime, linkerIntrinsics, osSwitchRuntime, osSyscallRuntime,
-            declares.joinToString("\n"), b.render(),
+            runtime, linkerIntrinsics, osSwitchRuntime, osSyscallRuntime, guiSyscallRuntime,
+            combinedSyscallUsed, declares.joinToString("\n"), b.render(),
         )
             .filter { it.isNotEmpty() }
             .joinToString("\n\n")

@@ -49,8 +49,8 @@ SECTIONS {
     INCLUDE rodata.ld
     INCLUDE zp-data.ld
     INCLUDE data.ld
-    . = ALIGN(., 2);
     __proc_load_end = .;
+    . = ALIGN(., 2);
 
     INCLUDE zp-bss.ld
     .zp (NOLOAD) : {

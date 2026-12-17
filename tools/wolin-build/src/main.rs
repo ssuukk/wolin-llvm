@@ -113,6 +113,8 @@ fn run(config_path: &Path) -> Result<PathBuf, String> {
         config.os_kernel,
         config.os_proc,
         config.os_proc_hires,
+        config.os_gui_kernel,
+        config.os_gui_proc,
         config.stack_interp,
         &inputs,
         &output,

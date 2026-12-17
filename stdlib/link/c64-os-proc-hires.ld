@@ -48,8 +48,8 @@ SECTIONS {
     INCLUDE rodata.ld
     INCLUDE zp-data.ld
     INCLUDE data.ld
-    . = ALIGN(., 2);
     __proc_load_end = .;
+    . = ALIGN(., 2);
     ASSERT(__proc_load_end <= 0x8000, "hires process code/data exceeds $7FFF")
     __hires_screen_start = 0x8000;
     __hires_screen_end = 0x8400;

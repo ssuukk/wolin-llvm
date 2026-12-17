@@ -10,7 +10,7 @@ import c64.reu.*
 // and spawns the entry task with the process bank attached.
 
 @section(".bss") private var osLoadHdr: ubyte[16]
-@section(".bss") private var osLoadStage: ubyte[64]
+@section(".bss") private var osLoadStage: ubyte[128]
 @section(".bss") private var osLoadZero: ubyte = 0
 /** Last osLoadProcessFrom* failure: 0 ok, 1 bank, 2 KERNAL, 3 size, 4 header, 5 truncated, 6 spawn. */
 @section(".bss") var osLoadLastError: ubyte = 0
@@ -24,7 +24,6 @@ private fun kLoad^0xffd5(
     out endAddr: uword^CPU.XY
 ): bool
 
-private var osFileWindow: ubyte[uword]^0x5000
 private var osFileCpuPort: ubyte^0x0001
 private var osFileSavedP: ubyte^0x02b6
 
@@ -59,8 +58,13 @@ private fun osValidateHeader(): bool {
     if (osLoadHdr[0] != 0x57 || osLoadHdr[1] != 0x50) return false
     if (osLoadHdr[2] != 1) return false
     val flags: ubyte = osLoadHdr[3]
-    if ((flags & 0xf8) != 0) return false
+    if ((flags & 0xf0) != 0) return false
     if (osLoadHdr[14] != 0 || osLoadHdr[15] != 0) return false
+
+    val winBase: uword = __osProcWindowBase()
+    val winEnd: uword = __osProcWindowEnd()
+    val codeBase: uword = winBase + 0x0010
+    val maxZp: uword = __osProcZpSize()
 
     val entry: uword = hdrU16(4)
     val loadEnd: uword = hdrU16(6)
@@ -69,15 +73,15 @@ private fun osValidateHeader(): bool {
     val zpDataSize: ubyte = osLoadHdr[12]
     val zpBssSize: ubyte = osLoadHdr[13]
 
-    if (loadEnd < 0x5010) return false
+    if (loadEnd < codeBase) return false
     if (loadEnd > memEnd) return false
-    if (memEnd > 0xc800) return false
-    if (entry < 0x5010 || entry >= memEnd) return false
+    if (memEnd > winEnd) return false
+    if (entry < codeBase || entry >= memEnd) return false
 
     val zpTotal: uword = zpDataSize.toUword() + zpBssSize.toUword()
-    if (zpTotal > 64) return false
+    if (zpTotal > maxZp) return false
     if (zpDataSize > 0) {
-        if (zpDataLma < 0x5010) return false
+        if (zpDataLma < codeBase) return false
         if (zpDataLma + zpDataSize.toUword() > loadEnd) return false
     }
     if ((flags & 0x04) != 0 && memEnd < 0xc000) return false
@@ -92,8 +96,11 @@ private fun osSeedProcess(
     zpDataSize: ubyte
 ) {
     val bankWord: uword = bank.toUword()
-    // Zero the full 64-byte process ZP mirror, then copy zpData initializers.
-    reuZeroRange(bank, 0x0120, 64)
+    val zpSize: uword = __osProcZpSize()
+    // Zero the full process ZP mirror, then copy zpData initializers.
+    if (zpSize > 0) {
+        reuZeroRange(bank, 0x0120, zpSize)
+    }
     if (zpDataSize > 0) {
         swapIn(
             addrOf(osLoadStage),
@@ -106,8 +113,10 @@ private fun osSeedProcess(
             zpDataSize.toUword()
         )
     }
-    // Clear the 1 KiB hires color shadow.
-    reuZeroRange(bank, 0x0160, 1024)
+    // Clear the legacy 1 KiB hires color shadow when it does not overlap process ZP.
+    if (zpSize <= 64) {
+        reuZeroRange(bank, 0x0160, 1024)
+    }
     // Clear window .bss/.noinit between loadEnd and memEnd.
     if (memEnd > loadEnd) {
         reuZeroRange(bank, loadEnd, memEnd - loadEnd)
@@ -121,14 +130,15 @@ private fun osSpawnLoadedProcess(
     entryAddr: uword,
     memEnd: uword
 ): ubyte {
-    val pagesWord: uword = ((memEnd - OS_PROC_WINDOW_BASE) + 0xff) shr 8
+    val winBase: uword = __osProcWindowBase()
+    val pagesWord: uword = ((memEnd - winBase) + 0xff) shr 8
     val pages: ubyte = pagesWord.toUbyte()
     val tid: ubyte = osSpawn(entryAddr, 0, prio)
     if (tid == TASK_NONE) {
         return TASK_NONE
     }
     osTcbProcBank[tid] = bank
-    osTcbProcBaseHi[tid] = 0x50
+    osTcbProcBaseHi[tid] = winBase.hi
     osTcbProcPages[tid] = pages
     osProcThreads[slot] = 1
     return tid
@@ -136,7 +146,7 @@ private fun osSpawnLoadedProcess(
 
 fun osLoadProcessFromReu(bank: ubyte, prio: ubyte): ubyte {
     osLoadLastError = 0
-    if (bank < 2) {
+    if (bank < __osProcMinBank().toUbyte()) {
         osLoadLastError = 1
         return TASK_NONE
     }
@@ -148,7 +158,7 @@ fun osLoadProcessFromReu(bank: ubyte, prio: ubyte): ubyte {
         return TASK_NONE
     }
     val bankWord: uword = bank.toUword()
-    swapIn(addrOf(osLoadHdr), udword(bankWord, 0x5000), 16)
+    swapIn(addrOf(osLoadHdr), udword(bankWord, __osProcWindowBase()), 16)
     if (!osValidateHeader()) {
         osLoadLastError = 4
         osUnlock()
@@ -168,10 +178,11 @@ fun osLoadProcessFromReu(bank: ubyte, prio: ubyte): ubyte {
     return tid
 }
 
-private fun osCopyFileHdr() {
+private fun osCopyFileHdr(winBase: uword) {
+    var hdrWin: ubyte[16]^winBase
     var i: ubyte = 0
     while (i < 16) {
-        osLoadHdr[i] = osFileWindow[i]
+        osLoadHdr[i] = hdrWin[i]
         i++
     }
 }
@@ -182,12 +193,14 @@ private fun osFileStashActive(
     activePages: ubyte
 ) {
     if (activeBank == PROC_RESIDENT) return
-    // Process ZP mirror ($0050-$008F -> bank:$0120).
-    swapOut(
-        uword(0x00, 0x50),
-        udword(activeBank.toUword(), 0x0120),
-        64
-    )
+    val zpSize: uword = __osProcZpSize()
+    if (zpSize > 0) {
+        swapOut(
+            __osProcZpStart(),
+            udword(activeBank.toUword(), 0x0120),
+            zpSize
+        )
+    }
     if (activePages != 0) {
         swapOut(
             uword(activeBase, 0x00),
@@ -203,11 +216,14 @@ private fun osFileRestoreActive(
     activePages: ubyte
 ) {
     if (activeBank == PROC_RESIDENT) return
-    swapIn(
-        uword(0x00, 0x50),
-        udword(activeBank.toUword(), 0x0120),
-        64
-    )
+    val zpSize: uword = __osProcZpSize()
+    if (zpSize > 0) {
+        swapIn(
+            __osProcZpStart(),
+            udword(activeBank.toUword(), 0x0120),
+            zpSize
+        )
+    }
     if (activePages != 0) {
         swapIn(
             uword(activeBase, 0x00),
@@ -237,7 +253,7 @@ fun osLoadProcessFromFile(
     dev: ubyte = 8
 ): ubyte {
     osLoadLastError = 0
-    if (bank < 2) {
+    if (bank < __osProcMinBank().toUbyte()) {
         osLoadLastError = 1
         return TASK_NONE
     }
@@ -248,6 +264,8 @@ fun osLoadProcessFromFile(
         osUnlock()
         return TASK_NONE
     }
+    val winBase: uword = __osProcWindowBase()
+    val winEnd: uword = __osProcWindowEnd()
     val activeBank: ubyte = osActiveProcBank
     val activeBase: ubyte = osActiveProcBaseHi
     val activePages: ubyte = osActiveProcPages
@@ -259,7 +277,7 @@ fun osLoadProcessFromFile(
     kSetlfs(1, dev, 0)
     kSetnam(nameLen, nameAddr)
     var fileEnd: uword = 0
-    val kernalErr: bool = kLoad(0, uword(0x50, 0x00), fileEnd)
+    val kernalErr: bool = kLoad(0, winBase, fileEnd)
     osFileCpuPort = oldPort
 
     if (kernalErr) {
@@ -268,14 +286,14 @@ fun osLoadProcessFromFile(
         osUnlock()
         return TASK_NONE
     }
-    // PRG load with SA=0 lands the image at $5000 and returns end+1 in XY.
-    if (fileEnd > 0xc800) {
+    // PRG load with SA=0 lands the image at winBase and returns end+1 in XY.
+    if (fileEnd > winEnd) {
         osLoadLastError = 3
         osFileRestoreActive(activeBank, activeBase, activePages)
         osUnlock()
         return TASK_NONE
     }
-    osCopyFileHdr()
+    osCopyFileHdr(winBase)
     if (!osValidateHeader()) {
         osLoadLastError = 4
         osFileRestoreActive(activeBank, activeBase, activePages)
@@ -295,11 +313,11 @@ fun osLoadProcessFromFile(
         return TASK_NONE
     }
 
-    // Copy the loaded image into the process bank at +$4000.
+    // Copy the loaded image into the process bank at +winBase.
     swapOut(
-        OS_PROC_WINDOW_BASE,
-        udword(bank.toUword(), 0x5000),
-        loadEnd - OS_PROC_WINDOW_BASE
+        winBase,
+        udword(bank.toUword(), winBase),
+        loadEnd - winBase
     )
     osSeedProcess(bank, loadEnd, memEnd, zpDataLma, zpDataSize)
     osFileRestoreActive(activeBank, activeBase, activePages)

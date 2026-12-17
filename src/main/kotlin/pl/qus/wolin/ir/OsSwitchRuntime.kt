@@ -262,22 +262,19 @@ object OsSwitchRuntime {
             "  lda #\$3f",
             "  sta \$df0a",
             "",
-            // 0. Process RAM window swap (Phase 2 hook): skipped in ~12 cycles when
-            //    incoming procBank == osActiveProcBank (all resident threads share 0).
+            // 0a. Process-private ZP swap (64..122 B): swapped whenever incoming
+            //     task's procBank != osActiveZpBank so resident tasks remain isolated
+            //     from process ZP.
             "  ldy \"wolin.os.kernel.osCurTask\"",
             "  lda \"wolin.os.kernel.osTcbProcBank\",y",
-            "  cmp \"wolin.os.kernel.osActiveProcBank\"",
-            "  bne .Los_proc_changed",
-            "  jmp .Los_proc_done",
-            ".Los_proc_changed:",
-            "  lda \"wolin.os.kernel.osActiveProcBank\"",
-            "  beq .Los_proc_fetch",
-            // STASH process-private ZP ($0050-$008F -> procBank:$0120), skip when
-            // the linked profile has no process ZP window (__os_proc_zp_size == 0).
+            "  cmp \"wolin.os.kernel.osActiveZpBank\"",
+            "  beq .Los_zp_done",
             "  lda #<(__os_proc_zp_size)",
             "  ora #>(__os_proc_zp_size)",
-            "  beq .Los_proc_stash_zp_done",
-            "  lda #\$50",
+            "  beq .Los_zp_update_only",
+            "  lda \"wolin.os.kernel.osActiveZpBank\"",
+            "  beq .Los_zp_fetch",
+            "  lda #<(__os_proc_zp_start)",
             "  sta \$df02",
             "  lda #\$00",
             "  sta \$df03",
@@ -285,7 +282,7 @@ object OsSwitchRuntime {
             "  sta \$df04",
             "  lda #\$01",
             "  sta \$df05",
-            "  lda \"wolin.os.kernel.osActiveProcBank\"",
+            "  lda \"wolin.os.kernel.osActiveZpBank\"",
             "  sta \$df06",
             "  lda #<(__os_proc_zp_size)",
             "  sta \$df07",
@@ -293,7 +290,50 @@ object OsSwitchRuntime {
             "  sta \$df08",
             "  lda #\$90",
             "  sta \$df01",
-            ".Los_proc_stash_zp_done:",
+            ".Los_zp_fetch:",
+            "  ldy \"wolin.os.kernel.osCurTask\"",
+            "  lda \"wolin.os.kernel.osTcbProcBank\",y",
+            "  sta \"wolin.os.kernel.osActiveZpBank\"",
+            "  beq .Los_zp_done",
+            "  lda #<(__os_proc_zp_start)",
+            "  sta \$df02",
+            "  lda #\$00",
+            "  sta \$df03",
+            "  lda #\$20",
+            "  sta \$df04",
+            "  lda #\$01",
+            "  sta \$df05",
+            "  lda \"wolin.os.kernel.osActiveZpBank\"",
+            "  sta \$df06",
+            "  lda #<(__os_proc_zp_size)",
+            "  sta \$df07",
+            "  lda #>(__os_proc_zp_size)",
+            "  sta \$df08",
+            "  lda #\$91",
+            "  sta \$df01",
+            "  jmp .Los_zp_done",
+            ".Los_zp_update_only:",
+            "  ldy \"wolin.os.kernel.osCurTask\"",
+            "  lda \"wolin.os.kernel.osTcbProcBank\",y",
+            "  sta \"wolin.os.kernel.osActiveZpBank\"",
+            ".Los_zp_done:",
+            "",
+            // 0b. Lazy process RAM window swap: resident tasks (procBank == 0) never
+            //     touch the process RAM window (except legacy hires foreground switches
+            //     where osHiresEnabled != 0), so leave osActiveProcBank lazily mapped!
+            "  ldy \"wolin.os.kernel.osCurTask\"",
+            "  lda \"wolin.os.kernel.osTcbProcBank\",y",
+            "  bne .Los_proc_chk_same",
+            "  lda \"wolin.os.kernel.osHiresEnabled\"",
+            "  beq .Los_proc_done",
+            "  lda #\$00",
+            ".Los_proc_chk_same:",
+            "  cmp \"wolin.os.kernel.osActiveProcBank\"",
+            "  bne .Los_proc_changed",
+            "  jmp .Los_proc_done",
+            ".Los_proc_changed:",
+            "  lda \"wolin.os.kernel.osActiveProcBank\"",
+            "  beq .Los_proc_fetch",
             "  ldx \"wolin.os.kernel.osActiveProcPages\"",
             "  beq .Los_proc_fetch",
             "  lda #\$00",
@@ -318,27 +358,6 @@ object OsSwitchRuntime {
             "  sta \"wolin.os.kernel.osActiveProcPages\"",
             "  lda \"wolin.os.kernel.osActiveProcBank\"",
             "  beq .Los_proc_done",
-            // FETCH process-private ZP (procBank:$0120 -> $0050-$008F).
-            "  lda #<(__os_proc_zp_size)",
-            "  ora #>(__os_proc_zp_size)",
-            "  beq .Los_proc_fetch_zp_done",
-            "  lda #\$50",
-            "  sta \$df02",
-            "  lda #\$00",
-            "  sta \$df03",
-            "  lda #\$20",
-            "  sta \$df04",
-            "  lda #\$01",
-            "  sta \$df05",
-            "  lda \"wolin.os.kernel.osActiveProcBank\"",
-            "  sta \$df06",
-            "  lda #<(__os_proc_zp_size)",
-            "  sta \$df07",
-            "  lda #>(__os_proc_zp_size)",
-            "  sta \$df08",
-            "  lda #\$91",
-            "  sta \$df01",
-            ".Los_proc_fetch_zp_done:",
             "  ldx \"wolin.os.kernel.osActiveProcPages\"",
             "  beq .Los_proc_done",
             "  lda #\$00",
@@ -524,13 +543,15 @@ object OsSwitchRuntime {
             @"wolin.os.kernel.osActiveProcBank" = external global i8
             @"wolin.os.kernel.osActiveProcBaseHi" = external global i8
             @"wolin.os.kernel.osActiveProcPages" = external global i8
+            @"wolin.os.kernel.osActiveZpBank" = external global i8
+            @"wolin.os.kernel.osHiresEnabled" = external global i8
             @"wolin.os.kernel.osTcbHwSp" = external global [16 x i8]
             @"wolin.os.kernel.osTcbReuHi" = external global [16 x i8]
             @"wolin.os.kernel.osTcbReuBank" = external global [16 x i8]
             @"wolin.os.kernel.osTcbProcBank" = external global [16 x i8]
             @"wolin.os.kernel.osTcbProcBaseHi" = external global [16 x i8]
             @"wolin.os.kernel.osTcbProcPages" = external global [16 x i8]
-            @llvm.used = appending global [${20 + extraUsed.size} x ptr] [
+            @llvm.used = appending global [${22 + extraUsed.size} x ptr] [
               ptr @"wolin.os.kernel.osSchedule$",
               ptr @"wolin.os.kernel.osPanic${'$'}u8",
               ptr @"wolin.os.kernel.osCurTask",
@@ -545,6 +566,8 @@ object OsSwitchRuntime {
               ptr @"wolin.os.kernel.osActiveProcBank",
               ptr @"wolin.os.kernel.osActiveProcBaseHi",
               ptr @"wolin.os.kernel.osActiveProcPages",
+              ptr @"wolin.os.kernel.osActiveZpBank",
+              ptr @"wolin.os.kernel.osHiresEnabled",
               ptr @"wolin.os.kernel.osTcbHwSp",
               ptr @"wolin.os.kernel.osTcbReuHi",
               ptr @"wolin.os.kernel.osTcbReuBank",

@@ -64,9 +64,13 @@ class GlobalInitEmitter(
             // whether the storage is a module global or a fixed address.
             if (g.type.kind == TypeKind.STRUCT) {
                 val decl = structOf(g.type)
-                if (expr.structNeedsInitialisation(decl)) {
+                val volatile = isFixed(g) || g.isVolatile
+                if (g.init != null || expr.structNeedsInitialisation(decl)) {
                     val base = storageBase(g, mangledName)
-                    expr.emitStructDefaults(base, decl, volatile = isFixed(g) || g.isVolatile)
+                    if (expr.structNeedsInitialisation(decl)) {
+                        expr.emitStructDefaults(base, decl, volatile = volatile)
+                    }
+                    g.init?.let { init -> expr.emitStructCtorInit(init, base, decl, volatile = volatile) }
                 }
                 continue
             }

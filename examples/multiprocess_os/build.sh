@@ -26,8 +26,8 @@ cd "$ROOT"
 cd examples/multiprocess_os
 rm -f disk.d64
 c1541 -format "mp,01" d64 disk.d64
-c1541 -attach disk.d64 -write app_a.prg APPA
-c1541 -attach disk.d64 -write app_b.prg APPB
+c1541 -attach disk.d64 -write app_a.prg appa
+c1541 -attach disk.d64 -write app_b.prg appb
 
 echo "Built kernel.prg, app_a.prg, app_b.prg, disk.d64"
 echo "Run: x64sc -reu -reusize 512 -autostartprgmode 1 -8 disk.d64 -autostart kernel.prg"

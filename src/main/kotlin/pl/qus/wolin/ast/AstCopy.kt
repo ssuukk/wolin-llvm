@@ -88,6 +88,7 @@ private fun copyType(t: WolinType, typeMap: Map<String, WolinType> = emptyMap())
     isSlice = t.isSlice,
     typeParamName = t.typeParamName,
     paramModes = t.paramModes.toList(),
+    receiverType = t.receiverType?.let { substituteType(it, typeMap) },
 )
 
 private fun copyEntry(e: WhenEntry, typeMap: Map<String, WolinType>, replaceThis: String? = null): WhenEntry = WhenEntry(
@@ -152,6 +153,7 @@ private fun copyExpr(e: Expr, typeMap: Map<String, WolinType>, replaceThis: Stri
             }
         },
         type = substituteType(e.type, typeMap),
+        ascii = e.ascii,
     )
     is VarRef -> VarRef(e.name, substituteType(e.type, typeMap))
     is UnaryOp -> UnaryOp(e.op, copyExpr(e.operand, typeMap, replaceThis), substituteType(e.type, typeMap), e.prefix)

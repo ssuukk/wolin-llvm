@@ -62,44 +62,61 @@ object OsSyscallRuntime {
         asmLines += ".globl \"wolin.os.syscall_impl.__osSyscallTable\""
         asmLines += "\"wolin.os.syscall_impl.__osSyscallTable\":"
         asmLines += "  rts"
+        asmLines += ".Los_sys_enter:"
+        asmLines += "  sta \$02c2"
+        asmLines += "  stx \$02c3"
+        asmLines += "  ldx #\$1f"
+        asmLines += ".Los_sys_save:"
+        asmLines += "  lda \$0002,x"
+        asmLines += "  pha"
+        asmLines += "  dex"
+        asmLines += "  bpl .Los_sys_save"
+        asmLines += "  jsr .Los_sys_indirect"
+        asmLines += "  ldx #\$00"
+        asmLines += ".Los_sys_restore:"
+        asmLines += "  pla"
+        asmLines += "  sta \$0002,x"
+        asmLines += "  inx"
+        asmLines += "  cpx #\$20"
+        asmLines += "  bne .Los_sys_restore"
+        asmLines += "  rts"
+        asmLines += ".Los_sys_indirect:"
+        asmLines += "  jmp (\$02c2)"
         for (e in ENTRIES) {
             asmLines += ""
             asmLines += ".Los_sys_${e.name}:"
+            // Mask IRQs (SEI preserves A/X/Y) while shared $02B0-$02B5 /
+            // $02C2-$02C3 scratch is live across __rc save/restore. Helpers
+            // re-enable IRQs before blocking and mask them again before writing
+            // return scratch; CLI below preserves A/X/Y and Carry.
+            asmLines += "  sei"
             asmLines += "  sta \$02b0"
             asmLines += "  stx \$02b1"
             asmLines += "  sty \$02b2"
-            // Fixed-address calls are opaque to LLVM's register allocator, so
-            // preserve all 32 imaginary registers ($0002-$0021) on this task's
-            // hardware stack across the Wolin helper call.
-            asmLines += "  ldx #\$1f"
-            asmLines += ".Los_sys_${e.name}_save:"
-            asmLines += "  lda \$0002,x"
-            asmLines += "  pha"
-            asmLines += "  dex"
-            asmLines += "  bpl .Los_sys_${e.name}_save"
-            asmLines += "  jsr \"${helperSymbol(e.helper)}\""
-            asmLines += "  ldx #\$00"
-            asmLines += ".Los_sys_${e.name}_restore:"
-            asmLines += "  pla"
-            asmLines += "  sta \$0002,x"
-            asmLines += "  inx"
-            asmLines += "  cpx #\$20"
-            asmLines += "  bne .Los_sys_${e.name}_restore"
+            asmLines += "  lda #<(\"${helperSymbol(e.helper)}\")"
+            asmLines += "  ldx #>(\"${helperSymbol(e.helper)}\")"
+            asmLines += "  jsr .Los_sys_enter"
             when (e.result) {
-                Result.VOID -> asmLines += "  rts"
+                Result.VOID -> {
+                    asmLines += "  cli"
+                    asmLines += "  rts"
+                }
                 Result.UBYTE -> {
                     asmLines += "  lda \$02b3"
                     asmLines += "  ldx \$02b4"
+                    asmLines += "  cli"
                     asmLines += "  rts"
                 }
                 Result.UWORD -> {
                     asmLines += "  lda \$02b3"
                     asmLines += "  ldx \$02b4"
+                    asmLines += "  cli"
                     asmLines += "  rts"
                 }
                 Result.BOOL -> {
                     asmLines += "  lda \$02b5"
                     asmLines += "  lsr a"
+                    asmLines += "  cli"
                     asmLines += "  rts"
                 }
                 Result.AX_BOOL -> {
@@ -107,6 +124,7 @@ object OsSyscallRuntime {
                     asmLines += "  lsr a"
                     asmLines += "  lda \$02b3"
                     asmLines += "  ldx \$02b4"
+                    asmLines += "  cli"
                     asmLines += "  rts"
                 }
             }

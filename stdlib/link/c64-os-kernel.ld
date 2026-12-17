@@ -24,7 +24,11 @@ __rc0 = __basic_zp_start;
 INCLUDE imag-regs.ld
 
 __basic_zp_size = __basic_zp_end - __basic_zp_start;
+__os_proc_zp_start = 0x0050;
 __os_proc_zp_size = 0x0040;
+__os_proc_window_base = 0x5000;
+__os_proc_window_end = 0xC800;
+__os_proc_min_bank = 2;
 __kernel_syscalls_start = 0x0900;
 __kernel_text_start = 0x0980;
 

@@ -56,6 +56,8 @@ class TypeChecker {
     private var currentThisType: WolinType? = null
     /** True inside an extension function where `this` is read-only (`val`). */
     private var currentThisIsVal: Boolean = false
+    /** True inside a receiver lambda (`T.() -> R`), enabling implicit `this.` method/extension calls. */
+    private var inReceiverLambda: Boolean = false
     /** The `impl` block whose method body is currently being checked. */
     private var currentImpl: ImplDecl? = null
 
@@ -1213,7 +1215,7 @@ class TypeChecker {
         }
         fileScope.impls.forEach { impl ->
             impl.methods.forEach { method ->
-                method.params.forEach { resolveType(it.type) }
+                method.params.forEach { resolveType(it.type, allowViewParams = method.isInline) }
                 method.retType?.let { resolveType(it) }
             }
         }
@@ -1502,7 +1504,7 @@ class TypeChecker {
             throw SemaException("Abstract method ${method.name} cannot be inline or noinline")
         }
         method.params.forEach { param ->
-            resolveType(param.type)
+            resolveType(param.type, allowViewParams = method.isInline)
             rejectOwningArraySignature(param.type)
             validateOwnFunctionType(param.type, allow = method.isInline)
             validateParamModifiers(param, allowOutNonStruct = false)
@@ -2207,6 +2209,10 @@ class TypeChecker {
                 if (!allowViewParams && type.paramModes.any { it.isView }) {
                     throw SemaException("Borrowed view parameter T^ is only supported on inline fun parameters", line)
                 }
+                if (!allowViewParams && type.receiverType != null) {
+                    throw SemaException("Function type with receiver is only supported on inline fun parameters", line)
+                }
+                type.receiverType?.let { resolveType(it, line, false) }
                 type.params.forEach { resolveType(it, line, false) }
                 type.retType?.let { ret ->
                     resolveType(ret, line, false)
@@ -2540,6 +2546,8 @@ class TypeChecker {
             } else if (ini is FunctionLit && declared?.kind == TypeKind.ARRAY) {
                 checkArrayGenerator(ini, declared, global.line)
                 declared
+            } else if (ini is Call && isStructConstructorCall(ini)) {
+                checkStructConstructorInit(ini, isGlobal = true)
             } else checkExpr(ini, declared)
         }
         if (declared != null && initType != null && !sameType(initType, declared)) {
@@ -2584,6 +2592,8 @@ class TypeChecker {
         }
         if (type.kind == TypeKind.ARRAY && type.elementType?.kind == TypeKind.STRUCT) {
             // Field values were folded individually; a struct array has no ConstValue.
+        } else if (type.kind == TypeKind.STRUCT && global.init is Call && (global.init as Call).resolvedStructCtor != null) {
+            // Field values checked individually; struct global is initialized by GlobalInitEmitter.
         } else if (global.init is FunctionLit && type.kind == TypeKind.ARRAY) {
             global.constValue = ConstEvaluator.evaluateArray(global.init as FunctionLit, type, constSoFar)
         } else if (global.init != null && type.kind != TypeKind.TRAIT) {
@@ -2748,6 +2758,9 @@ class TypeChecker {
             if (param.type.kind == TypeKind.FUNCTION && param.type.paramModes.any { it.isView } && !fn.isInline) {
                 throw SemaException("Borrowed view parameter T^ is only supported on inline fun parameters")
             }
+            if (param.type.kind == TypeKind.FUNCTION && param.type.receiverType != null && !fn.isInline) {
+                throw SemaException("Function type with receiver is only supported on inline fun parameters")
+            }
         }
         fn.typeParams.forEach { name ->
             val bound = fn.typeBounds[name] ?: return@forEach
@@ -2779,6 +2792,7 @@ class TypeChecker {
                 isSlice = arg.isSlice,
                 typeParamName = arg.typeParamName,
                 paramModes = arg.paramModes,
+                receiverType = arg.receiverType,
             )
             resolveType(copy, line)
             copy
@@ -3084,7 +3098,7 @@ class TypeChecker {
         val struct = structTypes[ownerName]
             ?: throw SemaException("Unknown struct $ownerName")
         fn.params.forEach { param ->
-            resolveType(param.type)
+            resolveType(param.type, allowViewParams = fn.isInline)
             rejectOwningArraySignature(param.type)
             validateOwnFunctionType(param.type, allow = fn.isInline)
             validateParamModifiers(param, allowOutNonStruct = false)
@@ -3432,6 +3446,8 @@ class TypeChecker {
                     } else if (ini is StringLit && declared?.kind == TypeKind.ARRAY && !declared.isSlice) {
                         stmt.init = checkArrayInit(ini, declared)
                         declared
+                    } else if (ini is Call && isStructConstructorCall(ini)) {
+                        checkStructConstructorInit(ini, isGlobal = false)
                     } else checkExpr(ini, declared)
                 }
                 if (declared != null && initType != null) {
@@ -5461,6 +5477,30 @@ class TypeChecker {
             if (receiverType.isManagedType) {
                 borrowedOwnerRoot(callee.receiver)?.let(ownership::borrow)
             }
+            // Receiver-lambda invocation: `recv.body(args...)` where `body` is an inline
+            // parameter of function type `R.(...) -> T`.
+            val recvLambdaSym = scope.lookup(callee.name) as? Symbol.DataSymbol
+            if (recvLambdaSym != null &&
+                recvLambdaSym.type.kind == TypeKind.FUNCTION &&
+                recvLambdaSym.type.receiverType != null
+            ) {
+                if (expr.argNames.any { it != null }) {
+                    throw SemaException("Named arguments are not allowed on function-value calls", expr.line)
+                }
+                if (expr.typeArgs.isNotEmpty()) {
+                    throw SemaException("Function value ${callee.name} does not take type arguments", expr.line)
+                }
+                val expectedRecv = recvLambdaSym.type.receiverType
+                if (!isAssignable(receiverType, expectedRecv)) {
+                    throw SemaException("Receiver $receiverType is not assignable to $expectedRecv for ${callee.name}", expr.line)
+                }
+                checkFunctionValueArgs(expr, callee.name, recvLambdaSym.type, expr.args)
+                expr.receiverLambdaName = callee.name
+                expr.receiverLambdaReceiver = callee.receiver
+                expr.receiverLambdaArg0 = false
+                expr.type = recvLambdaSym.type.retType ?: Types.unit
+                return expr.type
+            }
             if (expr.typeArgs.isNotEmpty()) {
                 tryResolveExtensionCall(expr, callee, receiverType)?.let { return it }
             }
@@ -5550,6 +5590,18 @@ class TypeChecker {
             expr.resolvedMethod = binding.decl
             expr.methodPrefix = binding.prefix
             recordCallEdge(binding.decl)
+            if (isHigherOrderInlineFun(binding.decl)) {
+                if (binding.decl in visitingInlineHigherOrder) {
+                    throw SemaException("Higher-order inline method ${binding.decl.name} cannot be recursive")
+                }
+                currentCheckingFun?.let { caller ->
+                    inlineCallEdges.getOrPut(caller) {
+                        java.util.Collections.newSetFromMap(IdentityHashMap())
+                    }.add(binding.decl)
+                }
+                expr.inlinedCallee = binding.decl
+                expr.inlinedCalleePrefix = binding.prefix
+            }
             expr.type = binding.decl.retType ?: Types.unit
             return expr.type
         }
@@ -5558,6 +5610,12 @@ class TypeChecker {
         }
         if (callee.name == "defer") {
             throw SemaException("defer cannot be used as an expression", expr.line)
+        }
+        if (inReceiverLambda && currentThisType != null && scope.lookup(callee.name) == null) {
+            if (hasImplicitReceiverCallable(currentThisType!!, callee.name, expr.typeArgs)) {
+                expr.callee = MemberAccess(ThisRef(currentThisType!!), callee.name, Types.unit)
+                return checkCallArguments(expr, expected)
+            }
         }
         val symbol = lookup(callee.name)
         if (symbol == null) {
@@ -5670,57 +5728,29 @@ class TypeChecker {
                     }
                     resolved[callee] = symbol
                     callee.type = symbol.type
-                    val params = symbol.type.params
-                    if (params.size != expr.args.size) {
-                        throw SemaException(
-                            "Function ${callee.name} expects ${params.size} arguments " +
-                                "but got ${expr.args.size}"
-                        )
-                    }
-                    expr.args.forEachIndexed { index, argument ->
-                        val paramType = params[index]
-                        val paramMode = symbol.type.paramModes.getOrNull(index)
-                        val isViewArg = paramMode?.isView == true
-                        val argumentType = checkExpr(
-                            argument,
-                            paramType,
-                            allowStruct = isViewArg || paramType.kind == TypeKind.STRUCT || paramType.kind == TypeKind.TRAIT,
-                        )
-                        if (!assignableTo(argumentType, paramType)) {
+                    val expectedRecv = symbol.type.receiverType
+                    if (expectedRecv != null) {
+                        // Direct receiver-lambda invocation form: `body(receiver, args...)`.
+                        val expectedTotal = symbol.type.params.size + 1
+                        if (expr.args.size != expectedTotal) {
                             throw SemaException(
-                                "Attempt reassign $paramType $argumentType"
+                                "Function ${callee.name} expects $expectedTotal arguments " +
+                                    "(receiver + ${symbol.type.params.size}) but got ${expr.args.size}"
                             )
                         }
-                        if (!isViewArg && paramType.isSlice && isVolatileSliceSource(argument)) {
-                            throw SemaException(
-                                "Cannot pass volatile array to non-volatile slice parameter"
-                            )
+                        val recvArg = expr.args[0]
+                        val recvType = checkExpr(recvArg, expectedRecv, allowStruct = true)
+                        if (!isAssignable(recvType, expectedRecv)) {
+                            throw SemaException("Attempt reassign $expectedRecv $recvType")
                         }
-                        if (paramType.isOwnerType) {
-                            validateOwnMoveSource(argument)
-                            moveOwnValue(argument)
-                        } else if (paramType.isRcType) {
-                            validateRcSource(argument)
-                        }
-                        if (isViewArg && !paramMode!!.isReadOnly) {
-                            val valRoot = valRootOf(argument)
-                            if (valRoot != null) {
-                                throw SemaException("Cannot pass val $valRoot to mutable var view parameter")
-                            }
-                            if (argument is ThisRef && currentThisIsVal) {
-                                throw SemaException("Cannot pass val this to mutable var view parameter")
-                            }
-                            if (argument is VarRef) {
-                                val argSym = resolved[argument] as? Symbol.DataSymbol
-                                if (argSym?.isReadOnlyElements == true) {
-                                    throw SemaException("Cannot pass read-only view ${argument.name} to mutable var view parameter")
-                                }
-                            }
-                        }
+                        checkFunctionValueArgs(expr, callee.name, symbol.type, expr.args.drop(1))
+                        expr.receiverLambdaName = callee.name
+                        expr.receiverLambdaReceiver = recvArg
+                        expr.receiverLambdaArg0 = true
+                        expr.type = symbol.type.retType ?: Types.unit
+                        return expr.type
                     }
-                    expr.argTraitTargets = params.mapIndexed { index, pType ->
-                        coercedTraitTarget(expr.args[index].type, pType)
-                    }
+                    checkFunctionValueArgs(expr, callee.name, symbol.type, expr.args)
                     expr.type = symbol.type.retType ?: Types.unit
                     return expr.type
                 }
@@ -6909,10 +6939,21 @@ class TypeChecker {
         val outerThis = currentThis
         val outerThisType = currentThisType
         val outerThisIsVal = currentThisIsVal
-        if (!isInlined) {
+        val outerInReceiverLambda = inReceiverLambda
+        val lambdaRecvType = expected?.receiverType
+        if (lambdaRecvType != null && !isInlined) {
+            throw SemaException("Receiver lambda is only supported on inline fun parameters")
+        }
+        if (lambdaRecvType != null) {
+            currentThisType = lambdaRecvType
+            currentThis = receiverStructDecl(lambdaRecvType)
+            currentThisIsVal = false
+            inReceiverLambda = true
+        } else if (!isInlined) {
             currentThis = null
             currentThisType = null
             currentThisIsVal = false
+            inReceiverLambda = false
         }
         val outerReturnType = currentReturnType
         val hasViewParams = expected?.paramModes?.any { it.isView } == true
@@ -6984,6 +7025,7 @@ class TypeChecker {
             currentThis = outerThis
             currentThisType = outerThisType
             currentThisIsVal = outerThisIsVal
+            inReceiverLambda = outerInReceiverLambda
             currentReturnType = outerReturnType
         }
         if (ctx != null) {
@@ -7007,8 +7049,155 @@ class TypeChecker {
             params = paramTypes,
             retType = retType,
             paramModes = expected?.paramModes.orEmpty(),
+            receiverType = lambdaRecvType,
         )
         return expr.type
+    }
+
+    private fun isStructConstructorCall(call: Call): Boolean {
+        val callee = call.callee as? VarRef ?: return false
+        return lookup(callee.name) is Symbol.StructSymbol
+    }
+
+    private fun checkStructConstructorInit(call: Call, isGlobal: Boolean): WolinType {
+        val callee = call.callee as VarRef
+        val sym = lookup(callee.name) as Symbol.StructSymbol
+        val decl = sym.decl
+        if (call.typeArgs.isNotEmpty()) {
+            throw SemaException("Struct ${decl.name} does not take type arguments", call.line)
+        }
+        if (call.trailingLambdaCount > 0) {
+            throw SemaException("Struct ${decl.name} constructor does not accept trailing lambdas", call.line)
+        }
+        val assigned = mutableSetOf<String>()
+        val fieldInits = mutableListOf<Pair<GlobalDecl, Expr>>()
+        var seenNamed = false
+        call.args.forEachIndexed { idx, arg ->
+            val argName = call.argNames.getOrNull(idx)
+            val field = if (argName != null) {
+                seenNamed = true
+                decl.fields.firstOrNull { it.name == argName }
+                    ?: throw SemaException("Struct ${decl.name} has no field $argName", call.line)
+            } else {
+                if (seenNamed) {
+                    throw SemaException("Positional argument cannot follow a named argument", call.line)
+                }
+                if (idx >= decl.fields.size) {
+                    throw SemaException(
+                        "Struct ${decl.name} has ${decl.fields.size} fields but got ${call.args.size} arguments",
+                        call.line,
+                    )
+                }
+                decl.fields[idx]
+            }
+            if (!assigned.add(field.name)) {
+                throw SemaException("Duplicate field initializer '${field.name}' for struct ${decl.name}", call.line)
+            }
+            requireFieldVisible(field, decl)
+            val checkedExpr: Expr = when {
+                arg is Call && isStructConstructorCall(arg) -> {
+                    val nestedType = checkStructConstructorInit(arg, isGlobal)
+                    if (!sameType(nestedType, field.type)) {
+                        throw SemaException("Attempt reassign ${field.type} $nestedType", call.line)
+                    }
+                    arg
+                }
+                arg is Ast.ArrayLiteral && field.type.kind == TypeKind.ARRAY && !field.type.isSlice -> {
+                    checkArrayInit(arg, field.type)
+                }
+                arg is StringLit && field.type.kind == TypeKind.ARRAY && !field.type.isSlice -> {
+                    checkArrayInit(arg, field.type)
+                }
+                else -> {
+                    val argType = checkExpr(arg, field.type)
+                    if (!assignableTo(argType, field.type)) {
+                        throw SemaException("Attempt reassign ${field.type} $argType", call.line)
+                    }
+                    if (field.type.isOwnerType) {
+                        validateOwnMoveSource(arg)
+                        moveOwnValue(arg)
+                    } else if (field.type.isRcType) {
+                        validateRcSource(arg)
+                    }
+                    if (isGlobal && arg !is StringLit && !isConstantExpr(arg)) {
+                        throw SemaException("Global struct field '${field.name}' initialiser must be a constant expression", call.line)
+                    }
+                    arg
+                }
+            }
+            fieldInits += field to checkedExpr
+        }
+        val structType = Types.struct(decl.name)
+        resolved[callee] = sym
+        call.resolvedStructCtor = decl
+        call.structFieldInits = fieldInits
+        call.type = structType
+        return structType
+    }
+
+    private fun hasImplicitReceiverCallable(receiverType: WolinType, name: String, typeArgs: List<WolinType>): Boolean {
+        if (receiverType.kind == TypeKind.TRAIT) {
+            val trait = traitTypes[receiverType.traitName]
+            if (trait != null && trait.effectiveMethods.any { it.name == name }) return true
+        }
+        val owner = receiverStructDecl(receiverType)
+        if (owner != null) {
+            val cands = methodsByStruct[owner]?.get(name)
+            if (cands != null && cands.any { isVisibleFrom(it.decl.visibility, structScopes[owner], currentFile) }) {
+                return true
+            }
+        }
+        return hasMatchingExtension(name, receiverType, typeArgs)
+    }
+
+    private fun checkFunctionValueArgs(expr: Call, name: String, fnType: WolinType, valueArgs: List<Expr>) {
+        val params = fnType.params
+        if (params.size != valueArgs.size) {
+            throw SemaException(
+                "Function $name expects ${params.size} arguments " +
+                    "but got ${valueArgs.size}"
+            )
+        }
+        valueArgs.forEachIndexed { index, argument ->
+            val paramType = params[index]
+            val paramMode = fnType.paramModes.getOrNull(index)
+            val isViewArg = paramMode?.isView == true
+            val argumentType = checkExpr(
+                argument,
+                paramType,
+                allowStruct = isViewArg || paramType.kind == TypeKind.STRUCT || paramType.kind == TypeKind.TRAIT,
+            )
+            if (!assignableTo(argumentType, paramType)) {
+                throw SemaException("Attempt reassign $paramType $argumentType")
+            }
+            if (!isViewArg && paramType.isSlice && isVolatileSliceSource(argument)) {
+                throw SemaException("Cannot pass volatile array to non-volatile slice parameter")
+            }
+            if (paramType.isOwnerType) {
+                validateOwnMoveSource(argument)
+                moveOwnValue(argument)
+            } else if (paramType.isRcType) {
+                validateRcSource(argument)
+            }
+            if (isViewArg && !paramMode!!.isReadOnly) {
+                val valRoot = valRootOf(argument)
+                if (valRoot != null) {
+                    throw SemaException("Cannot pass val $valRoot to mutable var view parameter")
+                }
+                if (argument is ThisRef && currentThisIsVal) {
+                    throw SemaException("Cannot pass val this to mutable var view parameter")
+                }
+                if (argument is VarRef) {
+                    val argSym = resolved[argument] as? Symbol.DataSymbol
+                    if (argSym?.isReadOnlyElements == true) {
+                        throw SemaException("Cannot pass read-only view ${argument.name} to mutable var view parameter")
+                    }
+                }
+            }
+        }
+        expr.argTraitTargets = params.mapIndexed { index, pType ->
+            coercedTraitTarget(valueArgs[index].type, pType)
+        }
     }
 
     private fun recordCapture(sym: Symbol.DataSymbol, name: String) {
