@@ -1,0 +1,118 @@
+package pl.qus.wolin.sema
+
+import org.junit.jupiter.api.Test
+import pl.qus.wolin.driver.runCli
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlin.io.path.readBytes
+import kotlin.io.path.writeText
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+/**
+ * Phase 5 Task 5.1 verification: compiles a multi-widget `--os-gui-proc` app
+ * using the declarative `wolin.gui` client toolkit (`GuiWindow`, `DrawBatch`,
+ * `MenuBarBuilder`, `Label`, `Button`, `CheckBox`, `TextBox`, `ListView`,
+ * `Canvas`, `a"..."` ASCII literals & templates, receiver lambdas, and struct
+ * constructors) and verifies compact `.wproc` code size (< 6 KiB).
+ */
+class GuiClientCompileTest {
+
+    @Test fun `multi-widget gui client wproc compiles cleanly under 6 KiB`() {
+        val dir = Files.createTempDirectory("wolinc-gui-client-test")
+        val stdlib = Path.of("stdlib")
+        val appSrc = dir.resolve("widget_demo.kt")
+        appSrc.writeText(
+            """
+            package demo.widgets
+
+            import wolin.gui.*
+            import wolin.os.*
+
+            var clicks: ubyte = 0
+            var win = GuiWindow()
+            var titleLbl = Label(x = 8, y = 4, text = a"Widget Demo", style = FontStyle.BOLD)
+            var btn = Button(
+                x = 8, y = 26, w = 72, h = 14,
+                label = a"Click Me",
+                labelOffX = 12,
+                cellFgBg = (GuiColor.BLACK shl 4) | GuiColor.LIGHT_GRAY
+            )
+            var chk = CheckBox(x = 88, y = 28, label = a"Turbo")
+            var txt = TextBox(x = 8, y = 46, w = 136, maxLen = 20)
+            var list = ListView(x = 8, y = 64, w = 136, visibleRows = 3)
+            var canvas = Canvas(x = 8, y = 98, w = 136, h = 24)
+
+            private fun redraw() {
+                win.draw {
+                    clear(guiColor(GuiColor.WHITE, GuiColor.BLUE))
+                    titleLbl.draw(this)
+                    text(8, 14, a"Clicks: ${'$'}clicks")
+                    btn.draw(this)
+                    chk.draw(this)
+                    txt.draw(this)
+                    list.draw(this)
+                    canvas.draw(this)
+                }
+            }
+
+            fun main() {
+                list.addItem(a"CLOCK")
+                list.addItem(a"NOTES")
+                list.addItem(a"CALC")
+
+                win.open(
+                    col = 4, row = 2, wCols = 20, hRows = 17,
+                    title = a"Controls",
+                    fgBg = guiColor(GuiColor.WHITE, GuiColor.BLUE),
+                    chrome = guiColor(GuiColor.BLACK, GuiColor.CYAN)
+                )
+                win.menuBar {
+                    menu(a"File") {
+                        item(1, a"Reset")
+                        item(2, a"Close")
+                    }
+                }
+                redraw()
+
+                win.eventLoop {
+                    var dirty: bool = false
+                    if (btn.clicked(this)) {
+                        if (clicks < 99) clicks++ else clicks = 0
+                        dirty = true
+                    } else if (chk.onEvent(this) || txt.onEvent(this) || list.onEvent(this)) {
+                        dirty = true
+                    } else if (isMenu(1)) {
+                        clicks = 0
+                        txt.clear()
+                        dirty = true
+                    } else if (isMenu(2) || isClose()) {
+                        win.close()
+                    }
+                    if (dirty && win.running) {
+                        redraw()
+                    }
+                }
+                sysExit()
+                while (true) {}
+            }
+            """.trimIndent(),
+        )
+        val outPrg = dir.resolve("widget_demo.prg")
+        val rc = runCli(
+            listOf(
+                "--os-gui-proc",
+                "-o", outPrg.toString(),
+                stdlib.resolve("wolin/os/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/client/batch.kt").toString(),
+                stdlib.resolve("wolin/gui/client/widget.kt").toString(),
+                stdlib.resolve("wolin/gui/client/controls.kt").toString(),
+                appSrc.toString(),
+            ),
+        )
+        assertEquals(0, rc, "widget_demo.wproc should compile cleanly")
+        val size = outPrg.readBytes().size
+        assertTrue(size in 100 until 6144, "multi-widget .wproc should be compact (< 6 KiB), got $size bytes")
+    }
+}

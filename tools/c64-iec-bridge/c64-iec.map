@@ -1,0 +1,10 @@
+# Symbol map linking stdlib/wolin/gui/iec_io.kt external functions to
+# tools/c64-iec-bridge/libc64_iec_bridge.a (adapted from c64-nokernal).
+wolin.gui.iec_io.__iecInit = iec_init
+wolin.gui.iec_io.__iecAnyDevice = iec_any_device
+wolin.gui.iec_io.__iecOpen = iec_open
+wolin.gui.iec_io.__iecClose = iec_close
+wolin.gui.iec_io.__iecWrite = iec_write
+wolin.gui.iec_io.__iecRead = iec_read
+wolin.gui.iec_io.__iecLastStatus = iec_last_status
+wolin.gui.iec_io.__iecLastEof = iec_last_eof
