@@ -67,6 +67,7 @@ x64sc -speed 400 -reu -reusize 1024 -reuimage examples/gui_os/gui_os.reu \
 - **Try:**
   - Drag any of the 4 windows (`Wolin OS`, `Clock`, `Notes`, `Calc`) by its title bar — watch zero color clash and instant REU re-reveal.
   - Click between windows — watch the Top Menu Bar switch automatically (`File` / `Clock` / `Edit` / `Calc`).
-  - Click `"W"` or any app menu on Row 0 to open dropdown menus. `"W"` -> `"Task Info"` opens the built-in Task Manager / REU memory popup (task states & priorities, window count, REU banks used/free); close it via its `[×]` gadget or `"W"` -> `"Close Win"`.
+  - Click `"W"` or any app menu on Row 0 to open dropdown menus. `"W"` -> `"Task Info"` opens the built-in Task Manager / REU memory popup (task states & priorities, window count, REU banks used/free) and refreshes it every 3 seconds; close it via its `[×]` gadget or `"W"` -> `"Close Win"`.
+  - `"W"` -> `"Launcher"` opens the demo launcher: selecting `Hello`, `Clock`, `Notes`, or `Calculator` raises the running demo window, or relaunches it from its REU bank (Banks 6–9) if it was closed.
   - Click `"Click Me"` / `"Beep"` in `Wolin OS`, watch `Clock` tick every second, type in `Notes` (use CRSR left/right to move the cursor and edit in the middle), and compute sums in `Calc`.
   - Click `[×]` on any title bar to close a window.

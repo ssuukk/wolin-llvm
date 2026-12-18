@@ -343,9 +343,10 @@ no `$0314` vector, and no KERNAL `LOAD`/`CHROUT`.
   standalone `.wproc` owning window table/z-order, 8×8 cell-snapped windows,
   title bars/close gadgets, Top Menu Bar + dropdowns, resident 864-byte
   proportional/monospace font, 2D draw-batch engine, zero-copy REU→VIC span
-  compositor, and the server-owned `W -> Task Info` popup. Communicates with
-  the microkernel via synchronous RPC (`$02C4-$02CB` header + `$0300-$04FF`
-  staging buffer) and server syscalls `$0948-$0951`.
+  compositor, the server-owned `W -> Task Info` popup (auto-refreshes every
+  3 s), and the `W -> Launcher` popup. Communicates with the microkernel via
+  synchronous RPC (`$02C4-$02CB` header + `$0300-$04FF` staging buffer) and
+  server syscalls `$0948-$0951`.
 - **GUI apps (`.wproc`, REU Banks 6+, `prio 1..3`):** linked with
   `--os-gui-proc` at `$6000`, block in `guiWaitEvent(ev, timeout)` loops, and
   use the client toolkit in `stdlib/wolin/gui/client/` (`GuiWindow`,

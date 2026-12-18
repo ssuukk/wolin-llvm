@@ -27,10 +27,12 @@ const val GUI_MENU_MAX_ITEMS: ubyte = 8
 // Built-in System Menu ("W") definition:
 //   id 1: "About"
 //   id 3: "Task Info" (opens the server-owned task/memory popup)
+//   id 4: "Launcher" (opens the server-owned demo launcher window)
 //   id 2: "Close Win"
 private const val SYS_MENU_TITLE: ubyte[1] = [0x57] // "W"
 private const val SYS_ITEM0: ubyte[5] = [0x41, 0x62, 0x6f, 0x75, 0x74] // "About"
 private const val SYS_ITEM_TASKS: ubyte[9] = [0x54, 0x61, 0x73, 0x6b, 0x20, 0x49, 0x6e, 0x66, 0x6f] // "Task Info"
+private const val SYS_ITEM_LAUNCHER: ubyte[8] = [0x4c, 0x61, 0x75, 0x6e, 0x63, 0x68, 0x65, 0x72] // "Launcher"
 private const val SYS_ITEM1: ubyte[9] = [0x43, 0x6c, 0x6f, 0x73, 0x65, 0x20, 0x57, 0x69, 0x6e] // "Close Win"
 
 @section(".bss") internal var guiWinMenuLen: uword[12]
@@ -186,10 +188,11 @@ noinline fun guiMenuOpen(menuIdx: ubyte) {
     guiDropItemCount = 0
 
     if (menuIdx == 0) {
-        guiDropItemCount = 3
+        guiDropItemCount = 4
         guiDropItemIds[0] = 1
         guiDropItemIds[1] = 3
-        guiDropItemIds[2] = 2
+        guiDropItemIds[2] = 4
+        guiDropItemIds[3] = 2
         maxW = 64
     } else {
         var pos: uword = guiMenuDataOff[menuIdx].toUword()
@@ -293,9 +296,11 @@ noinline fun guiMenuHandleDropClick(x: uword, y: ubyte) {
                 guiLastSysMenuAction = itemId
                 if (itemId == 3) {
                     guiTaskManagerOpen()
+                } else if (itemId == 4) {
+                    guiLauncherOpen()
                 } else if (itemId == 2 && guiActiveWin != GUI_WIN_NONE) {
                     if (guiWinOwner[guiActiveWin] == GUI_OWNER_SYSTEM) {
-                        guiTaskManagerClose()
+                        guiCloseSystemWindow(guiActiveWin)
                     } else {
                         // Built-in "Close Win": send CLOSE event to active window owner.
                         var ev: GuiEvent
@@ -435,6 +440,8 @@ noinline fun guiCompositeDropdownSpan(row: ubyte, cStart: ubyte, count: ubyte) {
         } else if (itemIdx == 1) {
             guiDrawTextToCellRow(GUI_ROW_BUF_ADDR, rowBytes, cx, SYS_ITEM_TASKS, 9, style)
         } else if (itemIdx == 2) {
+            guiDrawTextToCellRow(GUI_ROW_BUF_ADDR, rowBytes, cx, SYS_ITEM_LAUNCHER, 8, style)
+        } else if (itemIdx == 3) {
             guiDrawTextToCellRow(GUI_ROW_BUF_ADDR, rowBytes, cx, SYS_ITEM1, 9, style)
         }
     } else if (itemIdx < guiDropItemCount) {

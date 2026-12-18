@@ -977,7 +977,11 @@ internal fun osProcReleaseTask(bank: ubyte): bool {
         osProcThreads[slot] = osProcThreads[slot] - 1
     }
     if (osProcThreads[slot] == 0) {
-        osProcBanks[slot] = 0
+        // Banks 6..9 hold the preloaded GUI demo images; keep their process
+        // slots registered so the Launcher can exec them again after close.
+        if (bank < 6 || bank > 9) {
+            osProcBanks[slot] = 0
+        }
         return true
     }
     return false

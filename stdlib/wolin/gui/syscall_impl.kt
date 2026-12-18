@@ -123,10 +123,12 @@ internal fun sysGuiMeasureTextImpl() {
 internal fun sysGuiServerWaitImpl() {
     osIrqEnable()
     guiEnsureEventsInit()
+    // Poll briefly so the server can periodically refresh the Task Manager
+    // popup even when no input/RPC wake bit arrives.
     val bits: uword = guiServerWakeFlags.waitAny(
         uword(0, GuiWakeBit.INPUT | GuiWakeBit.RPC),
         true,
-        0
+        10
     )
     osIrqDisable()
     guiRetA = bits.lo

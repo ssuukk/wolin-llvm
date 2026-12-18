@@ -13,6 +13,21 @@ import wolin.os.*
 @section(".bss") internal var guiDragOffCol: ubyte = 0
 @section(".bss") internal var guiServerReady: bool = false
 @section(".bss") private var guiTaskManagerWin: ubyte = 0
+@section(".bss") private var guiTaskManagerLastTick: uword = 0
+@section(".bss") private var guiLauncherWin: ubyte = 0
+
+const val TASK_MANAGER_REFRESH_TICKS: uword = 150 // 3 s at 50 Hz
+const val LAUNCHER_APP_COUNT: ubyte = 4
+private const val LN_FG_BG: ubyte = 0x0f   // BLACK on LIGHT_GRAY
+private const val LN_CHROME: ubyte = 0x16  // WHITE on BLUE
+private const val LN_BTN_X: uword = 8
+private const val LN_BTN_W: uword = 144
+private const val LN_BTN_Y0: ubyte = 16
+private const val LN_BTN_STEP: ubyte = 14
+private const val LN_BTN_H: ubyte = 12
+private const val LN_TITLE: ubyte[8] = [
+    0x4c, 0x61, 0x75, 0x6e, 0x63, 0x68, 0x65, 0x72
+] // "Launcher"
 
 const val TM_MAX_TASKS: ubyte = 16
 private const val TM_FG_BG: ubyte = 0x0f     // BLACK on LIGHT_GRAY
@@ -152,6 +167,141 @@ private noinline fun guiTaskManagerRender(wid: ubyte) {
         t++
     }
     guiRowFlush()
+    guiTaskManagerLastTick = sysTicks()
+}
+
+// Periodically refresh the Task Manager popup while it is open (every 3 s).
+private noinline fun guiTaskManagerPeriodic() {
+    if (guiTaskManagerWin >= GUI_MAX_WINDOWS || !guiWinUsed[guiTaskManagerWin]) return
+    val now: uword = sysTicks()
+    if (now - guiTaskManagerLastTick >= TASK_MANAGER_REFRESH_TICKS) {
+        guiTaskManagerRender(guiTaskManagerWin)
+        guiCompositeDirty()
+    }
+}
+
+// --- Server-owned Demo Launcher popup ---------------------------------------
+
+private noinline fun guiLauncherRender(wid: ubyte) {
+    if (wid >= GUI_MAX_WINDOWS || !guiWinUsed[wid]) return
+    guiSurfaceClear(wid, LN_FG_BG)
+    tmBegin()
+    tmPutStr(a"Select a demo:")
+    tmDrawAt(wid, 8, 3, FontStyle.BOLD)
+
+    var i: ubyte = 0
+    while (i < LAUNCHER_APP_COUNT) {
+        val y: ubyte = LN_BTN_Y0 + (i * LN_BTN_STEP)
+        guiSurfDrawBox(wid, LN_BTN_X, y, LN_BTN_W, LN_BTN_H, GuiBoxStyle.RAISED)
+        tmBegin()
+        if (i == 0) {
+            tmPutStr(a"Hello")
+        } else if (i == 1) {
+            tmPutStr(a"Clock")
+        } else if (i == 2) {
+            tmPutStr(a"Notes")
+        } else {
+            tmPutStr(a"Calculator")
+        }
+        tmDrawAt(wid, LN_BTN_X + 8, y + 2, FontStyle.BOLD)
+        i++
+    }
+    guiRowFlush()
+}
+
+private noinline fun guiLauncherAppTask(bank: ubyte): ubyte {
+    var t: ubyte = 0
+    while (t < TM_MAX_TASKS) {
+        val info: uword = sysGuiTaskInfo(t)
+        if ((info.lo & 0x0f) != 0 && info.hi == bank) {
+            return t
+        }
+        t++
+    }
+    return GUI_TASK_NONE
+}
+
+private noinline fun guiLauncherAppWindow(tid: ubyte): ubyte {
+    var w: ubyte = 0
+    while (w < GUI_MAX_WINDOWS) {
+        if (guiWinUsed[w] && guiWinOwner[w] == tid) return w
+        w++
+    }
+    return GUI_WIN_NONE
+}
+
+private noinline fun guiLauncherActivate(appId: ubyte) {
+    val bank: ubyte = (6 + appId).toUbyte()
+    val tid: ubyte = guiLauncherAppTask(bank)
+    if (tid != GUI_TASK_NONE) {
+        // Already running: raise its window to the front.
+        val wid: ubyte = guiLauncherAppWindow(tid)
+        if (wid != GUI_WIN_NONE) {
+            guiFocusWindow(wid)
+        }
+        return
+    }
+    // Closed: relaunch from the app's original REU process bank (6..9).
+    sysExecReu(bank, 2)
+}
+
+private noinline fun guiLauncherHandleClick(lx: uword, ly: ubyte): bool {
+    if (lx < LN_BTN_X || lx >= LN_BTN_X + LN_BTN_W) return false
+    var i: ubyte = 0
+    while (i < LAUNCHER_APP_COUNT) {
+        val y: ubyte = LN_BTN_Y0 + (i * LN_BTN_STEP)
+        if (ly >= y && ly < y + LN_BTN_STEP) {
+            guiLauncherActivate(i)
+            return true
+        }
+        i++
+    }
+    return false
+}
+
+// Open (or focus & refresh) the server-owned Launcher window.
+fun guiLauncherOpen() {
+    if (guiLauncherWin < GUI_MAX_WINDOWS && guiWinUsed[guiLauncherWin]) {
+        guiFocusWindow(guiLauncherWin)
+        guiLauncherRender(guiLauncherWin)
+        return
+    }
+    val prev: ubyte = guiActiveWin
+    val wid: ubyte = guiCreateWindow(
+        GUI_OWNER_SYSTEM, 10, 5, 20, 10,
+        LN_FG_BG, LN_CHROME, GuiWinFlag.CHROME,
+        LN_TITLE, 8
+    )
+    if (wid == GUI_WIN_NONE) return
+    guiLauncherWin = wid
+    guiMenuLoadForActive()
+    if (prev < GUI_MAX_WINDOWS && guiWinUsed[prev] && prev != wid) {
+        postSimpleWinEvent(prev, GuiEventType.BLUR)
+    }
+    guiLauncherRender(wid)
+}
+
+// Close the server-owned Launcher popup and restore focus to the top app.
+fun guiLauncherClose() {
+    val wid: ubyte = guiLauncherWin
+    guiLauncherWin = GUI_WIN_NONE
+    if (wid < GUI_MAX_WINDOWS && guiWinUsed[wid]) {
+        guiDestroyWindow(wid)
+        val newAct: ubyte = guiActiveWin
+        if (newAct < GUI_MAX_WINDOWS && guiWinUsed[newAct]) {
+            guiMarkDirtyRect(guiWinCol[newAct], guiWinRow[newAct], guiWinWCols[newAct], 1)
+            postSimpleWinEvent(newAct, GuiEventType.FOCUS)
+        }
+    }
+}
+
+// Close whichever server-owned system window owns [wid].
+fun guiCloseSystemWindow(wid: ubyte) {
+    if (wid == guiTaskManagerWin) {
+        guiTaskManagerClose()
+    } else if (wid == guiLauncherWin) {
+        guiLauncherClose()
+    }
 }
 
 // Open (or focus & refresh) the server-owned Task Manager / memory popup.
@@ -196,6 +346,8 @@ fun guiServerInit() {
     guiDragWin = GUI_WIN_NONE
     guiDragOffCol = 0
     guiTaskManagerWin = GUI_WIN_NONE
+    guiTaskManagerLastTick = 0
+    guiLauncherWin = GUI_WIN_NONE
     guiServerReady = true
     guiCompositeDirty()
 }
@@ -271,7 +423,7 @@ noinline fun guiServerProcessEvent(ev: GuiEvent^) {
                     val leftX: uword = guiWinCol[wid].toUword() shl 3
                     if (ev.x < leftX + 10) {
                         if (guiWinOwner[wid] == GUI_OWNER_SYSTEM) {
-                            guiTaskManagerClose()
+                            guiCloseSystemWindow(wid)
                         } else {
                             postSimpleWinEvent(wid, GuiEventType.CLOSE)
                         }
@@ -281,7 +433,17 @@ noinline fun guiServerProcessEvent(ev: GuiEvent^) {
                     }
                     return
                 }
-                forwardClientMouse(wid, ev)
+                if (guiWinOwner[wid] == GUI_OWNER_SYSTEM) {
+                    if (wid == guiLauncherWin) {
+                        val clientX0: uword = guiWinCol[wid].toUword() shl 3
+                        val clientY0: ubyte = guiWinClientRow0(wid) shl 3
+                        if (ev.x >= clientX0 && ev.y >= clientY0) {
+                            guiLauncherHandleClick(ev.x - clientX0, ev.y - clientY0)
+                        }
+                    }
+                } else {
+                    forwardClientMouse(wid, ev)
+                }
             }
         } else if (guiActiveWin < GUI_MAX_WINDOWS && guiWinUsed[guiActiveWin]) {
             forwardClientMouse(guiActiveWin, ev)
@@ -420,5 +582,6 @@ fun guiServerRun() {
                 guiCompositeDirty()
             }
         }
+        guiTaskManagerPeriodic()
     }
 }
