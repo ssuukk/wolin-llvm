@@ -77,6 +77,12 @@ build_app app_clock
 build_app app_notes
 build_app app_calc
 
+echo "Building boot.prg (BASIC/KERNAL LOAD REU bootstrap)..."
+java -cp "$CP" pl.qus.wolin.driver.MainKt \
+  -o "$OUT_DIR/boot.prg" \
+  "$STD/c64/reu.kt" \
+  "$OUT_DIR/boot.kt"
+
 echo "Packing 1 MiB REU image gui_os.reu (Bank 5=server, Banks 6..9=fallback apps)..."
 python3 - "$OUT_DIR" <<'PY'
 import sys, pathlib
@@ -112,6 +118,39 @@ if [ -n "$C1541" ]; then
   echo "Wrote $OUT_DIR/disk.d64"
 fi
 
+if [ -n "$C1541" ]; then
+  echo "Building D64 disk image meatloaf.d64 (BOOT, KERNEL, GUI_SERVER, apps)..."
+  rm -f "$OUT_DIR/meatloaf.d64"
+  "$C1541" -format "wolin gui,01" d64 "$OUT_DIR/meatloaf.d64" \
+    -attach "$OUT_DIR/meatloaf.d64" \
+    -write "$OUT_DIR/boot.prg" "boot,p" \
+    -write "$OUT_DIR/kernel.prg" "kernel,p" \
+    -write "$OUT_DIR/gui_server.prg" "gui_server,p" \
+    -write "$OUT_DIR/app_hello.prg" "hello,p" \
+    -write "$OUT_DIR/app_clock.prg" "clock,p" \
+    -write "$OUT_DIR/app_notes.prg" "notes,p" \
+    -write "$OUT_DIR/app_calc.prg" "calc,p" >/dev/null
+  echo "Wrote $OUT_DIR/meatloaf.d64"
+fi
+
+# Standalone C64 / Meatloaf deploy folder: all files in one place, loaded by
+# BASIC/KERNAL LOAD from device 8 through boot.prg. No REU image or D64 needed.
+DEPLOY_DIR="$OUT_DIR/meatloaf"
+rm -rf "$DEPLOY_DIR"
+mkdir -p "$DEPLOY_DIR"
+cp "$OUT_DIR/boot.prg" "$DEPLOY_DIR/BOOT"
+cp "$OUT_DIR/kernel.prg" "$DEPLOY_DIR/KERNEL"
+cp "$OUT_DIR/gui_server.prg" "$DEPLOY_DIR/GUI_SERVER"
+cp "$OUT_DIR/app_hello.prg" "$DEPLOY_DIR/HELLO"
+cp "$OUT_DIR/app_clock.prg" "$DEPLOY_DIR/CLOCK"
+cp "$OUT_DIR/app_notes.prg" "$DEPLOY_DIR/NOTES"
+cp "$OUT_DIR/app_calc.prg" "$DEPLOY_DIR/CALC"
+echo "Wrote $DEPLOY_DIR (BOOT, KERNEL, GUI_SERVER, HELLO, CLOCK, NOTES, CALC)"
+
+echo ""
+echo "Standalone from device 8 (Meatloaf / 1541): copy meatloaf/* to one directory and from BASIC run:"
+echo "  LOAD\"BOOT\",8"
+echo "  RUN"
 echo ""
 echo "Done! Run in VICE (loading apps from disk.d64 without KERNAL ROM):"
 echo "  x64sc -speed 400 -reu -reusize 1024 -reuimage examples/gui_os/gui_os.reu -drive8type 1541 -drive8truedrive -8 examples/gui_os/disk.d64 -controlport1device 3 -autostartprgmode 1 -autostart examples/gui_os/kernel.prg"

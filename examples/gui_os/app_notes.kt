@@ -26,7 +26,7 @@ private fun redraw() {
 }
 
 fun main() {
-    win.open(col = 18, row = 10, wCols = 20, hRows = 6, title = a"Notes", fgBg = PAL_BG, chrome = PAL_CHROME)
+    win.open(col = 18, row = 11, wCols = 20, hRows = 6, title = a"Notes", fgBg = PAL_BG, chrome = PAL_CHROME)
     win.menuBar {
         menu(a"Edit") {
             item(1, a"Clear")
