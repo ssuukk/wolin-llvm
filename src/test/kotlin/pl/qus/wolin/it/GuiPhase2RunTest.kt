@@ -45,11 +45,12 @@ class GuiPhase2RunTest {
                 stdlib.resolve("wolin/os/syscalls.kt").toString(),
                 stdlib.resolve("wolin/gui/vic_bank3.kt").toString(),
                 stdlib.resolve("wolin/gui/syscalls.kt").toString(),
-                stdlib.resolve("wolin/gui/font_data.kt").toString(),
+                stdlib.resolve("wolin/gui/font_reu.kt").toString(),
                 stdlib.resolve("wolin/gui/font_render.kt").toString(),
                 stdlib.resolve("wolin/gui/surface.kt").toString(),
                 stdlib.resolve("wolin/gui/draw2d.kt").toString(),
                 stdlib.resolve("wolin/gui/compositor.kt").toString(),
+                stdlib.resolve("wolin/gui/desktop.kt").toString(),
                 stdlib.resolve("wolin/gui/menubar.kt").toString(),
                 stdlib.resolve("wolin/gui/window_manager.kt").toString(),
                 srvSrc.toString(),
@@ -78,16 +79,22 @@ class GuiPhase2RunTest {
             var aout: ubyte[16]^0x0210
 
             fun main() {
-                // Measure "Hi!" (0x48, 0x69, 0x21) in NORMAL, BOLD, and MONO styles.
+                // Measure "Hi!" (0x48, 0x69, 0x21) and UTF-8 "Łó" (0xC5 0x81 0xC3 0xB3) from REU WFN1 font!
                 guiSysBatchBuf[0] = 0x48
                 guiSysBatchBuf[1] = 0x69
                 guiSysBatchBuf[2] = 0x21
                 val wNorm: uword = sysGuiMeasureText(3, FontStyle.NORMAL)
                 val wBold: uword = sysGuiMeasureText(3, FontStyle.BOLD)
                 val wMono: uword = sysGuiMeasureText(3, FontStyle.MONO)
+                guiSysBatchBuf[0] = 0xc5
+                guiSysBatchBuf[1] = 0x81
+                guiSysBatchBuf[2] = 0xc3
+                guiSysBatchBuf[3] = 0xb3
+                val wUtf8: uword = sysGuiMeasureText(4, FontStyle.NORMAL)
                 aout[0] = wNorm.lo // 6 + 2 + 2 = 10
                 aout[1] = wBold.lo // 7 + 3 + 3 = 13
                 aout[2] = wMono.lo // 3 * 6 = 18
+                aout[5] = wUtf8.lo // 'Ł'(5) + 'ó'(6) = 11
 
                 // Create Window A at col=2, row=2, wCols=12, hRows=8, WHITE on BLUE (0x16).
                 guiSysBatchBuf[0] = 2
@@ -158,6 +165,8 @@ class GuiPhase2RunTest {
         val procPayload = procPrg.readBytes().copyOfRange(2, procPrg.readBytes().size)
 
         val reuImage = ByteArray(1024 * 1024)
+        val sysfont = Path.of("examples/gui_os/sysfont.bin").readBytes()
+        sysfont.copyInto(reuImage, destinationOffset = 0x8000)
         srvPayload.copyInto(reuImage, destinationOffset = (5 shl 16) + 0x6000)
         procPayload.copyInto(reuImage, destinationOffset = (6 shl 16) + 0x6000)
         val reuFile = dir.resolve("gui_p2_reu.bin")
@@ -213,14 +222,20 @@ class GuiPhase2RunTest {
                     sysGuiDraw(winB, p)
 
                     // Snapshot live VIC Bank 3 while Window B overlaps Window A:
-                    kout[0] = guiScreen[guiCellOffset(0, 0)]             // 0x01 menu bar
-                    kout[1] = guiBitmap[guiBitmapCellOffset(0, 0) + 7]   // 0xFF menu divider
-                    kout[2] = guiBitmap[guiBitmapCellOffset(0, 1)]       // 0x55 desktop dither even
-                    kout[3] = guiBitmap[guiBitmapCellOffset(0, 1) + 1]   // 0xAA desktop dither odd
-                    kout[4] = guiScreen[guiCellOffset(2, 3)]             // 0x16 WinA color
-                    kout[5] = guiBitmap[guiBitmapCellOffset(2, 3)]       // 0xFF WinA FILL_RECT
-                    kout[6] = guiBitmap[guiBitmapCellOffset(3, 3)]       // 0x8A WinA "Hi" kerning
-                    kout[7] = guiScreen[guiCellOffset(6, 5)]             // 0x07 WinB covering WinA
+                    // WinA at (col=2,row=2,w=12,h=8) -> client at rows 4..9!
+                    // WinB at (col=5,row=3,w=10,h=6) -> title at rows 3..4, client at rows 5..8!
+                    kout[0] = guiScreen[guiCellOffset(0, 0)]             // 0x01 menu bar row 0
+                    kout[1] = guiScreen[guiCellOffset(0, 1)]             // 0x01 menu bar row 1 (16px!)
+                    kout[2] = guiBitmap[guiBitmapCellOffset(0, 2)]       // 0x00 flat cyan desktop row 2
+                    kout[3] = guiScreen[guiCellOffset(0, 2)]             // 0x03 BLACK on CYAN desktop
+                    kout[4] = guiScreen[guiCellOffset(2, 4)]             // 0x16 WinA client row 0
+                    kout[5] = guiBitmap[guiBitmapCellOffset(2, 4)]       // 0xFF WinA FILL_RECT
+                    kout[6] = guiBitmap[guiBitmapCellOffset(3, 4)]       // 0x8A WinA "Hi" kerning
+                    kout[7] = guiScreen[guiCellOffset(6, 6)]             // 0x07 WinB covering WinA
+                    // Right drop shadow of WinB at col=15, row=5: leftmost 2px = 0xC0!
+                    kout[12] = guiBitmap[guiBitmapCellOffset(15, 5)]     // 0xC0 drop shadow right of WinB!
+                    // Bottom drop shadow of WinB at col=7, row=9: top scanline = 0xFF!
+                    kout[13] = guiBitmap[guiBitmapCellOffset(7, 9)]      // 0xFF (Wait: WinA is at row 9 col 7! Use col 14, row 9!)
 
                     // Drag Window B from (col=5,row=3) to (col=20,row=10) via title bar!
                     // Click at col=7 (x=58), row=3 (y=26), drag to col=22 (x=178), row=10 (y=82).
@@ -229,10 +244,13 @@ class GuiPhase2RunTest {
                     inject(GuiEventType.MOUSE_UP, 178, 82, uword(0, GuiMod.LMB))
 
                     // Verify REU re-reveal of Window A (while WinA stayed asleep!) and new Window B pos!
-                    kout[8] = guiScreen[guiCellOffset(6, 5)]             // 0x72 WinA YELLOW on RED!
-                    kout[9] = guiScreen[guiCellOffset(20, 11)]           // 0x07 WinB new client origin
-                    kout[10] = guiBitmap[guiBitmapCellOffset(20, 11)]    // 0xFF WinB box top edge
-                    kout[11] = guiBitmap[guiBitmapCellOffset(14, 8)]     // 0x55 desktop restored
+                    // WinA SET_CELL_COLOR(4,2,2,2,0x72) -> screen col 6..7, row 6..7!
+                    kout[8] = guiScreen[guiCellOffset(6, 6)]             // 0x72 WinA YELLOW on RED!
+                    kout[9] = guiScreen[guiCellOffset(20, 12)]           // 0x07 WinB new client origin (row 10+2=12)
+                    kout[10] = guiBitmap[guiBitmapCellOffset(20, 12)]    // 0xFF WinB box top edge
+                    kout[11] = guiBitmap[guiBitmapCellOffset(15, 5)]     // 0x00 old WinB drop shadow erased!
+                    kout[13] = guiBitmap[guiBitmapCellOffset(22, 16)]    // 0xFF new WinB bottom drop shadow (row 10+6=16)!
+                    kout[14] = guiBitmap[guiBitmapCellOffset(30, 12)]    // 0xC0 new WinB right drop shadow (col 20+10=30)!
                     kout[15] = 0x99
                 }
                 while (true) {
@@ -310,20 +328,198 @@ class GuiPhase2RunTest {
             assertEquals(18, dump[16 + 2], "measure 'Hi!' MONO == 18; dump=$dump")
             assertEquals(0, dump[16 + 3], "Window A wid == 0")
             assertEquals(1, dump[16 + 4], "sysGuiDraw returned true")
+            assertEquals(11, dump[16 + 5], "measure UTF-8 'Łó' from REU WFN1 == 11; dump=$dump")
 
             assertEquals(0x99, dump[15], "kernel sentinel missing; dump=$dump")
-            assertEquals(0x01, dump[0], "menu bar color == BLACK on WHITE (0x01)")
-            assertEquals(0xff, dump[1], "menu bar bottom divider == 0xFF")
-            assertEquals(0x55, dump[2], "desktop dither even == 0x55")
-            assertEquals(0xaa, dump[3], "desktop dither odd == 0xAA")
-            assertEquals(0x16, dump[4], "Window A uncovered cell color == WHITE on BLUE (0x16)")
+            assertEquals(0x01, dump[0], "menu bar row 0 color == BLACK on WHITE (0x01)")
+            assertEquals(0x01, dump[1], "menu bar row 1 color == BLACK on WHITE (0x01, 16px bar)")
+            assertEquals(0x00, dump[2], "flat cyan desktop bitmap == 0x00")
+            assertEquals(0x03, dump[3], "flat cyan desktop color == BLACK on CYAN (0x03)")
+            assertEquals(0x16, dump[4], "Window A uncovered client cell color == WHITE on BLUE (0x16)")
             assertEquals(0xff, dump[5], "Window A FILL_RECT bitmap == 0xFF")
             assertEquals(0x8a, dump[6], "Window A 'Hi' top scanline == 0x8A (proportional kerning!)")
-            assertEquals(0x07, dump[7], "overlapped cell (6,5) shows Window B color (0x07)")
-            assertEquals(0x72, dump[8], "after live drag, cell (6,5) re-reveals Window A (0x72) from REU!")
-            assertEquals(0x07, dump[9], "Window B new origin (20,11) color == 0x07")
-            assertEquals(0xff, dump[10], "Window B new origin (20,11) box top edge == 0xFF")
-            assertEquals(0x55, dump[11], "old Window B footprint reverts to desktop dither 0x55")
+            assertEquals(0x07, dump[7], "overlapped cell (6,6) shows Window B color (0x07)")
+            assertEquals(0x72, dump[8], "after live drag, cell (6,6) re-reveals Window A (0x72) from REU!")
+            assertEquals(0x07, dump[9], "Window B new client origin (20,12) color == 0x07")
+            assertEquals(0xff, dump[10], "Window B new client origin (20,12) box top edge == 0xFF")
+            assertEquals(0x00, dump[11], "old Window B drop shadow at (15,5) erased to 0x00")
+            assertEquals(0xc0, dump[12], "Window B right drop shadow at (15,5) == 0xC0")
+            assertEquals(0xff, dump[13], "Window B new bottom drop shadow at (22,16) == 0xFF")
+            assertEquals(0xc0, dump[14], "Window B new right drop shadow at (30,12) == 0xC0")
+        } finally {
+            workDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test fun `CIA1 keyboard decoder and proportional font cover full printable ASCII including underscore and JSON braces`() {
+        val dir = Files.createTempDirectory("wolinc-gui-ascii-it")
+        val stdlib = Path.of("stdlib")
+
+        val src = dir.resolve("ascii_check.kt")
+        src.writeText(
+            """
+            package demo.gui_ascii
+            import wolin.gui.*
+
+            var out: ubyte[32]^0x0200
+            var rowBuf: ubyte[64]
+            var seen: ubyte[96]
+
+            fun main() {
+                // 1. Verify specific C64 -> ASCII mappings (left-arrow = '_', braces, tilde, backtick).
+                out[0] = guiKbdDecode(57, 0)              // left-arrow -> '_' (0x5F)
+                out[1] = guiKbdDecode(57, GuiMod.SHIFT)   // Shift+left-arrow -> '~' (0x7E)
+                out[2] = guiKbdDecode(57, GuiMod.CBM)     // C=+left-arrow -> '`' (0x60)
+                out[3] = guiKbdDecode(45, GuiMod.CBM)     // C=+: -> '{' (0x7B)
+                out[4] = guiKbdDecode(50, GuiMod.CBM)     // C=+; -> '}' (0x7D)
+                out[5] = guiKbdDecode(46, GuiMod.SHIFT)   // Shift+@ -> '{' (0x7B)
+                out[6] = guiKbdDecode(49, GuiMod.SHIFT)   // Shift+* -> '}' (0x7D)
+                out[7] = guiKbdDecode(43, GuiMod.SHIFT)   // Shift+- -> '_' (0x5F)
+
+                // 2. Verify all 95 printable ASCII chars (0x20..0x7E) are reachable from CIA1 matrix.
+                var m: ubyte = 0
+                while (m < 96) {
+                    seen[m] = 0
+                    m++
+                }
+                var idx: ubyte = 0
+                while (idx < 64) {
+                    val c0: ubyte = guiKbdDecode(idx, 0)
+                    if (c0 >= 0x20 && c0 <= 0x7e) seen[c0 - 0x20] = 1
+                    val c1: ubyte = guiKbdDecode(idx, GuiMod.SHIFT)
+                    if (c1 >= 0x20 && c1 <= 0x7e) seen[c1 - 0x20] = 1
+                    val c2: ubyte = guiKbdDecode(idx, GuiMod.CBM)
+                    if (c2 >= 0x20 && c2 <= 0x7e) seen[c2 - 0x20] = 1
+                    idx++
+                }
+                var reachable: ubyte = 0
+                var k: ubyte = 0
+                while (k < 95) {
+                    if (seen[k] != 0) reachable++
+                    k++
+                }
+                out[8] = reachable // expect 95
+
+                // 3. Render '_' (0x5F), '{' (0x7B), '}' (0x7D), '~' (0x7E) at cell-aligned x offsets.
+                var b: ubyte = 0
+                while (b < 64) {
+                    rowBuf[b] = 0
+                    b++
+                }
+                val base: uword = addrOf(rowBuf)
+                out[9] = guiDrawGlyphSliceToRow(base, 64, 0, 0, 0x5f, FontStyle.NORMAL, 0, 7)
+                out[10] = guiDrawGlyphSliceToRow(base, 64, 8, 0, 0x7b, FontStyle.NORMAL, 0, 7)
+                out[11] = guiDrawGlyphSliceToRow(base, 64, 16, 0, 0x7d, FontStyle.NORMAL, 0, 7)
+                out[12] = guiDrawGlyphSliceToRow(base, 64, 24, 0, 0x7e, FontStyle.NORMAL, 0, 7)
+
+                // '_' cell 0: rows 0..6 empty, row 7 = 0xF8 (bottom bar).
+                var topOr: ubyte = 0
+                var r: ubyte = 0
+                while (r < 7) {
+                    topOr = topOr | rowBuf[r]
+                    r++
+                }
+                out[13] = topOr
+                out[14] = rowBuf[7]
+                // '{' cell 1: row 0 = 0x20, row 3 = 0x80
+                out[15] = rowBuf[8 + 0]
+                out[16] = rowBuf[8 + 3]
+                // '}' cell 2: row 0 = 0x80, row 3 = 0x20
+                out[17] = rowBuf[16 + 0]
+                out[18] = rowBuf[16 + 3]
+                // '~' cell 3: row 2 = 0x40, row 3 = 0xA8, row 4 = 0x10
+                out[19] = rowBuf[24 + 2]
+                out[20] = rowBuf[24 + 3]
+                out[21] = rowBuf[24 + 4]
+
+                // 4. Verify all 94 non-space printable ASCII glyphs (0x21..0x7E) have non-zero ink & valid width.
+                var nonZeroGlyphs: ubyte = 0
+                var ch: ubyte = 0x21
+                while (ch <= 0x7e) {
+                    val adv: ubyte = guiCharAdvance(ch, FontStyle.NORMAL)
+                    val gBase: uword = (ch - GUI_FONT_FIRST).toUword() shl 3
+                    var ink: ubyte = 0
+                    var gr: ubyte = 0
+                    while (gr < 8) {
+                        ink = ink | GUI_FONT_GLYPHS[gBase + gr.toUword()]
+                        gr++
+                    }
+                    if (adv >= 2 && adv <= 8 && ink != 0) nonZeroGlyphs++
+                    ch++
+                }
+                out[22] = nonZeroGlyphs // expect 94
+                out[31] = 0xaa
+                while (true) {}
+            }
+            """.trimIndent(),
+        )
+
+        val prg = dir.resolve("ascii_check.prg").toAbsolutePath()
+        val sdk = SdkLocator.locate(
+            explicit = null,
+            env = System.getenv(),
+            globRoots = listOf(Path.of(System.getProperty("user.home"), ".local/share/rust-mos")),
+        )
+        val workDir = Files.createTempDirectory("wolinc-gui-ascii-ir")
+        try {
+            val inputs = listOf(
+                stdlib.resolve("c64/cia.kt"),
+                stdlib.resolve("c64/vic.kt"),
+                stdlib.resolve("c64/sid.kt"),
+                stdlib.resolve("c64/reu.kt"),
+                stdlib.resolve("c64/ultimate.kt"),
+                stdlib.resolve("wolin/os/kernel.kt"),
+                stdlib.resolve("wolin/os/sync.kt"),
+                stdlib.resolve("wolin/os/mailbox.kt"),
+                stdlib.resolve("wolin/os/loader.kt"),
+                stdlib.resolve("wolin/os/syscall_impl.kt"),
+                stdlib.resolve("wolin/os/syscalls.kt"),
+                stdlib.resolve("wolin/gui/vic_bank3.kt"),
+                stdlib.resolve("wolin/gui/cursor_sprites.kt"),
+                stdlib.resolve("wolin/gui/syscalls.kt"),
+                stdlib.resolve("wolin/gui/events.kt"),
+                stdlib.resolve("wolin/gui/input_driver.kt"),
+                stdlib.resolve("wolin/gui/syscall_impl.kt"),
+                stdlib.resolve("wolin/gui/font_data.kt"),
+                stdlib.resolve("wolin/gui/font_render.kt"),
+                src,
+            )
+            val linked = compileToPrgFile(
+                inputs = inputs,
+                output = prg,
+                sdk = sdk,
+                workDir = workDir,
+                osGuiKernel = true,
+            ) ?: error("wolinc failed to compile ASCII font/kbd test")
+            assertTrue(linked.isNotEmpty())
+
+            val mem = ViceRunner().run(prg, 0x0200, 0x021F, 3_000L, listOf("-autostartprgmode", "1"))
+            val dump = mem.map { it.toInt() and 0xff }
+            assertEquals(0xaa, dump[31], "sentinel missing; dump=$dump")
+            assertEquals(0x5f, dump[0], "left-arrow (idx 57) must decode to ASCII '_' (0x5F)")
+            assertEquals(0x7e, dump[1], "Shift+left-arrow must decode to '~' (0x7E)")
+            assertEquals(0x60, dump[2], "C=+left-arrow must decode to '`' (0x60)")
+            assertEquals(0x7b, dump[3], "C=+: must decode to '{' (0x7B)")
+            assertEquals(0x7d, dump[4], "C=+; must decode to '}' (0x7D)")
+            assertEquals(0x7b, dump[5], "Shift+@ must decode to '{' (0x7B)")
+            assertEquals(0x7d, dump[6], "Shift+* must decode to '}' (0x7D)")
+            assertEquals(0x5f, dump[7], "Shift+- must decode to '_' (0x5F)")
+            assertEquals(95, dump[8], "all 95 printable ASCII characters (0x20..0x7E) must be reachable")
+
+            assertEquals(6, dump[9], "'_' advance == 6")
+            assertEquals(4, dump[10], "'{' advance == 4")
+            assertEquals(4, dump[11], "'}' advance == 4")
+            assertEquals(6, dump[12], "'~' advance == 6")
+            assertEquals(0x00, dump[13], "'_' rows 0..6 must be blank (not tilde!)")
+            assertEquals(0xf8, dump[14], "'_' row 7 must be 5px bottom bar 0xF8")
+            assertEquals(0x20, dump[15], "'{' top pixel")
+            assertEquals(0x80, dump[16], "'{' middle point")
+            assertEquals(0x80, dump[17], "'}' top pixel")
+            assertEquals(0x20, dump[18], "'}' middle point")
+            assertEquals(0x40, dump[19], "'~' row 2")
+            assertEquals(0xa8, dump[20], "'~' row 3")
+            assertEquals(0x10, dump[21], "'~' row 4")
+            assertEquals(94, dump[22], "all 94 non-space printable ASCII glyphs (0x21..0x7E) must have valid width & pixels")
         } finally {
             workDir.toFile().deleteRecursively()
         }

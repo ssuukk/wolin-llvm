@@ -17,11 +17,14 @@ import c64.reu.*
 private const val LOAD_BASE: uword = 0x6000
 private const val KERNEL_COPY_BYTES: uword = 0x5800
 
+private var fnFont: ubyte[8] = a"SYSFONT"
 private var fnServer: ubyte[11] = a"GUI_SERVER"
 private var fnHello: ubyte[6] = a"HELLO"
 private var fnClock: ubyte[6] = a"CLOCK"
 private var fnNotes: ubyte[6] = a"NOTES"
 private var fnCalc: ubyte[5] = a"CALC"
+private var fnFiles: ubyte[6] = a"FILES"
+private var fnTasks: ubyte[6] = a"TASKS"
 private var fnKernel: ubyte[7] = a"KERNEL"
 private var errMsg: ubyte[12] = a"LOAD ERROR!"
 private var msgTitle: ubyte[13] = a"WOLIN GUI OS"
@@ -120,15 +123,19 @@ private fun checkReu(): ubyte {
 }
 
 // Load PRG [nameAddr]/[nameLen] from device 8 to $6000 and DMA the payload
-// into REU [bank]:$6000, matching the gui_os.reu bank layout.
-private fun loadToReuBank(bank: ubyte, nameAddr: uword, nameLen: ubyte): bool {
+// into REU [bank]:[dstOff].
+private fun loadToReu(bank: ubyte, dstOff: uword, nameAddr: uword, nameLen: ubyte): bool {
     kSetlfs(1, 8, 0)
     kSetnam(nameLen, nameAddr)
     var endAddr: uword = 0
     if (kLoad(0, LOAD_BASE, endAddr)) return false
     if (endAddr <= LOAD_BASE) return false
-    swapOut(LOAD_BASE, udword(bank.toUword(), LOAD_BASE), endAddr - LOAD_BASE)
+    swapOut(LOAD_BASE, udword(bank.toUword(), dstOff), endAddr - LOAD_BASE)
     return true
+}
+
+private fun loadToReuBank(bank: ubyte, nameAddr: uword, nameLen: ubyte): bool {
+    return loadToReu(bank, LOAD_BASE, nameAddr, nameLen)
 }
 
 // Relocated at $C000 by main() after KERNEL has been loaded to $6000.
@@ -175,6 +182,9 @@ fun main() {
     printz(msgOk)
     chrout(13)
 
+    loading(fnFont)
+    if (!loadToReu(0, 0x8000, addrOf(fnFont), 7)) fail()
+    loadedOk()
     loading(msgServer)
     if (!loadToReuBank(5, addrOf(fnServer), 10)) fail()
     loadedOk()
@@ -189,6 +199,12 @@ fun main() {
     loadedOk()
     loading(fnCalc)
     if (!loadToReuBank(9, addrOf(fnCalc), 4)) fail()
+    loadedOk()
+    loading(fnFiles)
+    if (!loadToReuBank(10, addrOf(fnFiles), 5)) fail()
+    loadedOk()
+    loading(fnTasks)
+    if (!loadToReuBank(11, addrOf(fnTasks), 5)) fail()
     loadedOk()
 
     // Load KERNEL payload (PRG header stripped) to $6000 for the trampoline.

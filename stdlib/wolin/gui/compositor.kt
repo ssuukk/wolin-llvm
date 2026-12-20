@@ -5,23 +5,24 @@ import c64.vic.*
 
 // Zero-copy 8x8 cell-aligned REU span compositor and window lifecycle core.
 //
-// Because C64 hires stores 8 vertical bytes per cell sequentially across each
-// character row, every contiguous visible horizontal span of a window's client
-// area copies directly via REU FETCH from the window's 16 KiB REU backing store
-// straight into live VIC Bank 3 ($E000 bitmap and $C000 screen matrix) with
-// zero intermediate buffering and zero color-attribute clash.
+// Features:
+//   - 16px (Rows 0..1) white Top Menu Bar
+//   - Flat BLACK-on-CYAN desktop with +2px/+2px solid black window drop shadows
+//   - 16px Classic Mac/GEOS monochrome title bars (active pinstripes, 9x9 close
+//     box, centered title; plain muted inactive header)
+//   - Automatic 1px left/right/bottom window border overlaid onto client edges
 
-// Optional Phase 3 menu bar row renderer callback address (0 = built-in blank bar).
 @section(".bss") var guiMenuBarDrawHook: uword = 0
 
 fun guiCompositorInit(
-    desktopFg: ubyte = Color.MEDIUM_GRAY,
-    desktopBg: ubyte = Color.DARK_GRAY,
+    desktopFg: ubyte = Color.BLACK,
+    desktopBg: ubyte = Color.CYAN,
     enableMenuBar: bool = true
 ) {
+    guiFontInit()
     guiDesktopColor = guiColorByte(desktopFg, desktopBg)
-    guiDesktopDitherEven = 0x55
-    guiDesktopDitherOdd = 0xaa
+    guiDesktopDitherEven = 0x00
+    guiDesktopDitherOdd = 0x00
     guiMenuBarEnabled = enableMenuBar
     guiWinZCount = 0
     guiActiveWin = GUI_WIN_NONE
@@ -35,13 +36,13 @@ fun guiCompositorInit(
         i++
     }
     guiMenuInit()
+    guiDesktopInit()
     guiMarkAllDirty()
 }
 
-// Compute the topmost owner of 8x8 cell ([col], [row]) by scanning the small
-// z-order list (<= 12 windows) top-to-bottom. Saves 1 KiB of resident .bss.
+// Compute the topmost owner of 8x8 cell ([col], [row]) by scanning z-order top-down.
 noinline fun guiCellOwnerAt(col: ubyte, row: ubyte): ubyte {
-    if (guiMenuBarEnabled && row == 0) {
+    if (guiMenuBarEnabled && row < GUI_MENUBAR_ROWS) {
         return GUI_OWNER_MENUBAR
     }
     if (guiDropdownContainsCell(col, row)) {
@@ -91,15 +92,17 @@ noinline fun guiCreateWindow(
     }
     if (wid == GUI_WIN_NONE) return GUI_WIN_NONE
 
+    var rStart: ubyte = row
+    if (guiMenuBarEnabled && rStart < GUI_MENUBAR_ROWS) rStart = GUI_MENUBAR_ROWS
     var cw: ubyte = wCols
     if (col + cw > GUI_COLS) cw = GUI_COLS - col
     var ch: ubyte = hRows
-    if (row + ch > GUI_ROWS) ch = GUI_ROWS - row
+    if (rStart + ch > GUI_ROWS) ch = GUI_ROWS - rStart
 
     guiWinUsed[wid] = true
     guiWinOwner[wid] = ownerTid
     guiWinCol[wid] = col
-    guiWinRow[wid] = row
+    guiWinRow[wid] = rStart
     guiWinWCols[wid] = cw
     guiWinHRows[wid] = ch
     guiWinFlags[wid] = flags | GuiWinFlag.VISIBLE
@@ -122,13 +125,13 @@ noinline fun guiCreateWindow(
 
     guiSurfaceClear(wid, fgBg)
     if (prevActive != GUI_WIN_NONE && prevActive != wid && guiWinUsed[prevActive]) {
-        guiMarkDirtyRect(guiWinCol[prevActive], guiWinRow[prevActive], guiWinWCols[prevActive], 1)
+        guiMarkDirtyRect(guiWinCol[prevActive], guiWinRow[prevActive], guiWinWCols[prevActive], GUI_CHROME_ROWS)
     }
-    guiMarkDirtyRect(col, row, cw, ch)
+    guiMarkWindowShadowDirty(col, rStart, cw, ch)
     return wid
 }
 
-// Destroy window [wid] and mark its former footprint dirty so covered windows re-reveal.
+// Destroy window [wid] and mark its former footprint + drop shadow dirty.
 noinline fun guiDestroyWindow(wid: ubyte) {
     if (wid >= GUI_MAX_WINDOWS || !guiWinUsed[wid]) return
     if (guiRowCacheWin == wid) {
@@ -158,16 +161,19 @@ noinline fun guiDestroyWindow(wid: ubyte) {
         guiWinZCount--
     }
     guiActiveWin = if (guiWinZCount > 0) guiWinZOrder[guiWinZCount - 1] else GUI_WIN_NONE
+    if (guiActiveWin < GUI_MAX_WINDOWS && guiWinUsed[guiActiveWin]) {
+        guiMarkDirtyRect(guiWinCol[guiActiveWin], guiWinRow[guiActiveWin], guiWinWCols[guiActiveWin], GUI_CHROME_ROWS)
+    }
     guiMenuLoadForActive()
 
-    guiMarkDirtyRect(oldCol, oldRow, oldW, oldH)
+    guiMarkWindowShadowDirty(oldCol, oldRow, oldW, oldH)
 }
 
 // Move window [wid] to new 8x8 cell origin ([newCol], [newRow]), marking both
-// old and new footprints dirty so revealed background windows re-composite from REU.
+// old and new footprints + shadows dirty.
 noinline fun guiMoveWindow(wid: ubyte, newCol: ubyte, newRow: ubyte) {
     if (wid >= GUI_MAX_WINDOWS || !guiWinUsed[wid]) return
-    val minRow: ubyte = if (guiMenuBarEnabled) 1 else 0
+    val minRow: ubyte = if (guiMenuBarEnabled) GUI_MENUBAR_ROWS else 0
     var nr: ubyte = if (newRow < minRow) minRow else newRow
     var nc: ubyte = newCol
     val w: ubyte = guiWinWCols[wid]
@@ -180,8 +186,8 @@ noinline fun guiMoveWindow(wid: ubyte, newCol: ubyte, newRow: ubyte) {
     val oldRow: ubyte = guiWinRow[wid]
     guiWinCol[wid] = nc
     guiWinRow[wid] = nr
-    guiMarkDirtyRect(oldCol, oldRow, w, h)
-    guiMarkDirtyRect(nc, nr, w, h)
+    guiMarkWindowShadowDirty(oldCol, oldRow, w, h)
+    guiMarkWindowShadowDirty(nc, nr, w, h)
 }
 
 // Raise [wid] to the top of z-order and update active window focus.
@@ -207,93 +213,196 @@ noinline fun guiRaiseWindow(wid: ubyte) {
     }
     guiActiveWin = wid
     if (prevActive != GUI_WIN_NONE && prevActive != wid && guiWinUsed[prevActive]) {
-        // Redraw previous active title bar to inactive style.
-        guiMarkDirtyRect(guiWinCol[prevActive], guiWinRow[prevActive], guiWinWCols[prevActive], 1)
+        guiMarkDirtyRect(guiWinCol[prevActive], guiWinRow[prevActive], guiWinWCols[prevActive], GUI_CHROME_ROWS)
     }
-    guiMarkDirtyRect(guiWinCol[wid], guiWinRow[wid], guiWinWCols[wid], guiWinHRows[wid])
+    guiMarkWindowShadowDirty(guiWinCol[wid], guiWinRow[wid], guiWinWCols[wid], guiWinHRows[wid])
 }
 
-// Render a desktop dither span directly into VIC Bank 3.
-private noinline fun compositeDesktopSpan(row: ubyte, cStart: ubyte, count: ubyte) {
-    var screenOff: uword = GUI_ROW_CELL_OFF[row] + cStart.toUword()
-    var bmpOff: uword = GUI_ROW_BITMAP_OFF[row] + (cStart.toUword() shl 3)
-    var i: ubyte = 0
-    while (i < count) {
-        guiScreen[screenOff] = guiDesktopColor
-        var y: ubyte = 0
-        while (y < 8) {
-            guiBitmap[bmpOff + y.toUword()] = if ((y & 1) == 0) guiDesktopDitherEven else guiDesktopDitherOdd
+// Set or clear pixels [x0..x1] across scanlines [yLo..yHi-1] inside guiRowBuf.
+noinline fun guiRowFillHoriz(rowBytes: uword, x0: uword, x1: uword, yLo: ubyte, yHi: ubyte, setBits: bool) {
+    var x: uword = x0
+    while (x <= x1 && x < rowBytes) {
+        val bit: ubyte = 0x80 ushr (x & 7).toUbyte()
+        val cellAddr: uword = GUI_ROW_BUF_ADDR + (x & 0x1f8)
+        var cell: ubyte[8]^cellAddr
+        var y: ubyte = yLo
+        while (y < yHi) {
+            if (setBits) {
+                cell[y] = cell[y] | bit
+            } else {
+                cell[y] = cell[y] & ~bit
+            }
             y++
         }
-        screenOff++
-        bmpOff = bmpOff + 8
-        i++
+        x++
     }
 }
 
-// Render a window's title bar row directly into VIC Bank 3 (masked to the
-// visible dirty span [cStart..cStart+count-1] by rendering into guiRowBuf first
-// and copying only the visible cells!).
-private noinline fun compositeTitleBarSpan(wid: ubyte, row: ubyte, cStart: ubyte, count: ubyte) {
-    val winCol: ubyte = guiWinCol[wid]
-    val winW: ubyte = guiWinWCols[wid]
-    val rowBytes: uword = winW.toUword() shl 3
-    val active: bool = (wid == guiActiveWin)
-
-    // Render full title bar into guiRowBuf (guaranteed flushed at start of guiCompositeDirty).
-    guiRowInvalidate()
-    val fillByte: ubyte = if (active) 0xff else 0x00
-    var b: uword = 0
-    while (b < rowBytes) {
-        guiRowBuf[b] = fillByte
-        b++
-    }
-    if (!active) {
-        // Inactive title bar: crisp top/bottom 1px frame lines.
-        var cell: ubyte = 0
-        while (cell < winW) {
-            val off: uword = cell.toUword() shl 3
-            guiRowBuf[off] = 0xff
-            guiRowBuf[off + 7] = 0xff
-            cell++
-        }
-    }
-
-    val style: ubyte = if (active) (FontStyle.BOLD | FontStyle.INVERT) else FontStyle.NORMAL
-    // Close gadget glyph (0x7F) on left of title bar.
-    guiDrawGlyphSliceToRow(GUI_ROW_BUF_ADDR, rowBytes, 1, 0, 0x7f, style, 0, 7)
-
-    // Title text starting at x = 10.
-    val tlen: ubyte = guiWinTitleLen[wid]
-    val tBase: uword = wid.toUword() * GUI_WIN_TITLE_MAX.toUword()
-    var cx: uword = 10
-    var k: ubyte = 0
-    while (k < tlen && cx < rowBytes) {
-        val adv: ubyte = guiDrawGlyphSliceToRow(
-            GUI_ROW_BUF_ADDR, rowBytes, cx, 0,
-            guiWinTitle[tBase + k.toUword()], style, 0, 7
-        )
-        cx = cx + adv.toUword()
-        k++
-    }
-
-    // Copy only the visible dirty span [cStart..cStart+count-1] to live VIC Bank 3.
-    val localCol: ubyte = cStart - winCol
-    val srcOff: uword = localCol.toUword() shl 3
-    val dstBmp: uword = GUI_ROW_BITMAP_OFF[row] + (cStart.toUword() shl 3)
+// Copy [count] cells starting at [srcCol] in `guiRowBuf` to live VIC Bank 3
+// at ([dstCol], [row]) and fill screen attributes with [colorByte].
+noinline fun guiBlitRowSpanToVic(row: ubyte, srcCol: ubyte, dstCol: ubyte, count: ubyte, colorByte: ubyte) {
+    val srcOff: uword = srcCol.toUword() shl 3
+    val dstBmp: uword = GUI_ROW_BITMAP_OFF[row] + (dstCol.toUword() shl 3)
     val copyBytes: uword = count.toUword() shl 3
     var p: uword = 0
     while (p < copyBytes) {
         guiBitmap[dstBmp + p] = guiRowBuf[srcOff + p]
         p++
     }
-    var scOff: uword = GUI_ROW_CELL_OFF[row] + cStart.toUword()
-    val chromeCol: ubyte = guiWinChromeColor[wid]
+    val scOff: uword = GUI_ROW_CELL_OFF[row] + dstCol.toUword()
+    var i: ubyte = 0
+    while (i < count) {
+        guiScreen[scOff + i.toUword()] = colorByte
+        i++
+    }
+}
+
+// Render a desktop span directly into VIC Bank 3: flat cyan background,
+// desktop icons (if any), and +2px/+2px solid black window drop shadows.
+private noinline fun compositeDesktopSpan(row: ubyte, cStart: ubyte, count: ubyte) {
+    var screenOff: uword = GUI_ROW_CELL_OFF[row] + cStart.toUword()
+    var bmpOff: uword = GUI_ROW_BITMAP_OFF[row] + (cStart.toUword() shl 3)
+    var i: ubyte = 0
+    while (i < count) {
+        val col: ubyte = cStart + i
+        guiScreen[screenOff] = guiDesktopColor
+        var y: ubyte = 0
+        while (y < 8) {
+            guiBitmap[bmpOff + y.toUword()] = if ((y & 1) == 0) guiDesktopDitherEven else guiDesktopDitherOdd
+            y++
+        }
+        guiDesktopCompositeCell(col, row, bmpOff)
+
+        // +2px right / +2px bottom solid black drop shadow from adjacent windows.
+        val oLeft: ubyte = if (col > 0) guiCellOwnerAt(col - 1, row) else GUI_OWNER_DESKTOP
+        val oAbove: ubyte = if (row > 0) guiCellOwnerAt(col, row - 1) else GUI_OWNER_DESKTOP
+        val oDiag: ubyte = if (col > 0 && row > 0) guiCellOwnerAt(col - 1, row - 1) else GUI_OWNER_DESKTOP
+        val hasLeft: bool = oLeft < GUI_MAX_WINDOWS
+        val hasAbove: bool = oAbove < GUI_MAX_WINDOWS
+
+        if (hasLeft) {
+            var sy: ubyte = if (row == guiWinRow[oLeft]) 2 else 0
+            while (sy < 8) {
+                guiBitmap[bmpOff + sy.toUword()] = guiBitmap[bmpOff + sy.toUword()] | 0xc0
+                sy++
+            }
+        }
+        if (hasAbove) {
+            val topMask: ubyte = if (col == guiWinCol[oAbove]) 0x3f else 0xff
+            guiBitmap[bmpOff] = guiBitmap[bmpOff] | topMask
+            guiBitmap[bmpOff + 1] = guiBitmap[bmpOff + 1] | topMask
+        } else if (!hasLeft && oDiag < GUI_MAX_WINDOWS) {
+            guiBitmap[bmpOff] = guiBitmap[bmpOff] | 0xc0
+            guiBitmap[bmpOff + 1] = guiBitmap[bmpOff + 1] | 0xc0
+        }
+
+        screenOff++
+        bmpOff = bmpOff + 8
+        i++
+    }
+}
+
+// Render one row (localRow = 0 or 1) of a window's 16px Classic Mac/GEOS title bar
+// into guiRowBuf and copy the visible dirty span [cStart..cStart+count-1] to VIC Bank 3.
+private noinline fun compositeTitleBarSpan(
+    wid: ubyte,
+    row: ubyte,
+    localRow: ubyte,
+    cStart: ubyte,
+    count: ubyte
+) {
+    val winCol: ubyte = guiWinCol[wid]
+    val winW: ubyte = guiWinWCols[wid]
+    val rowBytes: uword = winW.toUword() shl 3
+    val active: bool = (wid == guiActiveWin)
+
+    guiRowInvalidate()
+    var b: uword = 0
+    while (b < rowBytes) {
+        guiRowBuf[b] = 0x00
+        b++
+    }
+
+    val yLo: ubyte = if (localRow == 0) 2 else 0
+    val yHi: ubyte = if (localRow == 0) 8 else 6
+    val dstY0: ubyte = if (localRow == 0) 4 else 0
+    val gStart: ubyte = if (localRow == 0) 0 else 4
+    val gEnd: ubyte = if (localRow == 0) 3 else 7
+
+    if (active) {
+        // Classic Mac horizontal pinstripes inside [x = 2 .. rowBytes - 3].
+        var cell: ubyte = 0
+        while (cell < winW) {
+            val off: uword = cell.toUword() shl 3
+            var pat: ubyte = 0xff
+            if (cell == 0) pat = 0x3f
+            if (cell + 1 == winW) pat = pat & 0xfc
+            var py: ubyte = if (localRow == 0) 3 else 1
+            while (py < yHi) {
+                guiRowBuf[off + py.toUword()] = pat
+                py = py + 2
+            }
+            cell++
+        }
+
+        // White-haloed 9x9 close box at x = 5..13, y = 3..11 (cells 0 and 1).
+        if (winW >= 2) {
+            var y: ubyte = yLo
+            while (y < yHi) {
+                guiRowBuf[y.toUword()] = guiRowBuf[y.toUword()] & 0xe0
+                guiRowBuf[8 + y.toUword()] = 0x00
+                y++
+            }
+            val boxH: ubyte = 3
+            guiRowBuf[boxH.toUword()] = guiRowBuf[boxH.toUword()] | 0x07
+            guiRowBuf[8 + boxH.toUword()] = 0xfc
+            var sy: ubyte = if (localRow == 0) 4 else 0
+            val syEnd: ubyte = if (localRow == 0) 8 else 3
+            while (sy < syEnd) {
+                guiRowBuf[sy.toUword()] = guiRowBuf[sy.toUword()] | 0x04
+                guiRowBuf[8 + sy.toUword()] = 0x04
+                sy++
+            }
+        }
+    }
+
+    // Centered UTF-8 title with clean 4px white halo interrupting pinstripes.
+    val tlen: ubyte = guiWinTitleLen[wid]
+    val tBase: uword = wid.toUword() * GUI_WIN_TITLE_MAX.toUword()
+    if (tlen > 0) {
+        val titleW: uword = guiMeasureTextAddr(0x0640 + tBase, tlen, FontStyle.NORMAL)
+        val titleX: uword = if (rowBytes > titleW + 24) (rowBytes - titleW) ushr 1 else 18
+        if (active) {
+            val h0: uword = if (titleX >= 4) titleX - 4 else 2
+            var h1: uword = titleX + titleW + 3
+            if (h1 + 2 >= rowBytes) h1 = rowBytes - 3
+            guiRowFillHoriz(rowBytes, h0, h1, yLo, yHi, false)
+        }
+        guiDrawUtf8SliceAddrToRow(
+            GUI_ROW_BUF_ADDR, rowBytes - 2, titleX, dstY0,
+            0x0640, tBase, tlen, FontStyle.NORMAL, gStart, gEnd
+        )
+    }
+
+    // Crisp 1px outer frame: left (x=0), right (x=w-1), top (localRow=0, y=0),
+    // bottom title divider (localRow=1, y=7).
+    val rOff: uword = rowBytes - 8
+    var fy: ubyte = 0
+    while (fy < 8) {
+        guiRowBuf[fy.toUword()] = guiRowBuf[fy.toUword()] | 0x80
+        guiRowBuf[rOff + fy.toUword()] = guiRowBuf[rOff + fy.toUword()] | 0x01
+        fy++
+    }
+    val hEdgeOff: uword = if (localRow == 0) 0 else 7
     var c: ubyte = 0
-    while (c < count) {
-        guiScreen[scOff + c.toUword()] = chromeCol
+    while (c < winW) {
+        guiRowBuf[(c.toUword() shl 3) + hEdgeOff] = 0xff
         c++
     }
+
+    val rawChrome: ubyte = guiWinChromeColor[wid]
+    val chromeCol: ubyte = if (!active && rawChrome == 0x01) guiColorByte(Color.MEDIUM_GRAY, Color.WHITE) else rawChrome
+    guiBlitRowSpanToVic(row, cStart - winCol, cStart, count, chromeCol)
 }
 
 private noinline fun compositeWindowClientSpan(
@@ -306,21 +415,44 @@ private noinline fun compositeWindowClientSpan(
     val localCol: ubyte = cStart - guiWinCol[owner]
     val reuBmp: udword = guiWinBitmapRowReu(owner, clientRow) + (localCol.toUdword() shl 3)
     val reuCol: udword = guiWinColorRowReu(owner, clientRow) + localCol.toUdword()
-    val vicBmp: uword = GUI_BITMAP_ADDR + GUI_ROW_BITMAP_OFF[row] + (cStart.toUword() shl 3)
-    val vicCol: uword = GUI_SCREEN_ADDR + GUI_ROW_CELL_OFF[row] + cStart.toUword()
-    swapIn(vicBmp, reuBmp, count.toUword() shl 3)
-    swapIn(vicCol, reuCol, count.toUword())
+    val bmpOff: uword = GUI_ROW_BITMAP_OFF[row] + (cStart.toUword() shl 3)
+    swapIn(GUI_BITMAP_ADDR + bmpOff, reuBmp, count.toUword() shl 3)
+    swapIn(GUI_SCREEN_ADDR + GUI_ROW_CELL_OFF[row] + cStart.toUword(), reuCol, count.toUword())
+
+    // Overlay crisp 1px outer frame along client left, right, and bottom edges.
+    if ((guiWinFlags[owner] & GuiWinFlag.CHROME) != 0) {
+        if (localCol == 0) {
+            var y: ubyte = 0
+            while (y < 8) {
+                guiBitmap[bmpOff + y.toUword()] = guiBitmap[bmpOff + y.toUword()] | 0x80
+                y++
+            }
+        }
+        if (localCol + count == guiWinWCols[owner]) {
+            val rOff: uword = bmpOff + ((count - 1).toUword() shl 3)
+            var y: ubyte = 0
+            while (y < 8) {
+                guiBitmap[rOff + y.toUword()] = guiBitmap[rOff + y.toUword()] | 0x01
+                y++
+            }
+        }
+        if (clientRow + 1 == guiWinClientHRows(owner)) {
+            var c: ubyte = 0
+            while (c < count) {
+                guiBitmap[bmpOff + (c.toUword() shl 3) + 7] = 0xff
+                c++
+            }
+        }
+    }
 }
 
-// Composite all dirty cells onto VIC Bank 3 ($E000 bitmap + $C000 colors) using
-// direct zero-copy REU FETCH for every visible horizontal window client span.
+// Composite all dirty cells onto VIC Bank 3 ($E000 bitmap + $C000 colors).
 noinline fun guiCompositeDirty() {
     guiRowFlush()
 
     var row: ubyte = 0
     while (row < GUI_ROWS) {
         val dBase: ubyte = GUI_ROW_DIRTY_OFF[row]
-        // Quick-skip clean rows in 5 byte reads.
         val rowAny: ubyte = guiDirtyCells[dBase] |
             guiDirtyCells[dBase + 1] |
             guiDirtyCells[dBase + 2] |
@@ -351,16 +483,16 @@ noinline fun guiCompositeDirty() {
                 if (owner == GUI_OWNER_DESKTOP) {
                     compositeDesktopSpan(row, cStart, count)
                 } else if (owner == GUI_OWNER_MENUBAR) {
-                    guiCompositeMenuBarSpan(cStart, count)
+                    guiCompositeMenuBarSpan(row, cStart, count)
                 } else if (owner == GUI_OWNER_DROPDOWN) {
                     guiCompositeDropdownSpan(row, cStart, count)
                 } else if (owner < GUI_MAX_WINDOWS && guiWinUsed[owner]) {
                     val localRow: ubyte = row - guiWinRow[owner]
                     val hasChrome: bool = (guiWinFlags[owner] & GuiWinFlag.CHROME) != 0
-                    if (hasChrome && localRow == 0) {
-                        compositeTitleBarSpan(owner, row, cStart, count)
+                    if (hasChrome && localRow < GUI_CHROME_ROWS) {
+                        compositeTitleBarSpan(owner, row, localRow, cStart, count)
                     } else {
-                        val clientRow: ubyte = if (hasChrome) localRow - 1 else localRow
+                        val clientRow: ubyte = if (hasChrome) localRow - GUI_CHROME_ROWS else localRow
                         compositeWindowClientSpan(owner, row, cStart, count, clientRow)
                     }
                 }

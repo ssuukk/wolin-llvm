@@ -1,35 +1,31 @@
-// examples/gui_os/app_clock.kt - Live uptime clock .wproc app
-//
-// Demonstrates timeout-driven periodic updates (`guiWaitEvent(ev, 50)`)
-// alongside `Canvas` + custom bar graph drawing.
+// examples/gui_os/app_clock.kt - Live uptime clock .wproc app (airy Classic Mac style)
 
 package demo.app_clock
 
 import wolin.gui.*
 import wolin.os.*
 
-private const val PAL_BG: ubyte = (GuiColor.LIGHT_GREEN shl 4) | GuiColor.BLACK
-private const val PAL_CHROME: ubyte = (GuiColor.BLACK shl 4) | GuiColor.LIGHT_GRAY
+private const val PAL_WHITE: ubyte = 0x01 // BLACK on WHITE
 
 var win = GuiWindow()
 var secs: ubyte = 0
 var mins: ubyte = 0
-var barCanvas = Canvas(x = 8, y = 20, w = 104, h = 10, style = GuiBoxStyle.SUNKEN)
+var barCanvas = Canvas(x = 12, y = 26, w = 120, h = 12, style = GuiBoxStyle.SUNKEN)
 
 private fun redraw() {
-    val barW: uword = (secs.toUword() * 100) / 60
+    val barW: uword = (secs.toUword() * 116) / 60
     win.draw {
-        clear(PAL_BG)
-        text(8, 5, a"Uptime $mins m $secs s", style = FontStyle.BOLD)
+        clear(PAL_WHITE)
+        text(12, 9, a"Uptime: $mins m $secs s", style = FontStyle.BOLD)
         barCanvas.draw(this)
         if (barW > 0) {
-            fillRect(10, 22, barW, 6, GuiDrawMode.SET)
+            fillRect(14, 28, barW, 8, GuiDrawMode.SET)
         }
     }
 }
 
 fun main() {
-    win.open(col = 22, row = 2, wCols = 16, hRows = 6, title = a"Clock", fgBg = PAL_BG, chrome = PAL_CHROME)
+    win.open(col = 14, row = 5, wCols = 18, hRows = 8, title = a"Clock", fgBg = PAL_WHITE, chrome = PAL_WHITE)
     win.menuBar {
         menu(a"Clock") {
             item(1, a"Reset")
@@ -49,7 +45,6 @@ fun main() {
                 win.close()
             }
         } else {
-            // 50 ticks (~1 s at 50 Hz) elapsed
             secs++
             if (secs >= 60) {
                 secs = 0

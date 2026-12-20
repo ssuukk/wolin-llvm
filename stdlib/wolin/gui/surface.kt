@@ -9,6 +9,8 @@ import c64.reu.*
 const val GUI_MAX_WINDOWS: ubyte = 12
 const val GUI_WIN_TITLE_MAX: ubyte = 24
 const val GUI_TASK_NONE: ubyte = 0xff
+const val GUI_MENUBAR_ROWS: ubyte = 2
+const val GUI_CHROME_ROWS: ubyte = 2
 
 const val GUI_OWNER_DESKTOP: ubyte = 0xfe
 const val GUI_OWNER_MENUBAR: ubyte = 0xfd
@@ -67,13 +69,13 @@ inline fun guiWinReuBase(winId: ubyte): uword {
 }
 
 noinline fun guiWinClientRow0(winId: ubyte): ubyte {
-    return if ((guiWinFlags[winId] & GuiWinFlag.CHROME) != 0) guiWinRow[winId] + 1 else guiWinRow[winId]
+    return if ((guiWinFlags[winId] & GuiWinFlag.CHROME) != 0) guiWinRow[winId] + GUI_CHROME_ROWS else guiWinRow[winId]
 }
 
 noinline fun guiWinClientHRows(winId: ubyte): ubyte {
     val h: ubyte = guiWinHRows[winId]
     if ((guiWinFlags[winId] & GuiWinFlag.CHROME) != 0) {
-        return if (h > 1) h - 1 else 0
+        return if (h > GUI_CHROME_ROWS) h - GUI_CHROME_ROWS else 0
     }
     return h
 }
@@ -136,6 +138,10 @@ noinline fun guiMarkDirtyRect(col: ubyte, row: ubyte, wCols: ubyte, hRows: ubyte
         }
         r++
     }
+}
+
+noinline fun guiMarkWindowShadowDirty(col: ubyte, row: ubyte, wCols: ubyte, hRows: ubyte) {
+    guiMarkDirtyRect(col, row, wCols + 1, hRows + 1)
 }
 
 noinline fun guiMarkAllDirty() {

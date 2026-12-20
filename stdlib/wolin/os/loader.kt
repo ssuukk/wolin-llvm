@@ -151,7 +151,12 @@ fun osLoadProcessFromReu(bank: ubyte, prio: ubyte): ubyte {
         return TASK_NONE
     }
     osLock()
-    val slot: ubyte = osProcFindSlot(bank)
+    var slot: ubyte = osProcFindSlot(bank)
+    var claimedSlot: bool = false
+    if (slot == TASK_NONE) {
+        slot = osProcClaimBank(bank)
+        claimedSlot = (slot != TASK_NONE)
+    }
     if (slot == TASK_NONE || osProcThreads[slot] != 0) {
         osLoadLastError = 1
         osUnlock()
@@ -160,6 +165,7 @@ fun osLoadProcessFromReu(bank: ubyte, prio: ubyte): ubyte {
     val bankWord: uword = bank.toUword()
     swapIn(addrOf(osLoadHdr), udword(bankWord, __osProcWindowBase()), 16)
     if (!osValidateHeader()) {
+        if (claimedSlot) osProcBanks[slot] = 0
         osLoadLastError = 4
         osUnlock()
         return TASK_NONE
@@ -173,7 +179,10 @@ fun osLoadProcessFromReu(bank: ubyte, prio: ubyte): ubyte {
     osSeedProcess(bank, loadEnd, memEnd, zpDataLma, zpDataSize)
 
     val tid: ubyte = osSpawnLoadedProcess(bank, slot, prio, entry, memEnd)
-    if (tid == TASK_NONE) osLoadLastError = 6
+    if (tid == TASK_NONE) {
+        if (claimedSlot) osProcBanks[slot] = 0
+        osLoadLastError = 6
+    }
     osUnlock()
     return tid
 }

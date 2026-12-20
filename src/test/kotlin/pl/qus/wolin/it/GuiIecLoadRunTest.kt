@@ -62,11 +62,12 @@ class GuiIecLoadRunTest {
                 stdlib.resolve("wolin/os/syscalls.kt").toString(),
                 stdlib.resolve("wolin/gui/vic_bank3.kt").toString(),
                 stdlib.resolve("wolin/gui/syscalls.kt").toString(),
-                stdlib.resolve("wolin/gui/font_data.kt").toString(),
+                stdlib.resolve("wolin/gui/font_reu.kt").toString(),
                 stdlib.resolve("wolin/gui/font_render.kt").toString(),
                 stdlib.resolve("wolin/gui/surface.kt").toString(),
                 stdlib.resolve("wolin/gui/draw2d.kt").toString(),
                 stdlib.resolve("wolin/gui/compositor.kt").toString(),
+                stdlib.resolve("wolin/gui/desktop.kt").toString(),
                 stdlib.resolve("wolin/gui/menubar.kt").toString(),
                 stdlib.resolve("wolin/gui/window_manager.kt").toString(),
                 srvSrc.toString(),
@@ -90,6 +91,7 @@ class GuiIecLoadRunTest {
         // 1. Build gui_server.wproc and pack into REU Bank 5 (Bank 6 left empty for disk load!).
         val srvPayload = buildGuiServer(dir, stdlib)
         val reuImage = ByteArray(1024 * 1024)
+        Path.of("examples/gui_os/sysfont.bin").readBytes().copyInto(reuImage, destinationOffset = 0x8000)
         srvPayload.copyInto(reuImage, destinationOffset = (5 shl 16) + 0x6000)
         val reuFile = dir.resolve("gui_p4_reu.bin")
         reuFile.writeBytes(reuImage)
@@ -219,7 +221,7 @@ class GuiIecLoadRunTest {
                 if (tid != TASK_NONE && sysRecv(5, msg)) {
                     osSleep(2)
                     kout[10] = msg.lo
-                    kout[11] = guiScreen[guiCellOffset(6, 5)] // WHITE on BLUE == 0x16
+                    kout[11] = guiScreen[guiCellOffset(6, 6)] // WHITE on BLUE == 0x16 (row 4+2=6)
                     kout[12] = cpuPort                        // must still be $35!
                     kout[15] = 0xaa
                 }
@@ -311,7 +313,7 @@ class GuiIecLoadRunTest {
             assertEquals(0, dump[9], "osLoadLastError should be 0; dump=$dump")
             assertEquals(0xaa, dump[15], "kernel completion sentinel missing; dump=$dump")
             assertEquals(0, dump[10], "DISKAPP window id should be 0; dump=$dump")
-            assertEquals(0x16, dump[11], "live VIC Bank 3 screen cell (6,5) should be 0x16 (WHITE on BLUE); dump=$dump")
+            assertEquals(0x16, dump[11], "live VIC Bank 3 screen cell (6,6) should be 0x16 (WHITE on BLUE); dump=$dump")
             assertEquals(0x35, dump[12], "CPU port $01 must remain $35 (no KERNAL ROM); dump=$dump")
             assertEquals(0x5a, dump[32 + 1], "DISKAPP sentinel $5A missing; dump=$dump")
         } finally {

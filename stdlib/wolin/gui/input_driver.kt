@@ -36,8 +36,8 @@ private const val KBD_UNSHIFTED: ubyte[64] = [
     0x2b, 0x70, 0x6c, 0x2d, 0x2e, 0x3a, 0x40, 0x2c,
     // col 6: \, *, ;, HOME, RSHIFT, =, ^, /
     0x5c, 0x2a, 0x3b, 0x84, 0x00, 0x3d, 0x5e, 0x2f,
-    // col 7: 1, ~, CTRL, 2, SPACE, C=, q, ESC(RUN/STOP)
-    0x31, 0x7e, 0x00, 0x32, 0x20, 0x00, 0x71, 0x1b
+    // col 7: 1, _(left-arrow, PETSCII/ASCII 0x5F), CTRL, 2, SPACE, C=, q, ESC(RUN/STOP)
+    0x31, 0x5f, 0x00, 0x32, 0x20, 0x00, 0x71, 0x1b
 ]
 
 private const val KBD_SHIFTED: ubyte[64] = [
@@ -51,13 +51,36 @@ private const val KBD_SHIFTED: ubyte[64] = [
     0x27, 0x59, 0x47, 0x28, 0x42, 0x48, 0x55, 0x56,
     // col 4: ), I, J, 0, M, K, O, N
     0x29, 0x49, 0x4a, 0x30, 0x4d, 0x4b, 0x4f, 0x4e,
-    // col 5: +, P, L, -, >, [, @, <
-    0x2b, 0x50, 0x4c, 0x2d, 0x3e, 0x5b, 0x40, 0x3c,
-    // col 6: |, *, ], HOME, RSHIFT, =, ^, ?
-    0x7c, 0x2a, 0x5d, 0x84, 0x00, 0x3d, 0x5e, 0x3f,
+    // col 5: +, P, L, _, >, [, {, <
+    0x2b, 0x50, 0x4c, 0x5f, 0x3e, 0x5b, 0x7b, 0x3c,
+    // col 6: |, }, ], HOME, RSHIFT, =, ~, ?
+    0x7c, 0x7d, 0x5d, 0x84, 0x00, 0x3d, 0x7e, 0x3f,
     // col 7: !, ~, CTRL, ", SPACE, C=, Q, ESC
     0x21, 0x7e, 0x00, 0x22, 0x20, 0x00, 0x51, 0x1b
 ]
+
+// Compact C= (Commodore) override table for CIA1 matrix indices 43..57 (15 B):
+//   43 '-' -> '_', 45 ':' -> '{', 46 '@' -> '`', 48 '£' -> '|',
+//   49 '*' -> '}', 50 ';' -> '}', 54 '↑' -> '~', 57 '←' -> '`'.
+// Index 24 ('7'/'\'') also maps to '`' with C=.
+private const val KBD_CBM_PUNCT: ubyte[15] = [
+    0x5f, 0x00, 0x7b, 0x60, 0x00, 0x7c, 0x7d, 0x7d,
+    0x00, 0x00, 0x00, 0x7e, 0x00, 0x00, 0x60
+]
+
+// Decode a CIA1 matrix index (0..63) with modifier bits (GuiMod.SHIFT / GuiMod.CBM)
+// into a full printable ASCII character (0x20..0x7E) or GuiKey control code.
+fun guiKbdDecode(idx: ubyte, mods: ubyte): ubyte {
+    if ((mods & GuiMod.CBM) != 0) {
+        if (idx == 24) return 0x60
+        if (idx >= 43 && idx <= 57) {
+            val c: ubyte = KBD_CBM_PUNCT[idx - 43]
+            if (c != 0) return c
+        }
+    }
+    if ((mods & GuiMod.SHIFT) != 0) return KBD_SHIFTED[idx]
+    return KBD_UNSHIFTED[idx]
+}
 
 private const val COL_MASK: ubyte[8] = [0xfe, 0xfd, 0xfb, 0xf7, 0xef, 0xdf, 0xbf, 0x7f]
 private const val ROW_BIT: ubyte[8] = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80]
@@ -244,7 +267,7 @@ fun guiInputPollOnce() {
         inLastKeyChar = 0
         inRepeatTimer = 0
     } else if (pressedIdx != inLastKeyCode) {
-        val ch: ubyte = if ((mods & GuiMod.SHIFT) != 0) KBD_SHIFTED[pressedIdx] else KBD_UNSHIFTED[pressedIdx]
+        val ch: ubyte = guiKbdDecode(pressedIdx, mods)
         inLastKeyCode = pressedIdx
         inLastKeyChar = ch
         inRepeatTimer = INPUT_REPEAT_DELAY

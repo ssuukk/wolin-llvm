@@ -216,38 +216,25 @@ noinline fun guiSurfDrawTextAddr(
     val clipH: ubyte = clientHRows shl 3
     if (len == 0 || x >= clipW || y >= clipH) return
 
-    var buf: ubyte[uword]^bufAddr
     val row0: ubyte = y ushr 3
     val ySub: ubyte = y & 7
     val topCount: ubyte = 8 - ySub // scanlines drawn in row0 (1..8)
 
-    // Pass 1: top slice in cell row `row0`.
+    // Pass 1: top slice in cell row `row0` (UTF-8 aware).
     guiRowLoad(winId, row0)
-    var cx: uword = x
-    var i: ubyte = 0
-    while (i < len && cx < clipW) {
-        val adv: ubyte = guiDrawGlyphSliceToRow(
-            GUI_ROW_BUF_ADDR, clipW, cx, ySub,
-            buf[startOff + i.toUword()], style, 0, topCount - 1
-        )
-        cx = cx + adv.toUword()
-        i++
-    }
+    guiDrawUtf8SliceAddrToRow(
+        GUI_ROW_BUF_ADDR, clipW, x, ySub,
+        bufAddr, startOff, len, style, 0, topCount - 1
+    )
     guiRowMarkDirty()
 
     // Pass 2: bottom slice in cell row `row0 + 1` if straddling an 8px boundary.
     if (ySub != 0 && (row0 + 1) < clientHRows) {
         guiRowLoad(winId, row0 + 1)
-        cx = x
-        i = 0
-        while (i < len && cx < clipW) {
-            val adv: ubyte = guiDrawGlyphSliceToRow(
-                GUI_ROW_BUF_ADDR, clipW, cx, 0,
-                buf[startOff + i.toUword()], style, topCount, 7
-            )
-            cx = cx + adv.toUword()
-            i++
-        }
+        guiDrawUtf8SliceAddrToRow(
+            GUI_ROW_BUF_ADDR, clipW, x, 0,
+            bufAddr, startOff, len, style, topCount, 7
+        )
         guiRowMarkDirty()
     }
 }

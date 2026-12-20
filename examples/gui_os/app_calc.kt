@@ -1,32 +1,29 @@
-// examples/gui_os/app_calc.kt - Compact interactive calculator .wproc app
-//
-// Demonstrates multi-button widget layout with zero color clash.
+// examples/gui_os/app_calc.kt - Classic Mac Desk-Accessory Calculator (.wproc)
 
 package demo.app_calc
 
 import wolin.gui.*
 import wolin.os.*
 
-private const val PAL_BG: ubyte = (GuiColor.BLACK shl 4) | GuiColor.LIGHT_GRAY
-private const val PAL_CHROME: ubyte = (GuiColor.WHITE shl 4) | GuiColor.BLUE
+private const val PAL_WHITE: ubyte = 0x01 // BLACK on WHITE
 
 var win = GuiWindow()
 var acc: uword = 0
 var cur: uword = 0
 var pendingOp: ubyte = 0 // 0=none, 1=add, 2=sub
 
-var btn1 = Button(x = 6, y = 20, w = 22, h = 13, label = a"1", labelOffX = 8, labelOffY = 3)
-var btn2 = Button(x = 30, y = 20, w = 22, h = 13, label = a"2", labelOffX = 8, labelOffY = 3)
-var btn3 = Button(x = 54, y = 20, w = 22, h = 13, label = a"3", labelOffX = 8, labelOffY = 3)
-var btnAdd = Button(x = 80, y = 20, w = 22, h = 13, label = a"+", labelOffX = 8, labelOffY = 3)
+var btn1 = Button(x = 10, y = 26, w = 22, h = 14, label = a"1", labelOffX = 8, labelOffY = 3)
+var btn2 = Button(x = 36, y = 26, w = 22, h = 14, label = a"2", labelOffX = 8, labelOffY = 3)
+var btn3 = Button(x = 62, y = 26, w = 22, h = 14, label = a"3", labelOffX = 8, labelOffY = 3)
+var btnAdd = Button(x = 90, y = 26, w = 22, h = 14, label = a"+", labelOffX = 8, labelOffY = 3)
 
-var btn4 = Button(x = 6, y = 35, w = 22, h = 13, label = a"4", labelOffX = 8, labelOffY = 3)
-var btn5 = Button(x = 30, y = 35, w = 22, h = 13, label = a"5", labelOffX = 8, labelOffY = 3)
-var btn6 = Button(x = 54, y = 35, w = 22, h = 13, label = a"6", labelOffX = 8, labelOffY = 3)
-var btnSub = Button(x = 80, y = 35, w = 22, h = 13, label = a"-", labelOffX = 8, labelOffY = 3)
+var btn4 = Button(x = 10, y = 44, w = 22, h = 14, label = a"4", labelOffX = 8, labelOffY = 3)
+var btn5 = Button(x = 36, y = 44, w = 22, h = 14, label = a"5", labelOffX = 8, labelOffY = 3)
+var btn6 = Button(x = 62, y = 44, w = 22, h = 14, label = a"6", labelOffX = 8, labelOffY = 3)
+var btnSub = Button(x = 90, y = 44, w = 22, h = 14, label = a"-", labelOffX = 8, labelOffY = 3)
 
-var btnClr = Button(x = 6, y = 50, w = 46, h = 13, label = a"Clr", labelOffX = 14, labelOffY = 3)
-var btnEq = Button(x = 54, y = 50, w = 48, h = 13, label = a"=", labelOffX = 20, labelOffY = 3)
+var btnClr = Button(x = 10, y = 62, w = 48, h = 14, label = a"Clr", labelOffX = 14, labelOffY = 3)
+var btnEq = Button(x = 62, y = 62, w = 50, h = 14, label = a"=", labelOffX = 21, labelOffY = 3)
 
 private fun applyPending() {
     if (pendingOp == 1) {
@@ -48,9 +45,9 @@ private fun pushDigit(d: ubyte) {
 private fun redraw() {
     val shown: uword = if (cur != 0 || pendingOp == 0) cur else acc
     win.draw {
-        clear(PAL_BG)
-        box(6, 3, 96, 14, GuiBoxStyle.SUNKEN)
-        text(10, 6, a"$shown", style = FontStyle.BOLD)
+        clear(PAL_WHITE)
+        box(10, 6, 102, 15, GuiBoxStyle.SUNKEN)
+        text(16, 10, a"$shown", style = FontStyle.BOLD)
         btn1.draw(this); btn2.draw(this); btn3.draw(this); btnAdd.draw(this)
         btn4.draw(this); btn5.draw(this); btn6.draw(this); btnSub.draw(this)
         btnClr.draw(this); btnEq.draw(this)
@@ -58,7 +55,7 @@ private fun redraw() {
 }
 
 fun main() {
-    win.open(col = 2, row = 11, wCols = 14, hRows = 10, title = a"Calc", fgBg = PAL_BG, chrome = PAL_CHROME)
+    win.open(col = 12, row = 7, wCols = 16, hRows = 13, title = a"Calc", fgBg = PAL_WHITE, chrome = PAL_WHITE)
     win.menuBar {
         menu(a"Calc") {
             item(1, a"Clear")

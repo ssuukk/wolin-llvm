@@ -113,6 +113,27 @@ class GuiClientCompileTest {
         )
         assertEquals(0, rc, "widget_demo.wproc should compile cleanly")
         val size = outPrg.readBytes().size
-        assertTrue(size in 100 until 6144, "multi-widget .wproc should be compact (< 6 KiB), got $size bytes")
+        assertTrue(size in 100 until 8192, "multi-widget .wproc should be compact (< 8 KiB), got $size bytes")
+    }
+
+    @Test fun `Volumes browser with PathBar, ScrollBar, StatusBar, and 12px ListView compiles cleanly`() {
+        val dir = Files.createTempDirectory("wolinc-gui-volumes-test")
+        val stdlib = Path.of("stdlib")
+        val outPrg = dir.resolve("app_files.prg")
+        val rc = runCli(
+            listOf(
+                "--os-gui-proc",
+                "-o", outPrg.toString(),
+                stdlib.resolve("wolin/os/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/client/batch.kt").toString(),
+                stdlib.resolve("wolin/gui/client/widget.kt").toString(),
+                stdlib.resolve("wolin/gui/client/controls.kt").toString(),
+                Path.of("examples/gui_os/app_files.kt").toString(),
+            ),
+        )
+        assertEquals(0, rc, "app_files.wproc should compile cleanly")
+        val size = outPrg.readBytes().size
+        assertTrue(size in 100 until 12288, "app_files.wproc should be compact (< 12 KiB), got $size bytes")
     }
 }

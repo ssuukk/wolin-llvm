@@ -261,8 +261,8 @@ impl GuiWindow {
         wCols: ubyte,
         hRows: ubyte,
         title: string,
-        fgBg: ubyte = 0x16,
-        chrome: ubyte = 0x0f,
+        fgBg: ubyte = 0x01,
+        chrome: ubyte = 0x01,
         flags: ubyte = GuiWinFlag.CHROME
     ): ubyte {
         var tlen: ubyte = guiStrLen(title)

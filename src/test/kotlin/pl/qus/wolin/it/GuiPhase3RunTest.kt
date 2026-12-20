@@ -44,11 +44,12 @@ class GuiPhase3RunTest {
                 stdlib.resolve("wolin/os/syscalls.kt").toString(),
                 stdlib.resolve("wolin/gui/vic_bank3.kt").toString(),
                 stdlib.resolve("wolin/gui/syscalls.kt").toString(),
-                stdlib.resolve("wolin/gui/font_data.kt").toString(),
+                stdlib.resolve("wolin/gui/font_reu.kt").toString(),
                 stdlib.resolve("wolin/gui/font_render.kt").toString(),
                 stdlib.resolve("wolin/gui/surface.kt").toString(),
                 stdlib.resolve("wolin/gui/draw2d.kt").toString(),
                 stdlib.resolve("wolin/gui/compositor.kt").toString(),
+                stdlib.resolve("wolin/gui/desktop.kt").toString(),
                 stdlib.resolve("wolin/gui/menubar.kt").toString(),
                 stdlib.resolve("wolin/gui/window_manager.kt").toString(),
                 srvSrc.toString(),
@@ -146,9 +147,27 @@ class GuiPhase3RunTest {
         assertEquals(0, procRc, "failed to compile menu_app.wproc")
         val procPayload = procPrg.readBytes().copyOfRange(2, procPrg.readBytes().size)
 
+        val tasksPrg = dir.resolve("app_tasks.prg")
+        val tasksRc = runCli(
+            listOf(
+                "--os-gui-proc",
+                "-o", tasksPrg.toString(),
+                stdlib.resolve("wolin/os/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/client/batch.kt").toString(),
+                stdlib.resolve("wolin/gui/client/widget.kt").toString(),
+                stdlib.resolve("wolin/gui/client/controls.kt").toString(),
+                Path.of("examples/gui_os/app_tasks.kt").toString(),
+            ),
+        )
+        assertEquals(0, tasksRc, "failed to compile app_tasks.wproc")
+        val tasksPayload = tasksPrg.readBytes().copyOfRange(2, tasksPrg.readBytes().size)
+
         val reuImage = ByteArray(1024 * 1024)
+        Path.of("examples/gui_os/sysfont.bin").readBytes().copyInto(reuImage, destinationOffset = 0x8000)
         srvPayload.copyInto(reuImage, destinationOffset = (5 shl 16) + 0x6000)
         procPayload.copyInto(reuImage, destinationOffset = (6 shl 16) + 0x6000)
+        tasksPayload.copyInto(reuImage, destinationOffset = (11 shl 16) + 0x6000)
         val reuFile = dir.resolve("gui_p3_reu.bin")
         reuFile.writeBytes(reuImage)
 
@@ -180,36 +199,36 @@ class GuiPhase3RunTest {
                     osSleep(1)
 
                     // (a) Drag title bar from (col=4,row=3) to (col=10,row=6).
+                    // Click on title bar at col=6 (x=50), row=3 (y=26), drag to col=12 (x=98), row=6 (y=50).
                     inject(GuiEventType.MOUSE_DOWN, 50, 26, uword(0, GuiMod.LMB))
                     inject(GuiEventType.MOUSE_MOVE, 98, 50, uword(0, GuiMod.LMB))
                     inject(GuiEventType.MOUSE_UP, 98, 50, uword(0, GuiMod.LMB))
-                    // Verify live VIC Bank 3 shows window client at (10,7) == 0x16 and old (4,4) == desktop!
-                    kout[0] = guiScreen[guiCellOffset(10, 7)]
+                    // Verify live VIC Bank 3 shows window client at (10,8) == 0x16 (row 6+2=8) and old (4,4) == desktop!
+                    kout[0] = guiScreen[guiCellOffset(10, 8)]
                     kout[1] = guiBitmap[guiBitmapCellOffset(4, 4)]
 
-                    // (b) Click inside dragged client area (origin x=80, y=56) at (92, 66) -> local (12, 10).
-                    inject(GuiEventType.MOUSE_DOWN, 92, 66, uword(0, GuiMod.LMB))
-                    inject(GuiEventType.MOUSE_UP, 92, 66, uword(0, GuiMod.LMB))
+                    // (b) Click inside dragged client area (origin x=80, y=64) at (92, 74) -> local (12, 10).
+                    inject(GuiEventType.MOUSE_DOWN, 92, 74, uword(0, GuiMod.LMB))
+                    inject(GuiEventType.MOUSE_UP, 92, 74, uword(0, GuiMod.LMB))
 
-                    // (c) Open "File" menu on Row 0 (starts at x=20 -> col 2), hover item 1 (row 2), click!
-                    inject(GuiEventType.MOUSE_DOWN, 24, 3, uword(0, GuiMod.LMB))
-                    // Dropdown cell (2, 2) must now be WHITE/BLACK menu color 0x01!
-                    kout[2] = guiScreen[guiCellOffset(2, 2)]
-                    inject(GuiEventType.MOUSE_MOVE, 24, 18, 0)
-                    inject(GuiEventType.MOUSE_DOWN, 24, 18, uword(0, GuiMod.LMB))
-                    // Dropdown closed: cell (2, 2) must revert to desktop dither 0x55!
-                    kout[3] = guiBitmap[guiBitmapCellOffset(2, 2)]
+                    // (c) Open "File" menu on 16px bar (starts at x=50 -> col 6), hover item 1 (row 3, y=26), click!
+                    inject(GuiEventType.MOUSE_DOWN, 56, 6, uword(0, GuiMod.LMB))
+                    // Dropdown cell (6, 3) must now be BLACK on WHITE menu color 0x01!
+                    kout[2] = guiScreen[guiCellOffset(6, 3)]
+                    inject(GuiEventType.MOUSE_MOVE, 56, 26, 0)
+                    inject(GuiEventType.MOUSE_DOWN, 56, 26, uword(0, GuiMod.LMB))
+                    // Dropdown closed: cell (6, 3) must revert to flat cyan desktop 0x00!
+                    kout[3] = guiBitmap[guiBitmapCellOffset(6, 3)]
 
-                    // (d) Click close box [x] on dragged title bar (col=10 -> x=82, row=6 -> y=50).
-                    inject(GuiEventType.MOUSE_DOWN, 82, 50, uword(0, GuiMod.LMB))
+                    // (d) Click 9x9 close box on dragged title bar (col=10 -> leftX=80, row=6 -> topY=48; box at 85..93, 51..59).
+                    inject(GuiEventType.MOUSE_DOWN, 88, 54, uword(0, GuiMod.LMB))
                     osSleep(4)
-                    // After app destroys window on CLOSE, cell (10, 7) must revert to desktop dither 0x55!
-                    kout[4] = guiBitmap[guiBitmapCellOffset(10, 7)]
+                    // After app destroys window on CLOSE, cell (10, 8) must revert to flat cyan desktop 0x00!
+                    kout[4] = guiBitmap[guiBitmapCellOffset(10, 8)]
                     kout[15] = 0x88
                 }
-                while (true) {
-                    osYield()
-                }
+                osTaskExit()
+                while (true) {}
             }
 
             fun main() {
@@ -279,10 +298,10 @@ class GuiPhase3RunTest {
             val dump = mem.map { it.toInt() and 0xff }
             assertEquals(0x88, dump[15], "kernel sentinel missing; dump=$dump")
             assertEquals(0x16, dump[0], "dragged window client visible at (10,7) == 0x16")
-            assertEquals(0x55, dump[1], "old footprint (4,4) reverted to desktop dither 0x55")
+            assertEquals(0x00, dump[1], "old footprint (4,4) reverted to flat cyan desktop 0x00")
             assertEquals(0x01, dump[2], "dropdown visible at (2,2) == BLACK on WHITE (0x01)")
-            assertEquals(0x55, dump[3], "dropdown area (2,2) restored to desktop dither 0x55")
-            assertEquals(0x55, dump[4], "destroyed window area (10,7) restored to desktop dither 0x55")
+            assertEquals(0x00, dump[3], "dropdown area (2,2) restored to flat cyan desktop 0x00")
+            assertEquals(0x00, dump[4], "destroyed window area (10,7) restored to flat cyan desktop 0x00")
 
             assertEquals(0x66, dump[16 + 15], "app sentinel missing; dump=$dump")
             assertEquals(0, dump[16 + 0], "wid == 0")
@@ -389,9 +408,27 @@ class GuiPhase3RunTest {
         assertEquals(0, procRc, "failed to compile notes_stress.wproc")
         val procPayload = procPrg.readBytes().copyOfRange(2, procPrg.readBytes().size)
 
+        val tasksPrg = dir.resolve("app_tasks.prg")
+        val tasksRc = runCli(
+            listOf(
+                "--os-gui-proc",
+                "-o", tasksPrg.toString(),
+                stdlib.resolve("wolin/os/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/client/batch.kt").toString(),
+                stdlib.resolve("wolin/gui/client/widget.kt").toString(),
+                stdlib.resolve("wolin/gui/client/controls.kt").toString(),
+                Path.of("examples/gui_os/app_tasks.kt").toString(),
+            ),
+        )
+        assertEquals(0, tasksRc, "failed to compile app_tasks.wproc")
+        val tasksPayload = tasksPrg.readBytes().copyOfRange(2, tasksPrg.readBytes().size)
+
         val reuImage = ByteArray(1024 * 1024)
+        Path.of("examples/gui_os/sysfont.bin").readBytes().copyInto(reuImage, destinationOffset = 0x8000)
         srvPayload.copyInto(reuImage, destinationOffset = (5 shl 16) + 0x6000)
         procPayload.copyInto(reuImage, destinationOffset = (6 shl 16) + 0x6000)
+        tasksPayload.copyInto(reuImage, destinationOffset = (11 shl 16) + 0x6000)
         val reuFile = dir.resolve("gui_del_storm_reu.bin")
         reuFile.writeBytes(reuImage)
 
@@ -599,9 +636,27 @@ class GuiPhase3RunTest {
         assertEquals(0, procRc, "failed to compile tm_app.wproc")
         val procPayload = procPrg.readBytes().copyOfRange(2, procPrg.readBytes().size)
 
+        val tasksPrg = dir.resolve("app_tasks.prg")
+        val tasksRc = runCli(
+            listOf(
+                "--os-gui-proc",
+                "-o", tasksPrg.toString(),
+                stdlib.resolve("wolin/os/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/client/batch.kt").toString(),
+                stdlib.resolve("wolin/gui/client/widget.kt").toString(),
+                stdlib.resolve("wolin/gui/client/controls.kt").toString(),
+                Path.of("examples/gui_os/app_tasks.kt").toString(),
+            ),
+        )
+        assertEquals(0, tasksRc, "failed to compile app_tasks.wproc")
+        val tasksPayload = tasksPrg.readBytes().copyOfRange(2, tasksPrg.readBytes().size)
+
         val reuImage = ByteArray(1024 * 1024)
+        Path.of("examples/gui_os/sysfont.bin").readBytes().copyInto(reuImage, destinationOffset = 0x8000)
         srvPayload.copyInto(reuImage, destinationOffset = (5 shl 16) + 0x6000)
         procPayload.copyInto(reuImage, destinationOffset = (6 shl 16) + 0x6000)
+        tasksPayload.copyInto(reuImage, destinationOffset = (11 shl 16) + 0x6000)
         val reuFile = dir.resolve("gui_tasks_reu.bin")
         reuFile.writeBytes(reuImage)
 
@@ -639,22 +694,32 @@ class GuiPhase3RunTest {
                     kout[3] = ti.lo
                     kout[4] = ti.hi
 
-                    // Open W menu on row 0 (x=6,y=3) then pick "Task Info" (row 2).
-                    inject(GuiEventType.MOUSE_DOWN, 6, 3, uword(0, GuiMod.LMB))
-                    inject(GuiEventType.MOUSE_DOWN, 8, 18, uword(0, GuiMod.LMB))
-                    osSleep(4)
+                    // Open Wolin menu on 16px bar (x=16,y=6) then pick "Task Info" (item 1 -> row 3, y=26).
+                    // Launches standalone app_tasks.wproc from REU Bank 11!
+                    inject(GuiEventType.MOUSE_DOWN, 16, 6, uword(0, GuiMod.LMB))
+                    inject(GuiEventType.MOUSE_DOWN, 16, 26, uword(0, GuiMod.LMB))
+                    osSleep(20)
 
-                    // Popup at col=5,row=4: chrome 0x16, client 0x0f, rendered text pixels.
+                    // Popup at col=5,row=4: 2-row Classic Mac chrome 0x01, client at row 6 (0x01), text at x=10,y=6 -> col=6,row=6,y=6.
                     kout[5] = guiScreen[guiCellOffset(5, 4)]
-                    kout[6] = guiScreen[guiCellOffset(5, 5)]
-                    kout[7] = guiBitmap[guiBitmapCellOffset(5, 5) + 2]
+                    kout[6] = guiScreen[guiCellOffset(5, 6)]
+                    kout[7] = guiBitmap[guiBitmapCellOffset(6, 6) + 6] | guiBitmap[guiBitmapCellOffset(6, 7)]
 
-                    // Close popup via its title-bar [x] gadget (col=5,row=4 -> x=42,y=35).
-                    inject(GuiEventType.MOUSE_DOWN, 42, 35, uword(0, GuiMod.LMB))
-                    osSleep(4)
-                    // Revealed cells belong to the app window underneath (WHITE on BLUE = 0x16).
+                    // Close popup via its title-bar 9x9 close box (col=5->x=40,row=4->y=32 -> box at 45..53, 35..43).
+                    inject(GuiEventType.MOUSE_DOWN, 48, 38, uword(0, GuiMod.LMB))
+                    osSleep(14)
+                    // Revealed cells belong to the app window underneath (col=2..13, row=2..7 -> client rows 4..7 = 0x16).
                     kout[8] = guiScreen[guiCellOffset(5, 4)]
-                    kout[9] = guiScreen[guiCellOffset(5, 5)]
+                    kout[9] = guiScreen[guiCellOffset(5, 6)]
+
+                    // Verify Desktop Icon ("Tasks" at col=35..38, row=7..9):
+                    // (a) Icon bitmap pixels are rendered on cyan desktop at (36, 7),
+                    // (b) Double-clicking (36, 8) -> x=292, y=68 launches app_tasks.wproc (Bank 11)!
+                    kout[10] = guiBitmap[guiBitmapCellOffset(36, 7) + 1]
+                    inject(GuiEventType.MOUSE_DOWN, 292, 68, uword(0, GuiMod.LMB))
+                    inject(GuiEventType.MOUSE_DOWN, 292, 68, uword(0, GuiMod.LMB))
+                    osSleep(20)
+                    kout[11] = guiScreen[guiCellOffset(5, 4)] // 0x01 Task Manager reopened by desktop icon!
                     kout[15] = 0xcc
                 }
                 osTaskExit()
@@ -729,11 +794,13 @@ class GuiPhase3RunTest {
             assertEquals(0x20, dump[3] and 0xf0, "app task priority == 2")
             assertTrue((dump[3] and 0x0f) != 0, "app task active")
             assertEquals(6, dump[4], "app task proc bank == 6")
-            assertEquals(0x16, dump[5], "Task Info popup title chrome color")
-            assertEquals(0x0f, dump[6], "Task Info popup client color")
+            assertEquals(0x01, dump[5], "Task Info popup Classic Mac title chrome color == 0x01")
+            assertEquals(0x01, dump[6], "Task Info popup client color == 0x01")
             assertTrue(dump[7] != 0, "Task Info popup rendered text pixels")
-            assertEquals(0x16, dump[8], "popup close restores app title-row cell")
-            assertEquals(0x16, dump[9], "popup close restores app client cell")
+            assertEquals(0x16, dump[8], "popup close restores app client cell at (5,4)")
+            assertEquals(0x16, dump[9], "popup close restores app client cell at (5,6)")
+            assertTrue(dump[10] != 0, "Tasks desktop icon bitmap pixels rendered at (36,7)")
+            assertEquals(0x01, dump[11], "double-clicking Tasks desktop icon reopens Task Info popup")
 
             // TextBox cursor test results at $0210..$0216
             assertEquals(5, dump[16 + 0], "TextBox len after cursor edits; dump=$dump")
@@ -835,6 +902,7 @@ class GuiPhase3RunTest {
         )
 
         val reuImage = ByteArray(1024 * 1024)
+        Path.of("examples/gui_os/sysfont.bin").readBytes().copyInto(reuImage, destinationOffset = 0x8000)
         srvPayload.copyInto(reuImage, destinationOffset = (5 shl 16) + 0x6000)
         appA.copyInto(reuImage, destinationOffset = (6 shl 16) + 0x6000)
         appB.copyInto(reuImage, destinationOffset = (7 shl 16) + 0x6000)
@@ -873,8 +941,8 @@ class GuiPhase3RunTest {
                     t++
                 }
                 osSleep(4)
-                kout[0] = guiScreen[guiCellOffset(3, 3)]   // inside A: must be PAL_A 0x16
-                kout[1] = guiScreen[guiCellOffset(17, 3)]  // inside B: must be PAL_B 0x07
+                kout[0] = guiScreen[guiCellOffset(3, 4)]   // inside A (row 2+2=4): must be PAL_A 0x16
+                kout[1] = guiScreen[guiCellOffset(17, 4)]  // inside B (row 2+2=4): must be PAL_B 0x07
                 kout[2] = if (aDone) 1 else 0
                 kout[3] = if (bDone) 1 else 0
                 kout[15] = 0xcc

@@ -39,6 +39,14 @@ java -cp "$CP" pl.qus.wolin.driver.MainKt \
   "$STD/wolin/gui/iec_io.kt" \
   "$OUT_DIR/kernel.kt"
 
+echo "Generating REU WFN1 system font (sysfont.bin / sysfont.prg)..."
+python3 "$REPO_ROOT/tools/gen_sysfont.py" --bin "$OUT_DIR/sysfont.bin"
+python3 - "$OUT_DIR/sysfont.bin" "$OUT_DIR/sysfont.prg" <<'PY'
+import sys, pathlib
+raw = pathlib.Path(sys.argv[1]).read_bytes()
+pathlib.Path(sys.argv[2]).write_bytes(b"\x00\x60" + raw)
+PY
+
 echo "Building gui_server.prg (--os-gui-proc, REU Bank 5)..."
 java -cp "$CP" pl.qus.wolin.driver.MainKt \
   --os-gui-proc \
@@ -49,11 +57,12 @@ java -cp "$CP" pl.qus.wolin.driver.MainKt \
   "$STD/wolin/os/syscalls.kt" \
   "$STD/wolin/gui/vic_bank3.kt" \
   "$STD/wolin/gui/syscalls.kt" \
-  "$STD/wolin/gui/font_data.kt" \
+  "$STD/wolin/gui/font_reu.kt" \
   "$STD/wolin/gui/font_render.kt" \
   "$STD/wolin/gui/surface.kt" \
   "$STD/wolin/gui/draw2d.kt" \
   "$STD/wolin/gui/compositor.kt" \
+  "$STD/wolin/gui/desktop.kt" \
   "$STD/wolin/gui/menubar.kt" \
   "$STD/wolin/gui/window_manager.kt" \
   "$OUT_DIR/gui_server.kt"
@@ -76,6 +85,8 @@ build_app app_hello
 build_app app_clock
 build_app app_notes
 build_app app_calc
+build_app app_files
+build_app app_tasks
 
 echo "Building boot.prg (BASIC/KERNAL LOAD REU bootstrap)..."
 java -cp "$CP" pl.qus.wolin.driver.MainKt \
@@ -83,17 +94,21 @@ java -cp "$CP" pl.qus.wolin.driver.MainKt \
   "$STD/c64/reu.kt" \
   "$OUT_DIR/boot.kt"
 
-echo "Packing 1 MiB REU image gui_os.reu (Bank 5=server, Banks 6..9=fallback apps)..."
+echo "Packing 1 MiB REU image gui_os.reu (Bank 0:\$8000=sysfont+icons, Bank 5=server, Banks 6..11=apps)..."
 python3 - "$OUT_DIR" <<'PY'
 import sys, pathlib
 out = pathlib.Path(sys.argv[1])
 reu = bytearray(1024 * 1024)
+font = (out / "sysfont.bin").read_bytes()
+reu[0x8000:0x8000 + len(font)] = font
 for bank, name in [
     (5, "gui_server.prg"),
     (6, "app_hello.prg"),
     (7, "app_clock.prg"),
     (8, "app_notes.prg"),
     (9, "app_calc.prg"),
+    (10, "app_files.prg"),
+    (11, "app_tasks.prg"),
 ]:
     data = (out / name).read_bytes()[2:]  # strip 2-byte $6000 PRG load header
     off = (bank << 16) + 0x6000
@@ -107,29 +122,34 @@ if [ -z "$C1541" ] && [ -x "$HOME/.local/bin/c1541" ]; then
   C1541="$HOME/.local/bin/c1541"
 fi
 if [ -n "$C1541" ]; then
-  echo "Building D64 disk image disk.d64 (HELLO, CLOCK, NOTES, CALC)..."
+  echo "Building D64 disk image disk.d64 (FILES, HELLO, CLOCK, NOTES, CALC, TASKS)..."
   rm -f "$OUT_DIR/disk.d64"
   "$C1541" -format "wolin gui,01" d64 "$OUT_DIR/disk.d64" \
     -attach "$OUT_DIR/disk.d64" \
+    -write "$OUT_DIR/app_files.prg" "files,p" \
     -write "$OUT_DIR/app_hello.prg" "hello,p" \
     -write "$OUT_DIR/app_clock.prg" "clock,p" \
     -write "$OUT_DIR/app_notes.prg" "notes,p" \
-    -write "$OUT_DIR/app_calc.prg" "calc,p" >/dev/null
+    -write "$OUT_DIR/app_calc.prg" "calc,p" \
+    -write "$OUT_DIR/app_tasks.prg" "tasks,p" >/dev/null
   echo "Wrote $OUT_DIR/disk.d64"
 fi
 
 if [ -n "$C1541" ]; then
-  echo "Building D64 disk image meatloaf.d64 (BOOT, KERNEL, GUI_SERVER, apps)..."
+  echo "Building D64 disk image meatloaf.d64 (BOOT, KERNEL, SYSFONT, GUI_SERVER, apps)..."
   rm -f "$OUT_DIR/meatloaf.d64"
   "$C1541" -format "wolin gui,01" d64 "$OUT_DIR/meatloaf.d64" \
     -attach "$OUT_DIR/meatloaf.d64" \
     -write "$OUT_DIR/boot.prg" "boot,p" \
     -write "$OUT_DIR/kernel.prg" "kernel,p" \
+    -write "$OUT_DIR/sysfont.prg" "sysfont,p" \
     -write "$OUT_DIR/gui_server.prg" "gui_server,p" \
     -write "$OUT_DIR/app_hello.prg" "hello,p" \
     -write "$OUT_DIR/app_clock.prg" "clock,p" \
     -write "$OUT_DIR/app_notes.prg" "notes,p" \
-    -write "$OUT_DIR/app_calc.prg" "calc,p" >/dev/null
+    -write "$OUT_DIR/app_calc.prg" "calc,p" \
+    -write "$OUT_DIR/app_files.prg" "files,p" \
+    -write "$OUT_DIR/app_tasks.prg" "tasks,p" >/dev/null
   echo "Wrote $OUT_DIR/meatloaf.d64"
 fi
 
@@ -140,12 +160,15 @@ rm -rf "$DEPLOY_DIR"
 mkdir -p "$DEPLOY_DIR"
 cp "$OUT_DIR/boot.prg" "$DEPLOY_DIR/BOOT"
 cp "$OUT_DIR/kernel.prg" "$DEPLOY_DIR/KERNEL"
+cp "$OUT_DIR/sysfont.prg" "$DEPLOY_DIR/SYSFONT"
 cp "$OUT_DIR/gui_server.prg" "$DEPLOY_DIR/GUI_SERVER"
 cp "$OUT_DIR/app_hello.prg" "$DEPLOY_DIR/HELLO"
 cp "$OUT_DIR/app_clock.prg" "$DEPLOY_DIR/CLOCK"
 cp "$OUT_DIR/app_notes.prg" "$DEPLOY_DIR/NOTES"
 cp "$OUT_DIR/app_calc.prg" "$DEPLOY_DIR/CALC"
-echo "Wrote $DEPLOY_DIR (BOOT, KERNEL, GUI_SERVER, HELLO, CLOCK, NOTES, CALC)"
+cp "$OUT_DIR/app_files.prg" "$DEPLOY_DIR/FILES"
+cp "$OUT_DIR/app_tasks.prg" "$DEPLOY_DIR/TASKS"
+echo "Wrote $DEPLOY_DIR (BOOT, KERNEL, SYSFONT, GUI_SERVER, FILES, HELLO, CLOCK, NOTES, CALC, TASKS)"
 
 echo ""
 echo "Standalone from device 8 (Meatloaf / 1541): copy meatloaf/* to one directory and from BASIC run:"

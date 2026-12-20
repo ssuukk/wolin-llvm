@@ -1,41 +1,39 @@
-// examples/gui_os/app_hello.kt - Declarative wolin.gui showcase app
+// examples/gui_os/app_hello.kt - Airy Classic Mac showcase app
 //
 // Demonstrates:
-//   - ASCII string literals & interpolation (a"Clicks: $clicks")
-//   - Receiver-lambda DSLs (win.menuBar { menu { item } }, win.draw { ... }, win.eventLoop { ... })
-//   - Struct constructor widget declarations (Label, Button, CheckBox)
+//   - Unified BLACK-on-WHITE Classic Mac theme & generous padding
+//   - REU WFN1 UTF-8 text rendering (bullet + Polish diacritics)
+//   - Declarative DrawBatch, MenuBar, Button & CheckBox widgets
 
 package demo.app_hello
 
 import wolin.gui.*
 import wolin.os.*
 
-private const val PAL_BG: ubyte = (GuiColor.WHITE shl 4) | GuiColor.BLUE
-private const val PAL_CHROME: ubyte = (GuiColor.BLACK shl 4) | GuiColor.CYAN
-private const val PAL_BTN: ubyte = (GuiColor.BLACK shl 4) | GuiColor.LIGHT_GRAY
+private const val PAL_WHITE: ubyte = 0x01 // BLACK on WHITE
 
 var clicks: ubyte = 0
 var win = GuiWindow()
-var lblTitle = Label(x = 6, y = 2, text = a"Hello from REU!", style = FontStyle.BOLD)
-var btnClick = Button(x = 6, y = 49, w = 72, h = 14, label = a"Click Me", labelOffX = 12, cellFgBg = PAL_BTN)
-var chkFast = CheckBox(x = 86, y = 51, label = a"Beep")
+var lblTitle = Label(x = 10, y = 7, text = a"Wolin OS", style = FontStyle.BOLD)
+var btnClick = Button(x = 10, y = 60, w = 74, h = 16, label = a"Click Me", labelOffX = 12, labelOffY = 4)
+var chkFast = CheckBox(x = 96, y = 63, label = a"Beep")
 
 private fun redraw() {
     win.draw {
-        clear(PAL_BG)
+        clear(PAL_WHITE)
         lblTitle.draw(this)
-        text(92, 2, a"Clicks: $clicks")
-        text(6, 12, a"Enable Ultimate 64 REU regs")
-        text(6, 21, a"for 48MHz mode")
-        text(6, 30, a"Wolin OS: REU multitasking,")
-        text(6, 39, a"hires GUI, windows, apps")
+        text(104, 7, a"Clicks: $clicks")
+        line(6, 19, 169, 19, GuiDrawMode.SET)
+        text(10, 25, a"320x200 Hires - 48MHz REU")
+        text(10, 37, a"REU WFN1 UTF-8 system font")
+        text(10, 49, a"Preemptive multitasking OS")
         btnClick.draw(this)
         chkFast.draw(this)
     }
 }
 
 fun main() {
-    win.open(col = 1, row = 2, wCols = 19, hRows = 9, title = a"Wolin OS", fgBg = PAL_BG, chrome = PAL_CHROME)
+    win.open(col = 8, row = 4, wCols = 22, hRows = 13, title = a"Hello", fgBg = PAL_WHITE, chrome = PAL_WHITE)
     win.menuBar {
         menu(a"File") {
             item(1, a"Reset")

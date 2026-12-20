@@ -440,6 +440,64 @@ required because `$0300-$04FF` is shared by all preempting apps; without it one
 app can overwrite another's in-progress batch and flush mixed commands to its
 own window surface.
 
+#### ASCII keyboard map (`stdlib/wolin/gui/input_driver.kt`)
+
+The 50 Hz CIA1 matrix driver decodes physical C64 keys (via `guiKbdDecode`) to
+standard printable ASCII (`0x20..0x7E`, matching the 96-glyph resident
+proportional font in `stdlib/wolin/gui/font_data.kt`) and `GuiKey` control
+codes delivered in `GuiEvent.param.lo` (`KEY_DOWN` / `KEY_UP`). Modifier bits
+are reported in `GuiEvent.mods` (`GuiMod.SHIFT = 0x04`, `GuiMod.CTRL = 0x08`,
+`GuiMod.CBM = 0x10`, alongside `GuiMod.LMB = 0x01` and `GuiMod.RMB = 0x02`).
+
+- **Letters (`A`–`Z`):** unshifted lowercase `a`–`z` (`0x61..0x7A`), `Shift` uppercase `A`–`Z` (`0x41..0x5A`).
+- **Digits (`1`–`9`, `0`):**
+
+| C64 key | Unshifted | `Shift` | `C=` |
+|---|---|---|---|
+| `1` | `1` (`0x31`) | `!` (`0x21`) | — |
+| `2` | `2` (`0x32`) | `"` (`0x22`) | — |
+| `3` | `3` (`0x33`) | `#` (`0x23`) | — |
+| `4` | `4` (`0x34`) | `$` (`0x24`) | — |
+| `5` | `5` (`0x35`) | `%` (`0x25`) | — |
+| `6` | `6` (`0x36`) | `&` (`0x26`) | — |
+| `7` | `7` (`0x37`) | `'` (`0x27`) | `` ` `` (`0x60`) |
+| `8` | `8` (`0x38`) | `(` (`0x28`) | — |
+| `9` | `9` (`0x39`) | `)` (`0x29`) | — |
+| `0` | `0` (`0x30`) | `0` (`0x30`) | — |
+
+- **Symbols & programming/JSON punctuation** (covers all 95 printable ASCII codes):
+
+| C64 key | Unshifted | `Shift` | `C=` |
+|---|---|---|---|
+| `←` (left arrow, PETSCII `0x5F`) | `_` (`0x5F`) | `~` (`0x7E`) | `` ` `` (`0x60`) |
+| `+` | `+` (`0x2B`) | `+` (`0x2B`) | — |
+| `-` | `-` (`0x2D`) | `_` (`0x5F`) | `_` (`0x5F`) |
+| `£` | `\` (`0x5C`) | `\|` (`0x7C`) | `\|` (`0x7C`) |
+| `@` | `@` (`0x40`) | `{` (`0x7B`) | `` ` `` (`0x60`) |
+| `*` | `*` (`0x2A`) | `}` (`0x7D`) | `}` (`0x7D`) |
+| `↑` (up arrow, PETSCII `0x5E`) | `^` (`0x5E`) | `~` (`0x7E`) | `~` (`0x7E`) |
+| `:` | `:` (`0x3A`) | `[` (`0x5B`) | `{` (`0x7B`) |
+| `;` | `;` (`0x3B`) | `]` (`0x5D`) | `}` (`0x7D`) |
+| `=` | `=` (`0x3D`) | `=` (`0x3D`) | — |
+| `,` | `,` (`0x2C`) | `<` (`0x3C`) | — |
+| `.` | `.` (`0x2E`) | `>` (`0x3E`) | — |
+| `/` | `/` (`0x2F`) | `?` (`0x3F`) | — |
+| `SPACE` | ` ` (`0x20`) | ` ` (`0x20`) | — |
+
+*(Keys with `—` in the `C=` column fall through to their `Shift`/unshifted ASCII code.)*
+
+- **Control, navigation & function keys (`GuiKey`):**
+
+| C64 key | Unshifted | `Shift` |
+|---|---|---|
+| `INST/DEL` | `GuiKey.BACKSPACE` (`0x08`) | `GuiKey.BACKSPACE` (`0x08`) |
+| `RETURN` | `GuiKey.RETURN` (`0x0D`) | `GuiKey.RETURN` (`0x0D`) |
+| `RUN/STOP` | `GuiKey.ESC` (`0x1B`) | `GuiKey.ESC` (`0x1B`) |
+| `CRSR U/D` | `GuiKey.DOWN` (`0x81`) | `GuiKey.UP` (`0x80`) |
+| `CRSR L/R` | `GuiKey.RIGHT` (`0x83`) | `GuiKey.LEFT` (`0x82`) |
+| `CLR/HOME` | `GuiKey.HOME` (`0x84`) | `GuiKey.HOME` (`0x84`) |
+| `F1` / `F3` / `F5` / `F7` | `GuiKey.F1`..`F7` (`0x85..0x88`) | `GuiKey.F1`..`F7` (`0x85..0x88`) |
+
 #### Graphical OS examples & build
 
 - `sh examples/gui_os/build.sh` builds `kernel.prg`, `gui_server.prg`,
