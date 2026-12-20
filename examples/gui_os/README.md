@@ -19,6 +19,7 @@ loading.
 | `app_calc.prg` (`CALC`) | Disk / REU Bank 9 | Classic Mac desk-accessory pocket calculator |
 | `app_files.prg` (`FILES`) | Disk / REU Bank 10 | Primary `"Volumes"` IEC/Meatloaf directory browser opened on boot (interactive Path/URL bar, 48-entry scrollable list, quote-delimited long filenames, `NFO` skipping, `CD:`/`CD←`, IEC + REU app launcher) |
 | `app_tasks.prg` (`TASKS`) | Disk / REU Bank 11 | Standalone Task Manager & REU memory monitor (launched from `Wolin -> Task Info` or the `Tasks` icon) |
+| `app_web.prg` (`WEB`) | Disk / REU Bank 12 | Minimal read-only HTML browser for Meatloaf (URL bar, streaming 6502 HTML stripper, headings, bold, UTF-8 entities, ScrollBar) |
 | `boot.prg` (`BOOT`) | Disk `meatloaf/BOOT` | BASIC V2 / KERNAL `LOAD` bootstrap: loads `SYSFONT`, `GUI_SERVER`, and apps into REU Banks 0 and 5–11, loads `KERNEL`, and jumps to it |
 
 ## Run standalone from one directory (Meatloaf / 1541 / BASIC V2)
@@ -37,6 +38,7 @@ examples/gui_os/meatloaf/
   CALC        desktop app (REU Bank 9)
   FILES       "Volumes" browser (REU Bank 10)
   TASKS       Task Manager & REU monitor (REU Bank 11)
+  WEB         Minimal Meatloaf HTML browser (REU Bank 12)
 ```
 
 Copy the contents of that directory to one directory on device 8 (Meatloaf SD

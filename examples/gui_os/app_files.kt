@@ -185,7 +185,7 @@ private noinline fun loadVirtualView(view: ubyte) {
         totalRows = 3
     } else if (view == VIEW_APPS) {
         setPathStr(a"/Apps")
-        totalRows = 6
+        totalRows = 7
     } else {
         setPathStr(a"/REU")
         totalRows = 4
@@ -318,6 +318,8 @@ private noinline fun drawVirtualRow(var b: DrawBatch^, rowIdx: ubyte, ry: ubyte,
             name = a"Notes"; sub = a"-- App"; icon = ListIcon.APP
         } else if (rowIdx == 4) {
             name = a"Calc"; sub = a"-- App"; icon = ListIcon.APP
+        } else if (rowIdx == 5) {
+            name = a"Web"; sub = a"-- App"; icon = ListIcon.APP
         } else {
             name = a"Tasks"; sub = a"-- System"; icon = ListIcon.APP
         }
@@ -701,6 +703,8 @@ private noinline fun activateSelected() {
         } else if (idx == 4) {
             launchBootApp(a"CALC", 0)
         } else if (idx == 5) {
+            launchBootApp(a"WEB", 12)
+        } else if (idx == 6) {
             launchBootApp(a"TASKS", 11)
         }
     } else if (currentView == VIEW_REU) {

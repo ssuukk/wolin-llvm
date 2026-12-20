@@ -11,18 +11,23 @@ import wolin.os.*
 
 const val GUI_FILES_APP_BANK: ubyte = 10
 const val GUI_TASKS_APP_BANK: ubyte = 11
+const val GUI_WEB_APP_BANK: ubyte = 12
 const val TM_MAX_TASKS: ubyte = 16
 
 @section(".bss") var guiDragWin: ubyte = 0
 @section(".bss") internal var guiDragOffCol: ubyte = 0
 @section(".bss") internal var guiDragOffRow: ubyte = 0
 @section(".bss") internal var guiServerReady: bool = false
-@section(".bss") private var guiSysAppTid: ubyte[2]
+@section(".bss") private var guiSysAppTid: ubyte[3]
 
-private const val SYS_APP_NAMES: ubyte[10] = [
-    0x46, 0x49, 0x4c, 0x45, 0x53, // "FILES" (slot 0, len 5)
-    0x54, 0x41, 0x53, 0x4b, 0x53  // "TASKS" (slot 1, len 5)
+private const val SYS_APP_NAMES: ubyte[13] = [
+    0x46, 0x49, 0x4c, 0x45, 0x53, // "FILES" (slot 0, off 0, len 5)
+    0x54, 0x41, 0x53, 0x4b, 0x53, // "TASKS" (slot 1, off 5, len 5)
+    0x57, 0x45, 0x42              // "WEB"   (slot 2, off 10, len 3)
 ]
+private const val SYS_APP_OFF: ubyte[3] = [0, 5, 10]
+private const val SYS_APP_LEN: ubyte[3] = [5, 5, 3]
+private const val SYS_APP_BANK: ubyte[3] = [GUI_FILES_APP_BANK, GUI_TASKS_APP_BANK, GUI_WEB_APP_BANK]
 
 // --- App activation helpers (used by Desktop Icons and Wolin -> Task Info) --
 
@@ -47,12 +52,12 @@ private noinline fun guiFindAppWindow(tid: ubyte): ubyte {
     return GUI_WIN_NONE
 }
 
-// Focus an already-running core system app (slot 0 = Files, slot 1 = Tasks),
-// or launch it from its pre-packed REU bank (REU-only mode) or on demand from
-// `guiBootDevice` via the deadlock-free $FF98 IEC EXEC path.
+// Focus an already-running core system app (slot 0 = Files, slot 1 = Tasks,
+// slot 2 = Web), or launch it from its pre-packed REU bank (REU-only mode) or
+// on demand from `guiBootDevice` via the deadlock-free $0640 IEC EXEC path.
 noinline fun guiActivateSystemApp(slot: ubyte) {
-    if (slot >= 2) return
-    val bank: ubyte = if (slot == 0) GUI_FILES_APP_BANK else GUI_TASKS_APP_BANK
+    if (slot >= 3) return
+    val bank: ubyte = SYS_APP_BANK[slot]
     var tid: ubyte = guiSysAppTid[slot]
     if (tid < TM_MAX_TASKS) {
         if ((sysGuiTaskInfo(tid).lo & 0x0f) == 0) {
@@ -81,13 +86,14 @@ noinline fun guiActivateSystemApp(slot: ubyte) {
         if (dev < 8 || dev > 30) dev = 8
         guiRowInvalidate()
         val blen: ubyte = guiIecOpBootPath(0x80)
-        val off: ubyte = if (slot == 0) 0 else 5
+        val off: ubyte = SYS_APP_OFF[slot]
+        val nlen: ubyte = SYS_APP_LEN[slot]
         var i: ubyte = 0
-        while (i < 5) {
+        while (i < nlen) {
             guiRowBuf[(blen + i).toUword()] = SYS_APP_NAMES[off + i]
             i++
         }
-        val res: uword = guiIecOpExec(dev, 2, (blen + 5) | 0x80)
+        val res: uword = guiIecOpExec(dev, 2, (blen + nlen) | 0x80)
         spawned = res.lo
     }
     if (spawned < TM_MAX_TASKS) {
@@ -111,6 +117,7 @@ fun guiServerInit() {
     guiDragOffRow = 0
     guiSysAppTid[0] = GUI_TASK_NONE
     guiSysAppTid[1] = GUI_TASK_NONE
+    guiSysAppTid[2] = GUI_TASK_NONE
     guiServerReady = true
     guiCompositeDirty()
 }

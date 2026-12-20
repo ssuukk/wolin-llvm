@@ -97,6 +97,17 @@ java -cp "$CP" pl.qus.wolin.driver.MainKt \
   "$STD/wolin/gui/client/iec_dir.kt" \
   "$OUT_DIR/app_files.kt"
 build_app app_tasks
+echo "Building app_web.prg (--os-gui-proc + wolin.gui client toolkit + html_strip)..."
+java -cp "$CP" pl.qus.wolin.driver.MainKt \
+  --os-gui-proc \
+  -o "$OUT_DIR/app_web.prg" \
+  "$STD/wolin/os/syscalls.kt" \
+  "$STD/wolin/gui/syscalls.kt" \
+  "$STD/wolin/gui/client/batch.kt" \
+  "$STD/wolin/gui/client/widget.kt" \
+  "$STD/wolin/gui/client/controls.kt" \
+  "$STD/wolin/gui/client/html_strip.kt" \
+  "$OUT_DIR/app_web.kt"
 
 echo "Building boot.prg (BASIC/KERNAL LOAD REU bootstrap)..."
 java -cp "$CP" pl.qus.wolin.driver.MainKt \
@@ -104,7 +115,7 @@ java -cp "$CP" pl.qus.wolin.driver.MainKt \
   "$STD/c64/reu.kt" \
   "$OUT_DIR/boot.kt"
 
-echo "Packing 1 MiB REU image gui_os.reu (Bank 0:\$8000=sysfont+icons, Bank 5=server, Banks 10..11=Files/Tasks)..."
+echo "Packing 1 MiB REU image gui_os.reu (Bank 0:\$8000=sysfont+icons, Bank 5=server, Banks 10..12=Files/Tasks/Web)..."
 python3 - "$OUT_DIR" <<'PY'
 import sys, pathlib
 out = pathlib.Path(sys.argv[1])
@@ -115,6 +126,7 @@ for bank, name in [
     (5, "gui_server.prg"),
     (10, "app_files.prg"),
     (11, "app_tasks.prg"),
+    (12, "app_web.prg"),
 ]:
     data = (out / name).read_bytes()[2:]  # strip 2-byte $6000 PRG load header
     off = (bank << 16) + 0x6000
@@ -137,7 +149,8 @@ if [ -n "$C1541" ]; then
     -write "$OUT_DIR/app_clock.prg" "clock,p" \
     -write "$OUT_DIR/app_notes.prg" "notes,p" \
     -write "$OUT_DIR/app_calc.prg" "calc,p" \
-    -write "$OUT_DIR/app_tasks.prg" "tasks,p" >/dev/null
+    -write "$OUT_DIR/app_tasks.prg" "tasks,p" \
+    -write "$OUT_DIR/app_web.prg" "web,p" >/dev/null
   echo "Wrote $OUT_DIR/disk.d64"
 fi
 
@@ -155,7 +168,8 @@ if [ -n "$C1541" ]; then
     -write "$OUT_DIR/app_notes.prg" "notes,p" \
     -write "$OUT_DIR/app_calc.prg" "calc,p" \
     -write "$OUT_DIR/app_files.prg" "files,p" \
-    -write "$OUT_DIR/app_tasks.prg" "tasks,p" >/dev/null
+    -write "$OUT_DIR/app_tasks.prg" "tasks,p" \
+    -write "$OUT_DIR/app_web.prg" "web,p" >/dev/null
   echo "Wrote $OUT_DIR/meatloaf.d64"
 fi
 
@@ -174,7 +188,8 @@ cp "$OUT_DIR/app_notes.prg" "$DEPLOY_DIR/NOTES"
 cp "$OUT_DIR/app_calc.prg" "$DEPLOY_DIR/CALC"
 cp "$OUT_DIR/app_files.prg" "$DEPLOY_DIR/FILES"
 cp "$OUT_DIR/app_tasks.prg" "$DEPLOY_DIR/TASKS"
-echo "Wrote $DEPLOY_DIR (BOOT, KERNEL, SYSFONT, GUI_SERVER, FILES, HELLO, CLOCK, NOTES, CALC, TASKS)"
+cp "$OUT_DIR/app_web.prg" "$DEPLOY_DIR/WEB"
+echo "Wrote $DEPLOY_DIR (BOOT, KERNEL, SYSFONT, GUI_SERVER, FILES, HELLO, CLOCK, NOTES, CALC, TASKS, WEB)"
 
 echo ""
 echo "Standalone from device 8 (Meatloaf / 1541): copy meatloaf/* to one directory and from BASIC run:"

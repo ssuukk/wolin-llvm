@@ -277,11 +277,11 @@ fun main() {
 
     enableUtf8Mode()
 
-    // Clear stale "WP" headers in dynamic app banks 6..11 from prior runs so
+    // Clear stale "WP" headers in dynamic app banks 6..12 from prior runs so
     // non-core apps are always loaded fresh on demand from the boot device.
     fillProbe(0)
     var clrBank: ubyte = 6
-    while (clrBank <= 11) {
+    while (clrBank <= 12) {
         swapOut(PROBE_ADDR, udword(clrBank.toUword(), LOAD_BASE), 2)
         clrBank++
     }

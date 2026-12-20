@@ -14,26 +14,28 @@ import wolin.os.*
 // Layout (4 cols x 3 rows = 32x24 px per tile, right margin):
 //   0 = Files (col 35, row 3, glyph 0)
 //   1 = Tasks (col 35, row 7, glyph 5)
+//   2 = Web   (col 35, row 11, glyph 6)
 
-const val GUI_ICON_COUNT: ubyte = 2
+const val GUI_ICON_COUNT: ubyte = 3
 const val GUI_ICON_NONE: ubyte = 0xff
 const val GUI_ICON_W: ubyte = 4
 const val GUI_ICON_H: ubyte = 3
 const val GUI_ICON_REU_BASE: uword = 0x9800
 const val GUI_DBLCLICK_TICKS: uword = 32 // ~0.64 s at 50 Hz
 
-// Icon tables indexed by 0..1 (0 = Files, 1 = Tasks).
-private const val ICON_COL: ubyte[2] = [35, 35]
-private const val ICON_ROW: ubyte[2] = [3, 7]
-private const val ICON_GLYPH: ubyte[2] = [0, 5]
+// Icon tables indexed by 0..2 (0 = Files, 1 = Tasks, 2 = Web).
+private const val ICON_COL: ubyte[3] = [35, 35, 35]
+private const val ICON_ROW: ubyte[3] = [3, 7, 11]
+private const val ICON_GLYPH: ubyte[3] = [0, 5, 6]
 
-// Packed ASCII labels + start offsets + lengths ("FilesTasks")
-private const val ICON_LABELS: ubyte[10] = [
+// Packed ASCII labels + start offsets + lengths ("FilesTasksWeb")
+private const val ICON_LABELS: ubyte[13] = [
     0x46, 0x69, 0x6c, 0x65, 0x73,             // "Files" (0, 5)
-    0x54, 0x61, 0x73, 0x6b, 0x73              // "Tasks" (5, 5)
+    0x54, 0x61, 0x73, 0x6b, 0x73,             // "Tasks" (5, 5)
+    0x57, 0x65, 0x62                          // "Web"   (10, 3)
 ]
-private const val ICON_LBL_OFF: ubyte[2] = [0, 5]
-private const val ICON_LBL_LEN: ubyte[2] = [5, 5]
+private const val ICON_LBL_OFF: ubyte[3] = [0, 5, 10]
+private const val ICON_LBL_LEN: ubyte[3] = [5, 5, 3]
 
 // 24-byte REU fetch buffer in free VIC Bank 3 gap ($FF80-$FF97; $FF40-$FF7F is font ranges).
 private var guiIconRowTmp: ubyte[24]^0xff80
