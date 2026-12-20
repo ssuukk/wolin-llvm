@@ -16,7 +16,7 @@ const val GUI_ICON_COUNT: ubyte = 6
 const val GUI_ICON_NONE: ubyte = 0xff
 const val GUI_ICON_W: ubyte = 4
 const val GUI_ICON_H: ubyte = 3
-const val GUI_ICON_REU_BASE: uword = 0x9000
+const val GUI_ICON_REU_BASE: uword = 0x9800
 const val GUI_DBLCLICK_TICKS: uword = 32 // ~0.64 s at 50 Hz
 
 // Icon tables indexed by 0..5:

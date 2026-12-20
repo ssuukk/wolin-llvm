@@ -193,6 +193,8 @@ QUOTE_OPEN: '"' -> pushMode(LineString) ;
 TRIPLE_QUOTE_OPEN: '"""' -> pushMode(MultiLineString) ;
 ASCII_QUOTE_OPEN: 'a"' -> pushMode(LineString) ;
 ASCII_TRIPLE_QUOTE_OPEN: 'a"""' -> pushMode(MultiLineString) ;
+UTF8_QUOTE_OPEN: 'u"' -> pushMode(LineString) ;
+UTF8_TRIPLE_QUOTE_OPEN: 'u"""' -> pushMode(MultiLineString) ;
 
 RealLiteral
     : FloatLiteral
@@ -418,6 +420,8 @@ Inside_QUOTE_OPEN: QUOTE_OPEN -> pushMode(LineString), type(QUOTE_OPEN) ;
 Inside_TRIPLE_QUOTE_OPEN: TRIPLE_QUOTE_OPEN -> pushMode(MultiLineString), type(TRIPLE_QUOTE_OPEN) ;
 Inside_ASCII_QUOTE_OPEN: ASCII_QUOTE_OPEN -> pushMode(LineString), type(ASCII_QUOTE_OPEN) ;
 Inside_ASCII_TRIPLE_QUOTE_OPEN: ASCII_TRIPLE_QUOTE_OPEN -> pushMode(MultiLineString), type(ASCII_TRIPLE_QUOTE_OPEN) ;
+Inside_UTF8_QUOTE_OPEN: UTF8_QUOTE_OPEN -> pushMode(LineString), type(UTF8_QUOTE_OPEN) ;
+Inside_UTF8_TRIPLE_QUOTE_OPEN: UTF8_TRIPLE_QUOTE_OPEN -> pushMode(MultiLineString), type(UTF8_TRIPLE_QUOTE_OPEN) ;
 
 Inside_VAL: VAL -> type(VAL) ;
 Inside_VAR: VAR -> type(VAR) ;
@@ -621,6 +625,8 @@ StrExpr_QUOTE_OPEN: QUOTE_OPEN -> pushMode(LineString), type(QUOTE_OPEN) ;
 StrExpr_TRIPLE_QUOTE_OPEN: TRIPLE_QUOTE_OPEN -> pushMode(MultiLineString), type(TRIPLE_QUOTE_OPEN) ;
 StrExpr_ASCII_QUOTE_OPEN: ASCII_QUOTE_OPEN -> pushMode(LineString), type(ASCII_QUOTE_OPEN) ;
 StrExpr_ASCII_TRIPLE_QUOTE_OPEN: ASCII_TRIPLE_QUOTE_OPEN -> pushMode(MultiLineString), type(ASCII_TRIPLE_QUOTE_OPEN) ;
+StrExpr_UTF8_QUOTE_OPEN: UTF8_QUOTE_OPEN -> pushMode(LineString), type(UTF8_QUOTE_OPEN) ;
+StrExpr_UTF8_TRIPLE_QUOTE_OPEN: UTF8_TRIPLE_QUOTE_OPEN -> pushMode(MultiLineString), type(UTF8_TRIPLE_QUOTE_OPEN) ;
 
 StrExpr_BooleanLiteral: BooleanLiteral -> type(BooleanLiteral) ;
 StrExpr_IntegerLiteral: IntegerLiteral -> type(IntegerLiteral) ;

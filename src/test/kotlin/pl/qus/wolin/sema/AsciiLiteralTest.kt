@@ -93,4 +93,35 @@ class AsciiLiteralTest {
             """.trimIndent(),
         )
     }
+
+    @Test fun `utf8 string literal emits UTF-8 bytes for Greek, Cyrillic, Polish, and u-escapes`() {
+        val p = check(
+            """
+            fun main() {
+                val gr: string = u"Γεια"
+                val ru: string = u"Привет"
+                val pl: string = u"Łódź \u2022 OK"
+            }
+            """.trimIndent(),
+        )
+        val decls = p.functions[0].body.filterIsInstance<Ast.LocalDecl>()
+        assertContentEquals("Γεια".toByteArray(Charsets.UTF_8), (decls[0].init as StringLit).bytes)
+        assertContentEquals("Привет".toByteArray(Charsets.UTF_8), (decls[1].init as StringLit).bytes)
+        assertContentEquals("Łódź \u2022 OK".toByteArray(Charsets.UTF_8), (decls[2].init as StringLit).bytes)
+    }
+
+    @Test fun `utf8 string template interpolates values with UTF-8 prefix and variable u still works`() {
+        val p = check(
+            """
+            fun f(u: ubyte): string {
+                return u"Ω=${'$'}u"
+            }
+            """.trimIndent(),
+        )
+        val ret = p.functions[0].body.filterIsInstance<Ast.ReturnStmt>().single()
+        val tmpl = ret.value as StringTemplate
+        assertTrue(tmpl.ascii)
+        val firstLit = tmpl.parts[0] as Ast.StringTemplate.Literal
+        assertContentEquals("Ω=".toByteArray(Charsets.UTF_8), firstLit.bytes)
+    }
 }

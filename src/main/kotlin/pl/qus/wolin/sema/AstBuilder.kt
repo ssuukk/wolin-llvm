@@ -1768,9 +1768,14 @@ class AstBuilder(private val baseDir: Path? = null) {
         val parts = mutableListOf<StringPart>()
         val isAscii = ctx.lineStringLiteral()?.ASCII_QUOTE_OPEN() != null ||
             ctx.multiLineStringLiteral()?.ASCII_TRIPLE_QUOTE_OPEN() != null
+        val isUtf8 = ctx.lineStringLiteral()?.UTF8_QUOTE_OPEN() != null ||
+            ctx.multiLineStringLiteral()?.UTF8_TRIPLE_QUOTE_OPEN() != null
 
-        fun decode(text: String): ByteArray =
-            if (isAscii) decodeAsciiContent(text) else decodeStringContent(text)
+        fun decode(text: String): ByteArray = when {
+            isUtf8 -> decodeUtf8Content(text)
+            isAscii -> decodeAsciiContent(text)
+            else -> decodeStringContent(text)
+        }
 
         fun addLiteral(bytes: ByteArray) {
             if (bytes.isEmpty()) return
@@ -1830,7 +1835,7 @@ class AstBuilder(private val baseDir: Path? = null) {
             }
             return StringLit(bytes, Types.string)
         }
-        return StringTemplate(parts, Types.string, ascii = isAscii)
+        return StringTemplate(parts, Types.string, ascii = isAscii || isUtf8)
     }
 
     /** Unwraps [ctx] when it is a plain string-literal expression with no operators or suffixes. */
@@ -1918,6 +1923,49 @@ class AstBuilder(private val baseDir: Path? = null) {
             ?: ctx.multiLineStringLiteral()?.let(::visitMulti)
             ?: false
         return if (ok) sb.toString() else null
+    }
+
+    private fun decodeUtf8Content(text: String): ByteArray {
+        val out = ArrayList<Byte>(text.length)
+        val points = text.codePoints().toArray()
+        fun appendCodePoint(cp: Int) {
+            for (b in String(Character.toChars(cp)).toByteArray(Charsets.UTF_8)) {
+                out += b
+            }
+        }
+        var p = 0
+        while (p < points.size) {
+            val cp = points[p]
+            if (cp != '\\'.code || p + 1 >= points.size) {
+                appendCodePoint(cp)
+                p++
+                continue
+            }
+            when (val e = points[p + 1].toChar()) {
+                'n' -> out += 0x0A.toByte()
+                't' -> out += 0x09.toByte()
+                'r' -> out += 0x0D.toByte()
+                'b' -> out += 0x08.toByte()
+                '0' -> out += 0x00.toByte()
+                '\\' -> out += '\\'.code.toByte()
+                '"' -> out += '"'.code.toByte()
+                '\'' -> out += '\''.code.toByte()
+                '$' -> out += '$'.code.toByte()
+                'u' -> {
+                    val hex = StringBuilder()
+                    for (k in 2..5) {
+                        if (p + k < points.size) hex.appendCodePoint(points[p + k])
+                    }
+                    val code = hex.toString().toIntOrNull(16)
+                        ?: throw SemaException("Unsupported escape \\u$hex in UTF-8 string literal")
+                    appendCodePoint(code)
+                    p += 4
+                }
+                else -> throw SemaException("Unsupported escape \\$e in UTF-8 string literal")
+            }
+            p += 2
+        }
+        return out.toByteArray()
     }
 
     private fun decodeAsciiContent(text: String): ByteArray {

@@ -86,15 +86,23 @@ class GuiPhase2RunTest {
                 val wNorm: uword = sysGuiMeasureText(3, FontStyle.NORMAL)
                 val wBold: uword = sysGuiMeasureText(3, FontStyle.BOLD)
                 val wMono: uword = sysGuiMeasureText(3, FontStyle.MONO)
-                guiSysBatchBuf[0] = 0xc5
-                guiSysBatchBuf[1] = 0x81
-                guiSysBatchBuf[2] = 0xc3
-                guiSysBatchBuf[3] = 0xb3
+                // Measure Polish "Łó" (0xC5 0x81 0xC3 0xB3), Greek "Ωμ" (0xCE 0xA9 0xCE 0xBC),
+                // and Russian Cyrillic "ДЖ" (0xD0 0x94 0xD0 0x96) from REU WFN1!
+                guiSysBatchBuf[0] = 0xc5; guiSysBatchBuf[1] = 0x81
+                guiSysBatchBuf[2] = 0xc3; guiSysBatchBuf[3] = 0xb3
                 val wUtf8: uword = sysGuiMeasureText(4, FontStyle.NORMAL)
+                guiSysBatchBuf[0] = 0xce; guiSysBatchBuf[1] = 0xa9
+                guiSysBatchBuf[2] = 0xce; guiSysBatchBuf[3] = 0xbc
+                val wGreek: uword = sysGuiMeasureText(4, FontStyle.NORMAL)
+                guiSysBatchBuf[0] = 0xd0; guiSysBatchBuf[1] = 0x94
+                guiSysBatchBuf[2] = 0xd0; guiSysBatchBuf[3] = 0x96
+                val wCyr: uword = sysGuiMeasureText(4, FontStyle.NORMAL)
                 aout[0] = wNorm.lo // 6 + 2 + 2 = 10
                 aout[1] = wBold.lo // 7 + 3 + 3 = 13
                 aout[2] = wMono.lo // 3 * 6 = 18
-                aout[5] = wUtf8.lo // 'Ł'(5) + 'ó'(6) = 11
+                aout[5] = wUtf8.lo  // 'Ł'(5) + 'ó'(6) = 11
+                aout[6] = wGreek.lo // 'Ω'(6) + 'μ'(6) = 12
+                aout[7] = wCyr.lo   // 'Д'(7) + 'Ж'(8) = 15
 
                 // Create Window A at col=2, row=2, wCols=12, hRows=8, WHITE on BLUE (0x16).
                 guiSysBatchBuf[0] = 2
@@ -328,7 +336,9 @@ class GuiPhase2RunTest {
             assertEquals(18, dump[16 + 2], "measure 'Hi!' MONO == 18; dump=$dump")
             assertEquals(0, dump[16 + 3], "Window A wid == 0")
             assertEquals(1, dump[16 + 4], "sysGuiDraw returned true")
-            assertEquals(11, dump[16 + 5], "measure UTF-8 'Łó' from REU WFN1 == 11; dump=$dump")
+            assertEquals(11, dump[16 + 5], "measure UTF-8 Polish 'Łó' from REU WFN1 == 11; dump=$dump")
+            assertEquals(12, dump[16 + 6], "measure UTF-8 Greek 'Ωμ' from REU WFN1 == 12; dump=$dump")
+            assertEquals(15, dump[16 + 7], "measure UTF-8 Cyrillic 'ДЖ' from REU WFN1 == 15; dump=$dump")
 
             assertEquals(0x99, dump[15], "kernel sentinel missing; dump=$dump")
             assertEquals(0x01, dump[0], "menu bar row 0 color == BLACK on WHITE (0x01)")
