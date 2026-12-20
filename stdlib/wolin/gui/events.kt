@@ -6,19 +6,19 @@ import wolin.os.*
 // blocking wait/timeout built on wolin.os WaitQueue primitives.
 
 const val GUI_MAX_QUEUES: ubyte = 8
-const val GUI_QUEUE_CAP: ubyte = 8
-const val GUI_QUEUE_MASK: ubyte = 7
+const val GUI_QUEUE_CAP: ubyte = 4
+const val GUI_QUEUE_MASK: ubyte = 3
 const val GUI_QUEUE_NONE: ubyte = 0xff
 
 struct GuiEventQueue {
-    var buf: GuiEvent[8]
+    var buf: GuiEvent[4]
     var head: ubyte
     var tail: ubyte
     var len: ubyte
     var waiters: WaitQueue
 }
 
-private inline fun copyEvent(var dst: GuiEvent^, src: GuiEvent^) {
+private noinline fun copyEvent(var dst: GuiEvent^, src: GuiEvent^) {
     dst.type = src.type
     dst.winId = src.winId
     dst.x = src.x

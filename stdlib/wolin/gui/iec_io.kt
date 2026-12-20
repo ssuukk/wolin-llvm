@@ -52,22 +52,59 @@ internal external fun __iecLastEof(): ubyte
 @section(".bss") private var guiIecSavedEn: ubyte = 0
 @section(".bss") var guiIecLastError: ubyte = 0
 
+private noinline fun guiIecDispatchSyscall(opDev: ubyte, chan: ubyte, len: ubyte): uword {
+    val op: ubyte = opDev ushr 5
+    val dev: ubyte = opDev & 0x1f
+    if (op == GuiIecOp.OPEN) {
+        return uword(0, guiIecOpen(dev, chan, 0x0300, len))
+    } else if (op == GuiIecOp.CLOSE) {
+        return uword(0, guiIecClose(dev, chan))
+    } else if (op == GuiIecOp.READ) {
+        val n: uword = guiIecRead(dev, chan, 0x0300, len.toUword())
+        val eof: ubyte = if (guiIecLastEof()) 1 else 0
+        return uword((guiIecLastError shl 4) | eof, n.lo)
+    } else if (op == GuiIecOp.WRITE) {
+        return uword(0, guiIecWrite(dev, chan, 0x0300, len.toUword(), true))
+    } else if (op == GuiIecOp.EXEC) {
+        val nameAddr: uword = if ((len & 0x80) != 0) 0x0640 else 0x0300
+        val tid: ubyte = osLoadGuiProcessFromIec(dev, nameAddr, len & 0x7f, chan)
+        return uword((guiIecLastError shl 4) | (osLoadLastError & 0x0f), tid)
+    } else if (op == GuiIecOp.PROBE) {
+        return uword(0, if (guiIecAnyDevice()) 1 else 0)
+    } else if (op == GuiIecOp.BOOT_PATH) {
+        val dst: uword = if ((len & 0x80) != 0) 0x0640 else 0x0300
+        osLock()
+        swapIn(dst, udword(0, 0x9980), 96)
+        osUnlock()
+        var p: ubyte[96]^dst
+        var n: ubyte = 0
+        while (n < 95 && p[n] != 0) n++
+        return uword(0, n)
+    }
+    return uword(0x10, 1)
+}
+
 noinline fun guiIecInit() {
     osLock()
     if (!guiIecReady) {
         guiIecMutex.init()
+        guiIecSyscallHandler = guiIecDispatchSyscall
+        guiIecSyscallReady = true
         guiIecReady = true
     }
     osUnlock()
     __iecInit()
 }
 
-// Acquire IEC bus mutex and drop Ultimate 64 turbo to 1 MHz (badlines enabled).
+// Acquire IEC bus mutex, defer preemption, and drop Ultimate 64 turbo to 1 MHz.
+// Keeping osLockDepth > 0 while at 1 MHz keeps 50 Hz osTicks ticking without
+// ever preempting mid-IEC transaction or thrashing 30+ ms REU swaps at 1 MHz.
 private noinline fun guiIecBegin() {
     if (!guiIecReady) {
         guiIecInit()
     }
     guiIecMutex.lock()
+    osPreemptDisable()
     val sc: ubyte = turboControl
     val se: ubyte = turboEnableBit
     guiIecSavedCtrl = sc
@@ -79,7 +116,7 @@ private noinline fun guiIecBegin() {
     }
 }
 
-// Restore Ultimate 64 turbo speed (caller still holds guiIecMutex until unlock).
+// Restore Ultimate 64 turbo speed (caller still holds osLockDepth & guiIecMutex).
 private noinline fun guiIecRestoreTurbo() {
     val sc: ubyte = guiIecSavedCtrl
     if (sc != 0xff) {
@@ -91,6 +128,7 @@ private noinline fun guiIecRestoreTurbo() {
 
 private noinline fun guiIecEnd() {
     guiIecRestoreTurbo()
+    osPreemptEnable()
     guiIecMutex.unlock()
 }
 
@@ -173,6 +211,7 @@ private noinline fun guiIecReadChunkToReu(
     if (n > 0) {
         swapOut(addrOf(guiIecStage), reuDst, n)
     }
+    osPreemptEnable()
     guiIecMutex.unlock()
     return n
 }
@@ -237,8 +276,10 @@ noinline fun osLoadGuiProcessFromIec(
     nameLen: ubyte,
     prio: ubyte
 ): ubyte {
+    osLoadLastError = 0
     val bank: ubyte = osAllocProcBank()
     if (bank == 0) {
+        osLoadLastError = 1
         return TASK_NONE
     }
     val openErr: ubyte = guiIecOpen(device, GUI_IEC_LOAD_CHANNEL, nameAddr, nameLen)
@@ -251,12 +292,14 @@ noinline fun osLoadGuiProcessFromIec(
     var hdr: ubyte[2]
     val hdrGot: uword = guiIecRead(device, GUI_IEC_LOAD_CHANNEL, addrOf(hdr), 2)
     if (hdrGot < 2 || guiIecLastError != IecStatus.OK) {
+        osLoadLastError = 5
         guiIecClose(device, GUI_IEC_LOAD_CHANNEL)
         osFreeProcBank(bank)
         return TASK_NONE
     }
     val loadAddr: uword = uword(hdr[1], hdr[0])
     if (loadAddr != 0x6000) {
+        osLoadLastError = 4
         guiIecClose(device, GUI_IEC_LOAD_CHANNEL)
         osFreeProcBank(bank)
         return TASK_NONE
@@ -268,6 +311,7 @@ noinline fun osLoadGuiProcessFromIec(
     while (!guiIecLastEof()) {
         val rem: uword = 0xc000 - dstOff
         if (rem == 0) {
+            osLoadLastError = 3
             ok = false
             break
         }
@@ -291,6 +335,7 @@ noinline fun osLoadGuiProcessFromIec(
     guiIecClose(device, GUI_IEC_LOAD_CHANNEL)
 
     if (!ok || dstOff <= 0x6010) {
+        if (osLoadLastError == 0) osLoadLastError = 5
         osFreeProcBank(bank)
         return TASK_NONE
     }

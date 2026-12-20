@@ -3,8 +3,10 @@ package wolin.gui
 // Client-side declarative drawing, menu, and window DSL for `--os-gui-proc` apps.
 //
 // Zero heap allocation, zero runtime closure overhead: all DSL builders inline
-// directly into the caller and serialize straight into the resident 512-byte
-// `guiSysBatchBuf` ($0300-$04FF).
+// directly into the caller and serialize straight into the resident 832-byte
+// `guiSysBatchBuf` ($0300-$063F). DrawBatch automatically flushes intermediate
+// chunks with GUI_DRAW_MORE_FLAG when a frame exceeds 832 bytes so full-screen
+// apps can emit arbitrarily large draw lists without clipping or flicker.
 
 enum GuiColor {
     BLACK = 0,
@@ -62,17 +64,38 @@ impl DrawBatch {
         this.pos = 0
     }
 
-    noinline fun clear(fgBg: ubyte) {
+    private noinline fun ensureSpace(need: uword): bool {
+        if (need > GUI_BATCH_BUF_SIZE) return false
+        if (this.pos + need <= GUI_BATCH_BUF_SIZE) return true
+        if (this.winId == GUI_WIN_NONE) return false
+        if (!sysGuiDraw(this.winId, this.pos | GUI_DRAW_MORE_FLAG)) return false
+        this.pos = 0
+        return true
+    }
+
+    private noinline fun emit8(op: ubyte, a: uword, b: ubyte, c: uword, d: ubyte, e: ubyte) {
+        if (!this.ensureSpace(8)) return
         var p: uword = this.pos
-        if (p + 2 > 512) return
+        guiSysBatchBuf[p] = op; p++
+        guiSysBatchBuf[p] = a.lo; p++; guiSysBatchBuf[p] = a.hi; p++
+        guiSysBatchBuf[p] = b; p++
+        guiSysBatchBuf[p] = c.lo; p++; guiSysBatchBuf[p] = c.hi; p++
+        guiSysBatchBuf[p] = d; p++
+        guiSysBatchBuf[p] = e; p++
+        this.pos = p
+    }
+
+    noinline fun clear(fgBg: ubyte) {
+        if (!this.ensureSpace(2)) return
+        var p: uword = this.pos
         guiSysBatchBuf[p] = GuiDrawOp.CLEAR; p++
         guiSysBatchBuf[p] = fgBg; p++
         this.pos = p
     }
 
     noinline fun cellColor(col: ubyte, row: ubyte, wCols: ubyte, hRows: ubyte, fgBg: ubyte) {
+        if (!this.ensureSpace(6)) return
         var p: uword = this.pos
-        if (p + 6 > 512) return
         guiSysBatchBuf[p] = GuiDrawOp.SET_CELL_COLOR; p++
         guiSysBatchBuf[p] = col; p++
         guiSysBatchBuf[p] = row; p++
@@ -82,46 +105,22 @@ impl DrawBatch {
         this.pos = p
     }
 
-    noinline fun fillRect(x: uword, y: ubyte, w: uword, h: ubyte, mode: ubyte = GuiDrawMode.SET) {
-        var p: uword = this.pos
-        if (p + 8 > 512) return
-        guiSysBatchBuf[p] = GuiDrawOp.FILL_RECT; p++
-        guiSysBatchBuf[p] = x.lo; p++; guiSysBatchBuf[p] = x.hi; p++
-        guiSysBatchBuf[p] = y; p++
-        guiSysBatchBuf[p] = w.lo; p++; guiSysBatchBuf[p] = w.hi; p++
-        guiSysBatchBuf[p] = h; p++
-        guiSysBatchBuf[p] = mode; p++
-        this.pos = p
+    inline fun fillRect(x: uword, y: ubyte, w: uword, h: ubyte, mode: ubyte = GuiDrawMode.SET) {
+        this.emit8(GuiDrawOp.FILL_RECT, x, y, w, h, mode)
     }
 
-    noinline fun box(x: uword, y: ubyte, w: uword, h: ubyte, style: ubyte = GuiBoxStyle.SINGLE) {
-        var p: uword = this.pos
-        if (p + 8 > 512) return
-        guiSysBatchBuf[p] = GuiDrawOp.DRAW_BOX; p++
-        guiSysBatchBuf[p] = x.lo; p++; guiSysBatchBuf[p] = x.hi; p++
-        guiSysBatchBuf[p] = y; p++
-        guiSysBatchBuf[p] = w.lo; p++; guiSysBatchBuf[p] = w.hi; p++
-        guiSysBatchBuf[p] = h; p++
-        guiSysBatchBuf[p] = style; p++
-        this.pos = p
+    inline fun box(x: uword, y: ubyte, w: uword, h: ubyte, style: ubyte = GuiBoxStyle.SINGLE) {
+        this.emit8(GuiDrawOp.DRAW_BOX, x, y, w, h, style)
     }
 
-    noinline fun line(x0: uword, y0: ubyte, x1: uword, y1: ubyte, mode: ubyte = GuiDrawMode.SET) {
-        var p: uword = this.pos
-        if (p + 8 > 512) return
-        guiSysBatchBuf[p] = GuiDrawOp.DRAW_LINE; p++
-        guiSysBatchBuf[p] = x0.lo; p++; guiSysBatchBuf[p] = x0.hi; p++
-        guiSysBatchBuf[p] = y0; p++
-        guiSysBatchBuf[p] = x1.lo; p++; guiSysBatchBuf[p] = x1.hi; p++
-        guiSysBatchBuf[p] = y1; p++
-        guiSysBatchBuf[p] = mode; p++
-        this.pos = p
+    inline fun line(x0: uword, y0: ubyte, x1: uword, y1: ubyte, mode: ubyte = GuiDrawMode.SET) {
+        this.emit8(GuiDrawOp.DRAW_LINE, x0, y0, x1, y1, mode)
     }
 
     noinline fun text(x: uword, y: ubyte, s: string, style: ubyte = FontStyle.NORMAL) {
         val len: ubyte = guiStrLen(s)
+        if (!this.ensureSpace(6 + len.toUword())) return
         var p: uword = this.pos
-        if (p + 6 + len.toUword() > 512) return
         guiSysBatchBuf[p] = GuiDrawOp.DRAW_TEXT; p++
         guiSysBatchBuf[p] = x.lo; p++; guiSysBatchBuf[p] = x.hi; p++
         guiSysBatchBuf[p] = y; p++
@@ -135,6 +134,62 @@ impl DrawBatch {
         this.pos = p
     }
 
+    noinline fun textBytes(
+        x: uword,
+        y: ubyte,
+        buf: ubyte[],
+        start: ubyte,
+        len: ubyte,
+        style: ubyte = FontStyle.NORMAL
+    ) {
+        if (len == 0) return
+        if (!this.ensureSpace(6 + len.toUword())) return
+        var p: uword = this.pos
+        guiSysBatchBuf[p] = GuiDrawOp.DRAW_TEXT; p++
+        guiSysBatchBuf[p] = x.lo; p++; guiSysBatchBuf[p] = x.hi; p++
+        guiSysBatchBuf[p] = y; p++
+        guiSysBatchBuf[p] = style; p++
+        guiSysBatchBuf[p] = len; p++
+        var i: ubyte = 0
+        while (i < len) {
+            guiSysBatchBuf[p] = buf[start + i]; p++
+            i++
+        }
+        this.pos = p
+    }
+
+    noinline fun textWithCursorSlice(
+        x: uword,
+        y: ubyte,
+        buf: ubyte[],
+        start: ubyte,
+        len: ubyte,
+        cursorPos: ubyte,
+        style: ubyte = FontStyle.NORMAL
+    ) {
+        val total: ubyte = len + 1
+        if (!this.ensureSpace(6 + total.toUword())) return
+        var p: uword = this.pos
+        guiSysBatchBuf[p] = GuiDrawOp.DRAW_TEXT; p++
+        guiSysBatchBuf[p] = x.lo; p++; guiSysBatchBuf[p] = x.hi; p++
+        guiSysBatchBuf[p] = y; p++
+        guiSysBatchBuf[p] = style; p++
+        guiSysBatchBuf[p] = total; p++
+        var i: ubyte = 0
+        while (i < len) {
+            val idx: ubyte = start + i
+            if (idx == cursorPos) {
+                guiSysBatchBuf[p] = a'_'; p++
+            }
+            guiSysBatchBuf[p] = buf[idx]; p++
+            i++
+        }
+        if (cursorPos >= start + len) {
+            guiSysBatchBuf[p] = a'_'; p++
+        }
+        this.pos = p
+    }
+
     noinline fun textWithCursorAt(
         x: uword,
         y: ubyte,
@@ -144,8 +199,8 @@ impl DrawBatch {
         style: ubyte = FontStyle.NORMAL
     ) {
         val total: ubyte = len + 1
+        if (!this.ensureSpace(6 + total.toUword())) return
         var p: uword = this.pos
-        if (p + 6 + total.toUword() > 512) return
         guiSysBatchBuf[p] = GuiDrawOp.DRAW_TEXT; p++
         guiSysBatchBuf[p] = x.lo; p++; guiSysBatchBuf[p] = x.hi; p++
         guiSysBatchBuf[p] = y; p++
@@ -167,7 +222,9 @@ impl DrawBatch {
 
     fun flush(): bool {
         if (this.winId == GUI_WIN_NONE || this.pos == 0) return false
-        return sysGuiDraw(this.winId, this.pos)
+        val len: uword = this.pos
+        this.pos = 0
+        return sysGuiDraw(this.winId, len)
     }
 }
 
@@ -182,7 +239,7 @@ impl MenuBuilder {
     noinline fun item(id: ubyte, label: string) {
         val len: ubyte = guiStrLen(label)
         var p: uword = this.pos
-        if (p + 2 + len.toUword() > 512) return
+        if (p + 2 + len.toUword() > 256) return
         guiSysBatchBuf[p] = id; p++
         guiSysBatchBuf[p] = len; p++
         var i: ubyte = 0
@@ -241,7 +298,7 @@ impl MenuBarBuilder {
 
 // --- Shared staging-buffer locking ---
 //
-// `guiSysBatchBuf` ($0300-$04FF) is a single resident staging area shared by
+// `guiSysBatchBuf` ($0300-$063F) is a single resident staging area shared by
 // all `.wproc` apps. Batch construction must be serialized across preempting
 // apps; otherwise one app can overwrite another's in-progress batch and the
 // victim flushes a mixed batch to its own window surface. GuiWindow methods

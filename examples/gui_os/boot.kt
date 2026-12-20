@@ -1,14 +1,17 @@
 // examples/gui_os/boot.kt - BASIC V2 / KERNAL LOAD bootstrap for Wolin GUI OS
 //
-// Loaded from BASIC with `LOAD"BOOT",8` + `RUN` (or `LOAD"BOOT",8,1`).
-// Loads GUI_SERVER + the four desktop apps from device 8 and stashes them
-// into the same REU banks that gui_os.reu uses (5..9), then loads KERNEL
-// to $6000 and copies it down to $0801 before jumping to $0980.
+// Loaded from BASIC with `LOAD"BOOT",8` + `RUN` (or from any drive 8..30 / URL).
+// Loads only the Core OS binaries from the boot device:
+//   - SYSFONT    -> REU Bank 0:$8000 (WFN1 UTF-8 system font + desktop icons)
+//   - GUI_SERVER -> REU Bank 5:$6000 (display server & window manager)
+//   - KERNEL     -> $6000, copied down to $0801 and entered at $0980
 //
-// All disk I/O goes through KERNAL LOAD ($FFD5), so standard IEC and
-// JiffyDOS/Meatloaf both work without any Meatloaf-specific protocol.
-// Expected files on device 8 (all PRG, exact PETSCII-uppercase names):
-//   GUI_SERVER, HELLO, CLOCK, NOTES, CALC, KERNEL
+// All user apps (FILES, TASKS, HELLO, CLOCK, NOTES, CALC, etc.) are loaded on
+// demand from the filesystem once the microkernel is running.
+//
+// All boot I/O goes through KERNAL LOAD ($FFD5), so standard IEC, 1541, and
+// JiffyDOS/Meatloaf all work seamlessly. On Meatloaf/SD2IEC (detected safely
+// via `X?`), `UTF8:1` is enabled so uppercase/UTF-8 names pass verbatim.
 
 package demo.gui_os_boot
 
@@ -16,16 +19,15 @@ import c64.reu.*
 
 private const val LOAD_BASE: uword = 0x6000
 private const val KERNEL_COPY_BYTES: uword = 0x5800
+private const val BOOT_PATH_REU_OFF: uword = 0x9980
 
 private var fnFont: ubyte[8] = a"SYSFONT"
 private var fnServer: ubyte[11] = a"GUI_SERVER"
-private var fnHello: ubyte[6] = a"HELLO"
-private var fnClock: ubyte[6] = a"CLOCK"
-private var fnNotes: ubyte[6] = a"NOTES"
-private var fnCalc: ubyte[5] = a"CALC"
-private var fnFiles: ubyte[6] = a"FILES"
-private var fnTasks: ubyte[6] = a"TASKS"
 private var fnKernel: ubyte[7] = a"KERNEL"
+private var cmdProbeX: ubyte[3] = a"X?"
+private var cmdUtf8On: ubyte[7] = a"UTF8:1"
+private var cmdPwd: ubyte[4] = a"PWD"
+private var bootPathBuf: ubyte[96]
 private var errMsg: ubyte[12] = a"LOAD ERROR!"
 private var msgTitle: ubyte[13] = a"WOLIN GUI OS"
 private var msgLoading: ubyte[9] = a"LOADING "
@@ -36,9 +38,20 @@ private var msgStart: ubyte[16] = a"STARTING KERNEL"
 private var msgCheck: ubyte[17] = a"CHECKING REU... "
 private var msgNoReu: ubyte[24] = a"ERROR: REU NOT DETECTED"
 private var msgNeed1Mb: ubyte[21] = a"ERROR: REU NEEDS 1MB"
+private var msgDev: ubyte[10] = a"BOOT DEV "
+
+private var kernalLastDev: ubyte^0x00ba
+private var guiBootDevOut: ubyte^0x02d8
+private var bootDev: ubyte = 8
 
 private fun kSetlfs^0xffba(lfn: ubyte^CPU.A, dev: ubyte^CPU.X, sa: ubyte^CPU.Y)
 private fun kSetnam^0xffbd(len: ubyte^CPU.A, name: uword^CPU.XY)
+private fun kOpen^0xffc0(): bool
+private fun kClose^0xffc3(lfn: ubyte^CPU.A): bool
+private fun kChkin^0xffc6(lfn: ubyte^CPU.X): ubyte^CPU.A
+private fun kClrchn^0xffcc()
+private fun kChrin^0xffcf(): ubyte^CPU.A
+private fun kReadst^0xffb7(): ubyte^CPU.A
 private fun kLoad^0xffd5(
     loadFlag: ubyte^CPU.A,
     loadAddr: uword^CPU.XY,
@@ -52,6 +65,13 @@ private fun printz(s: ubyte[]) {
         chrout(s[i])
         i++
     }
+}
+
+private fun printDec(v: ubyte) {
+    if (v >= 10) {
+        chrout(0x30 + (v / 10))
+    }
+    chrout(0x30 + (v % 10))
 }
 
 private fun fail() {
@@ -122,10 +142,77 @@ private fun checkReu(): ubyte {
     return 0
 }
 
-// Load PRG [nameAddr]/[nameLen] from device 8 to $6000 and DMA the payload
+// Best-effort: enable Meatloaf native UTF-8 passthrough on channel 15 so
+// uppercase/UTF-8 filenames (SYSFONT, KERNEL, etc.) are not case-flipped by
+// PETSCII->UTF-8 translation on case-sensitive HTTP/Linux servers.
+// Probes `X?` first and ONLY sends `UTF8:1` if the drive answers `09,...`
+// (Meatloaf/SD2IEC), because a real 1541 treats `UT...` as `U4` (RAM jump)!
+private fun enableUtf8Mode() {
+    // Clear any stale boot path in REU Bank 0:$9980 from a previous session.
+    bootPathBuf[0] = 0
+    swapOut(addrOf(bootPathBuf), udword(0, BOOT_PATH_REU_OFF), 1)
+
+    kSetlfs(15, bootDev, 15)
+    kSetnam(2, addrOf(cmdProbeX))
+    if (kOpen()) {
+        kClose(15)
+        return
+    }
+    kChkin(15)
+    val c0: ubyte = kChrin()
+    val c1: ubyte = kChrin()
+    var guard: ubyte = 0
+    while (kReadst() == 0 && guard < 64) {
+        if (kChrin() == 13) break
+        guard++
+    }
+    kClrchn()
+    kClose(15)
+    if (c0 != a'0' || c1 != a'9') return
+
+    kSetlfs(15, bootDev, 15)
+    kSetnam(6, addrOf(cmdUtf8On))
+    kOpen()
+    kClose(15)
+    kClrchn()
+
+    // Query boot URL/directory via SD2IEC/Meatloaf `PWD` and stash it in REU
+    // Bank 0:$9980 so system apps can always be loaded on demand even if the
+    // user later navigates the boot drive to another directory or URL.
+    kSetlfs(15, bootDev, 15)
+    kSetnam(3, addrOf(cmdPwd))
+    if (!kOpen()) {
+        kChkin(15)
+        var n: ubyte = 0
+        while (n < 94) {
+            val ch: ubyte = kChrin()
+            val st: ubyte = kReadst()
+            if (ch == 13 || ch == 10 || ch == 0) break
+            bootPathBuf[n] = ch
+            n++
+            if (st != 0) break
+        }
+        kClrchn()
+        kClose(15)
+        // Reject CBM DOS numeric error replies like "31,SYNTAX ERROR,00,00".
+        if (n >= 3 && bootPathBuf[2] == a',' && bootPathBuf[0] >= a'0' && bootPathBuf[0] <= a'9') {
+            n = 0
+        }
+        if (n > 0 && bootPathBuf[n - 1] != a'/' && n < 94) {
+            bootPathBuf[n] = a'/'
+            n++
+        }
+        bootPathBuf[n] = 0
+        swapOut(addrOf(bootPathBuf), udword(0, BOOT_PATH_REU_OFF), 96)
+    } else {
+        kClose(15)
+    }
+}
+
+// Load PRG [nameAddr]/[nameLen] from [bootDev] to $6000 and DMA the payload
 // into REU [bank]:[dstOff].
 private fun loadToReu(bank: ubyte, dstOff: uword, nameAddr: uword, nameLen: ubyte): bool {
-    kSetlfs(1, 8, 0)
+    kSetlfs(1, bootDev, 0)
     kSetnam(nameLen, nameAddr)
     var endAddr: uword = 0
     if (kLoad(0, LOAD_BASE, endAddr)) return false
@@ -164,8 +251,14 @@ private var trampoline: ubyte[38] = [
 private var trampolineDest: ubyte[38]^0xc000
 
 fun main() {
+    val dev: ubyte = kernalLastDev
+    bootDev = if (dev >= 8 && dev <= 30) dev else 8
+
     chrout(147) // clear screen
     printz(msgTitle)
+    chrout(13)
+    printz(msgDev)
+    printDec(bootDev)
     chrout(13)
 
     printz(msgCheck)
@@ -182,34 +275,27 @@ fun main() {
     printz(msgOk)
     chrout(13)
 
+    enableUtf8Mode()
+
+    // Clear stale "WP" headers in dynamic app banks 6..11 from prior runs so
+    // non-core apps are always loaded fresh on demand from the boot device.
+    fillProbe(0)
+    var clrBank: ubyte = 6
+    while (clrBank <= 11) {
+        swapOut(PROBE_ADDR, udword(clrBank.toUword(), LOAD_BASE), 2)
+        clrBank++
+    }
+
     loading(fnFont)
     if (!loadToReu(0, 0x8000, addrOf(fnFont), 7)) fail()
     loadedOk()
     loading(msgServer)
     if (!loadToReuBank(5, addrOf(fnServer), 10)) fail()
     loadedOk()
-    loading(fnHello)
-    if (!loadToReuBank(6, addrOf(fnHello), 5)) fail()
-    loadedOk()
-    loading(fnClock)
-    if (!loadToReuBank(7, addrOf(fnClock), 5)) fail()
-    loadedOk()
-    loading(fnNotes)
-    if (!loadToReuBank(8, addrOf(fnNotes), 5)) fail()
-    loadedOk()
-    loading(fnCalc)
-    if (!loadToReuBank(9, addrOf(fnCalc), 4)) fail()
-    loadedOk()
-    loading(fnFiles)
-    if (!loadToReuBank(10, addrOf(fnFiles), 5)) fail()
-    loadedOk()
-    loading(fnTasks)
-    if (!loadToReuBank(11, addrOf(fnTasks), 5)) fail()
-    loadedOk()
 
     // Load KERNEL payload (PRG header stripped) to $6000 for the trampoline.
     loading(fnKernel)
-    kSetlfs(1, 8, 0)
+    kSetlfs(1, bootDev, 0)
     kSetnam(6, addrOf(fnKernel))
     var endAddr: uword = 0
     if (kLoad(0, LOAD_BASE, endAddr)) fail()
@@ -217,6 +303,9 @@ fun main() {
     loadedOk()
     printz(msgStart)
     chrout(13)
+
+    // Pass detected boot device to kernel & file manager in resident $02D8.
+    guiBootDevOut = bootDev
 
     var i: ubyte = 0
     while (i < 38) {

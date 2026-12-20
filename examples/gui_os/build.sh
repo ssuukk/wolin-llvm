@@ -85,7 +85,17 @@ build_app app_hello
 build_app app_clock
 build_app app_notes
 build_app app_calc
-build_app app_files
+echo "Building app_files.prg (--os-gui-proc + wolin.gui client toolkit + iec_dir)..."
+java -cp "$CP" pl.qus.wolin.driver.MainKt \
+  --os-gui-proc \
+  -o "$OUT_DIR/app_files.prg" \
+  "$STD/wolin/os/syscalls.kt" \
+  "$STD/wolin/gui/syscalls.kt" \
+  "$STD/wolin/gui/client/batch.kt" \
+  "$STD/wolin/gui/client/widget.kt" \
+  "$STD/wolin/gui/client/controls.kt" \
+  "$STD/wolin/gui/client/iec_dir.kt" \
+  "$OUT_DIR/app_files.kt"
 build_app app_tasks
 
 echo "Building boot.prg (BASIC/KERNAL LOAD REU bootstrap)..."
@@ -94,7 +104,7 @@ java -cp "$CP" pl.qus.wolin.driver.MainKt \
   "$STD/c64/reu.kt" \
   "$OUT_DIR/boot.kt"
 
-echo "Packing 1 MiB REU image gui_os.reu (Bank 0:\$8000=sysfont+icons, Bank 5=server, Banks 6..11=apps)..."
+echo "Packing 1 MiB REU image gui_os.reu (Bank 0:\$8000=sysfont+icons, Bank 5=server, Banks 10..11=Files/Tasks)..."
 python3 - "$OUT_DIR" <<'PY'
 import sys, pathlib
 out = pathlib.Path(sys.argv[1])
@@ -103,10 +113,6 @@ font = (out / "sysfont.bin").read_bytes()
 reu[0x8000:0x8000 + len(font)] = font
 for bank, name in [
     (5, "gui_server.prg"),
-    (6, "app_hello.prg"),
-    (7, "app_clock.prg"),
-    (8, "app_notes.prg"),
-    (9, "app_calc.prg"),
     (10, "app_files.prg"),
     (11, "app_tasks.prg"),
 ]:

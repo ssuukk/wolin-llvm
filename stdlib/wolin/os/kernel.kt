@@ -223,6 +223,18 @@ inline fun osIrqEnable() {
     osIrqMask = false
 }
 
+// Defer/re-enable preemptive context switches without masking hardware IRQs
+// (keeps 50 Hz osTicks incrementing while blocking 1 MHz REU bank swaps).
+fun osPreemptDisable() {
+    osLockDepth++
+}
+
+fun osPreemptEnable() {
+    if (osLockDepth > 0) {
+        osLockDepth--
+    }
+}
+
 // Caller holds IRQs disabled (I = true) and osLockDepth >= 0.
 // Temporarily zeroes osLockDepth so the incoming task runs with preemption
 // enabled, performs a cooperative context switch, and restores osLockDepth
@@ -880,16 +892,28 @@ fun osReuStartBlock(): uword {
 // Associate task [tid] with a REU-backed process RAM window `[baseHi<<8 .. +pages<<8)`
 // mirrored in REU bank [procBank] (0 = PROC_RESIDENT, no window swap).
 // Prepared hook for Phase 2 REU-swapped executable processes and overlays.
+private noinline fun osProcReuProbe2(bank: ubyte, cmd: ubyte) {
+    asm("")
+    reuC64Base = addrOf(osProcProbeWord)
+    reuBaseLow = 0
+    reuBaseHigh = 0
+    reuBaseBank = bank
+    reuTransferLength = 2
+    reuAddressControl = 0x3f
+    reuCommand = cmd
+    asm("")
+}
+
 private noinline fun osProcDetectMaxBank(): uword {
     osProcProbeWord = 0x5a5a
-    swapOut(addrOf(osProcProbeWord), 0x000000, 2)
+    osProcReuProbe2(0, ReuCommand.STASH)
     var testBank: uword = 2
     var detected: uword = 256
     while (testBank < 256) {
         osProcProbeWord = 0xa5a5
-        swapOut(addrOf(osProcProbeWord), udword(testBank, 0), 2)
+        osProcReuProbe2(testBank.lo, ReuCommand.STASH)
         osProcProbeWord = 0
-        swapIn(addrOf(osProcProbeWord), 0x000000, 2)
+        osProcReuProbe2(0, ReuCommand.FETCH)
         if (osProcProbeWord == 0xa5a5) {
             detected = testBank
             break

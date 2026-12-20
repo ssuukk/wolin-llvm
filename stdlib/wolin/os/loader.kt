@@ -10,7 +10,7 @@ import c64.reu.*
 // and spawns the entry task with the process bank attached.
 
 @section(".bss") private var osLoadHdr: ubyte[16]
-@section(".bss") private var osLoadStage: ubyte[128]
+@section(".bss") private var osLoadStage: ubyte[32]
 @section(".bss") private var osLoadZero: ubyte = 0
 /** Last osLoadProcessFrom* failure: 0 ok, 1 bank, 2 KERNAL, 3 size, 4 header, 5 truncated, 6 spawn. */
 @section(".bss") var osLoadLastError: ubyte = 0
@@ -39,7 +39,20 @@ private fun hdrU16(lo: ubyte): uword {
     return uword(osLoadHdr[lo + 1], osLoadHdr[lo])
 }
 
-private fun reuZeroRange(bank: ubyte, offset: uword, length: uword) {
+private noinline fun reuXfer(c64Addr: uword, bank: ubyte, offset: uword, length: uword, cmd: ubyte) {
+    if (length == 0) return
+    asm("")
+    reuAddressControl = 0x3f
+    reuC64Base = c64Addr
+    reuBaseLow = offset.lo
+    reuBaseHigh = offset.hi
+    reuBaseBank = bank
+    reuTransferLength = length
+    reuCommand = cmd
+    asm("")
+}
+
+private noinline fun reuZeroRange(bank: ubyte, offset: uword, length: uword) {
     if (length == 0) return
     osLoadZero = 0
     asm("")
@@ -54,7 +67,7 @@ private fun reuZeroRange(bank: ubyte, offset: uword, length: uword) {
     asm("")
 }
 
-private fun osValidateHeader(): bool {
+private noinline fun osValidateHeader(): bool {
     if (osLoadHdr[0] != 0x57 || osLoadHdr[1] != 0x50) return false
     if (osLoadHdr[2] != 1) return false
     val flags: ubyte = osLoadHdr[3]
@@ -88,7 +101,7 @@ private fun osValidateHeader(): bool {
     return true
 }
 
-private fun osSeedProcess(
+private noinline fun osSeedProcess(
     bank: ubyte,
     loadEnd: uword,
     memEnd: uword,
@@ -101,17 +114,13 @@ private fun osSeedProcess(
     if (zpSize > 0) {
         reuZeroRange(bank, 0x0120, zpSize)
     }
-    if (zpDataSize > 0) {
-        swapIn(
-            addrOf(osLoadStage),
-            udword(bankWord, zpDataLma),
-            zpDataSize.toUword()
-        )
-        swapOut(
-            addrOf(osLoadStage),
-            udword(bankWord, 0x0120),
-            zpDataSize.toUword()
-        )
+    var zpOff: ubyte = 0
+    while (zpOff < zpDataSize) {
+        val rem: ubyte = zpDataSize - zpOff
+        val chunk: ubyte = if (rem > 32) 32 else rem
+        reuXfer(addrOf(osLoadStage), bank, zpDataLma + zpOff.toUword(), chunk.toUword(), ReuCommand.FETCH)
+        reuXfer(addrOf(osLoadStage), bank, 0x0120 + zpOff.toUword(), chunk.toUword(), ReuCommand.STASH)
+        zpOff = zpOff + chunk
     }
     // Clear the legacy 1 KiB hires color shadow when it does not overlap process ZP.
     if (zpSize <= 64) {
@@ -162,8 +171,7 @@ fun osLoadProcessFromReu(bank: ubyte, prio: ubyte): ubyte {
         osUnlock()
         return TASK_NONE
     }
-    val bankWord: uword = bank.toUword()
-    swapIn(addrOf(osLoadHdr), udword(bankWord, __osProcWindowBase()), 16)
+    reuXfer(addrOf(osLoadHdr), bank, __osProcWindowBase(), 16, ReuCommand.FETCH)
     if (!osValidateHeader()) {
         if (claimedSlot) osProcBanks[slot] = 0
         osLoadLastError = 4

@@ -235,7 +235,7 @@ class GuiPhase2RunTest {
                     kout[0] = guiScreen[guiCellOffset(0, 0)]             // 0x01 menu bar row 0
                     kout[1] = guiScreen[guiCellOffset(0, 1)]             // 0x01 menu bar row 1 (16px!)
                     kout[2] = guiBitmap[guiBitmapCellOffset(0, 2)]       // 0x00 flat cyan desktop row 2
-                    kout[3] = guiScreen[guiCellOffset(0, 2)]             // 0x03 BLACK on CYAN desktop
+                    kout[3] = guiScreen[guiCellOffset(0, 2)]             // 0x0E BLACK on LIGHT_BLUE desktop
                     kout[4] = guiScreen[guiCellOffset(2, 4)]             // 0x16 WinA client row 0
                     kout[5] = guiBitmap[guiBitmapCellOffset(2, 4)]       // 0xFF WinA FILL_RECT
                     kout[6] = guiBitmap[guiBitmapCellOffset(3, 4)]       // 0x8A WinA "Hi" kerning
@@ -344,7 +344,7 @@ class GuiPhase2RunTest {
             assertEquals(0x01, dump[0], "menu bar row 0 color == BLACK on WHITE (0x01)")
             assertEquals(0x01, dump[1], "menu bar row 1 color == BLACK on WHITE (0x01, 16px bar)")
             assertEquals(0x00, dump[2], "flat cyan desktop bitmap == 0x00")
-            assertEquals(0x03, dump[3], "flat cyan desktop color == BLACK on CYAN (0x03)")
+            assertEquals(0x0e, dump[3], "flat Workbench-blue desktop color == BLACK on LIGHT_BLUE (0x0E)")
             assertEquals(0x16, dump[4], "Window A uncovered client cell color == WHITE on BLUE (0x16)")
             assertEquals(0xff, dump[5], "Window A FILL_RECT bitmap == 0xFF")
             assertEquals(0x8a, dump[6], "Window A 'Hi' top scanline == 0x8A (proportional kerning!)")

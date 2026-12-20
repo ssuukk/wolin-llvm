@@ -3,40 +3,37 @@ package wolin.gui
 import c64.reu.*
 import wolin.os.*
 
-// Clickable desktop icon grid for Wolin GUI OS.
+// Minimal desktop icon grid for Wolin GUI OS.
 //
-// 6 crisp 24x16 line-art icons stored in REU Bank 0 at $9000 (appended to
-// `sysfont.bin` at offset $1000, 6 x 48 B = 288 B -> zero .rodata in gui_server).
+// Only Core OS system icons live on the desktop; all user applications are
+// loaded on demand from the filesystem via Volumes (Files).
 //
-// Layout (4 cols x 3 rows = 32x24 px per tile):
-//   Left margin (Apps, col 0..3):     Hello (row 3), Notes (row 7), Calc (row 11), Clock (row 15)
-//   Right margin (System, col 35..38): Volumes (row 3), Tasks (row 7)
+// 24x16 line-art icon bitmaps live in REU Bank 0 at $9800 (appended to
+// `sysfont.bin`, 48 B per glyph -> zero .rodata in gui_server).
+//
+// Layout (4 cols x 3 rows = 32x24 px per tile, right margin):
+//   0 = Files (col 35, row 3, glyph 0)
+//   1 = Tasks (col 35, row 7, glyph 5)
 
-const val GUI_ICON_COUNT: ubyte = 6
+const val GUI_ICON_COUNT: ubyte = 2
 const val GUI_ICON_NONE: ubyte = 0xff
 const val GUI_ICON_W: ubyte = 4
 const val GUI_ICON_H: ubyte = 3
 const val GUI_ICON_REU_BASE: uword = 0x9800
 const val GUI_DBLCLICK_TICKS: uword = 32 // ~0.64 s at 50 Hz
 
-// Icon tables indexed by 0..5:
-//   0 = Volumes (REU Bank 10), 1 = Hello (Bank 6), 2 = Notes (Bank 8),
-//   3 = Calc (Bank 9), 4 = Clock (Bank 7), 5 = Tasks (system Task Info popup).
-private const val ICON_COL: ubyte[6] = [35, 0, 0, 0, 0, 35]
-private const val ICON_ROW: ubyte[6] = [3, 3, 7, 11, 15, 7]
-private const val ICON_BANK: ubyte[6] = [10, 6, 8, 9, 7, 11]
+// Icon tables indexed by 0..1 (0 = Files, 1 = Tasks).
+private const val ICON_COL: ubyte[2] = [35, 35]
+private const val ICON_ROW: ubyte[2] = [3, 7]
+private const val ICON_GLYPH: ubyte[2] = [0, 5]
 
-// Packed ASCII labels + start offsets + lengths ("FilesHelloNotesCalcClockTasks")
-private const val ICON_LABELS: ubyte[29] = [
+// Packed ASCII labels + start offsets + lengths ("FilesTasks")
+private const val ICON_LABELS: ubyte[10] = [
     0x46, 0x69, 0x6c, 0x65, 0x73,             // "Files" (0, 5)
-    0x48, 0x65, 0x6c, 0x6c, 0x6f,             // "Hello" (5, 5)
-    0x4e, 0x6f, 0x74, 0x65, 0x73,             // "Notes" (10, 5)
-    0x43, 0x61, 0x6c, 0x63,                   // "Calc"  (15, 4)
-    0x43, 0x6c, 0x6f, 0x63, 0x6b,             // "Clock" (19, 5)
-    0x54, 0x61, 0x73, 0x6b, 0x73              // "Tasks" (24, 5)
+    0x54, 0x61, 0x73, 0x6b, 0x73              // "Tasks" (5, 5)
 ]
-private const val ICON_LBL_OFF: ubyte[6] = [0, 5, 10, 15, 19, 24]
-private const val ICON_LBL_LEN: ubyte[6] = [5, 5, 5, 4, 5, 5]
+private const val ICON_LBL_OFF: ubyte[2] = [0, 5]
+private const val ICON_LBL_LEN: ubyte[2] = [5, 5]
 
 // 24-byte REU fetch buffer in free VIC Bank 3 gap ($FF80-$FF97; $FF40-$FF7F is font ranges).
 private var guiIconRowTmp: ubyte[24]^0xff80
@@ -81,9 +78,9 @@ noinline fun guiDesktopCompositeCell(col: ubyte, row: ubyte, bmpOff: uword) {
 
     if (lRow < 2) {
         // Fetch 24 bytes (3 cells x 8 scanlines) of the 24x16 icon row from REU Bank 0.
-        var reuOff: uword = GUI_ICON_REU_BASE + (idx.toUword() * 48)
+        var reuOff: uword = GUI_ICON_REU_BASE + (ICON_GLYPH[idx].toUword() * 48)
         if (lRow != 0) reuOff = reuOff + 24
-        swapIn(0xff80, udword(0, reuOff), 24)
+        guiReuXfer(0xff80, 0, reuOff, 24, ReuCommand.FETCH)
         var y: ubyte = 0
         while (y < 8) {
             val lo: ubyte = if (lCol > 0) guiIconRowTmp[((lCol - 1) shl 3) + y] shl 4 else 0
@@ -135,7 +132,7 @@ noinline fun guiDesktopHandleClick(col: ubyte, row: ubyte) {
     if (idx == guiSelectedIcon && (now - guiLastIconClickTick) <= GUI_DBLCLICK_TICKS) {
         guiSelectedIcon = GUI_ICON_NONE
         markIconDirty(idx)
-        guiActivateAppBank(ICON_BANK[idx])
+        guiActivateSystemApp(idx)
         return
     }
     val prev: ubyte = guiSelectedIcon

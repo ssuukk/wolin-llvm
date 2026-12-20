@@ -29,25 +29,28 @@ const val GUI_OWNER_SYSTEM: ubyte = 0xfb
 @section(".bss") var guiWinColor: ubyte[12]
 @section(".bss") var guiWinChromeColor: ubyte[12]
 @section(".bss") var guiWinTitleLen: ubyte[12]
-// Placed in free no-KERNAL low RAM ($0640-$075F, 288 B = 12 x 24 B titles).
-var guiWinTitle: ubyte[uword, 288]^0x0640
+// Window titles (up to 24 B) live in each window's REU slot at +$2600, fetched
+// on demand into the 24-byte VIC Bank 3 gap ($FF98-$FFAF; $FF40-$FF7F is font
+// ranges and $FF80-$FF97 is icon row fetch buffer).
+const val GUI_TITLE_REU_OFFSET: uword = 0x2600
+const val GUI_TITLE_TMP_ADDR: uword = 0xff98
 @section(".bss") var guiWinZOrder: ubyte[12]        // bottom-to-top
 @section(".bss") var guiWinZCount: ubyte = 0
 @section(".bss") var guiActiveWin: ubyte = 0        // GUI_WIN_NONE when none
 
-// --- Dirty-cell tracking in free no-KERNAL low RAM ($0760-$07DC, 125 B) ---
+// --- Dirty-cell tracking in free no-KERNAL low RAM ($0780-$07FC, 125 B) ---
 // 40 cells per row = exact 5 bytes per row.
 
-var guiDirtyCells: ubyte[125]^0x0760
+var guiDirtyCells: ubyte[125]^0x0780
 @section(".bss") var guiMenuBarEnabled: bool = false
 @section(".bss") var guiDesktopColor: ubyte = 0
 @section(".bss") var guiDesktopDitherEven: ubyte = 0
 @section(".bss") var guiDesktopDitherOdd: ubyte = 0
 
-// --- 320-byte resident cell-row draw cache in free no-KERNAL low RAM ($0500-$063F) ---
+// --- 320-byte resident cell-row draw cache in free no-KERNAL low RAM ($0640-$077F) ---
 
-const val GUI_ROW_BUF_ADDR: uword = 0x0500
-var guiRowBuf: ubyte[uword, 320]^0x0500
+const val GUI_ROW_BUF_ADDR: uword = 0x0640
+var guiRowBuf: ubyte[uword, 320]^0x0640
 @section(".bss") internal var guiRowCacheWin: ubyte = 0
 @section(".bss") internal var guiRowCacheRow: ubyte = 0
 @section(".bss") internal var guiRowCacheDirty: bool = false
@@ -84,14 +87,29 @@ inline fun guiWinRowBytes(winId: ubyte): uword {
     return guiWinWCols[winId].toUword() shl 3
 }
 
-noinline fun guiWinBitmapRowReu(winId: ubyte, clientRow: ubyte): udword {
-    val off: uword = guiWinReuBase(winId) + (clientRow.toUword() * guiWinRowBytes(winId))
-    return udword(guiWinReuBank(winId).toUword(), off)
+noinline fun guiWinBitmapRowOff(winId: ubyte, clientRow: ubyte): uword {
+    return guiWinReuBase(winId) + (clientRow.toUword() * guiWinRowBytes(winId))
 }
 
-noinline fun guiWinColorRowReu(winId: ubyte, clientRow: ubyte): udword {
-    val off: uword = guiWinReuBase(winId) + 0x2000 + (clientRow.toUword() * guiWinWCols[winId].toUword())
-    return udword(guiWinReuBank(winId).toUword(), off)
+noinline fun guiWinColorRowOff(winId: ubyte, clientRow: ubyte): uword {
+    return guiWinReuBase(winId) + 0x2000 + (clientRow.toUword() * guiWinWCols[winId].toUword())
+}
+
+// Shared IRQ-safe REU DMA transfer helper (avoids 11x inline 32-bit swapIn/swapOut bloat).
+noinline fun guiReuXfer(c64Addr: uword, bank: ubyte, offset: uword, length: uword, cmd: ubyte) {
+    if (length == 0) return
+    val savedI: bool = guiSurfIrqMask
+    guiSurfIrqMask = true
+    defer { guiSurfIrqMask = savedI }
+    asm("")
+    reuAddressControl = ReuAddressControl.COUNT_BOTH
+    reuC64Base = c64Addr
+    reuBaseLow = offset.lo
+    reuBaseHigh = offset.hi
+    reuBaseBank = bank
+    reuTransferLength = length
+    reuCommand = cmd
+    asm("")
 }
 
 // Fill [length] bytes in REU starting at [bank]:[offset] with [value] via 1 DMA op.
@@ -164,7 +182,7 @@ noinline fun guiRowFlush() {
     if (guiRowCacheDirty && guiRowCacheWin < GUI_MAX_WINDOWS && guiWinUsed[guiRowCacheWin]) {
         val winId: ubyte = guiRowCacheWin
         val cRow: ubyte = guiRowCacheRow
-        swapOut(GUI_ROW_BUF_ADDR, guiWinBitmapRowReu(winId, cRow), guiWinRowBytes(winId))
+        guiReuXfer(GUI_ROW_BUF_ADDR, guiWinReuBank(winId), guiWinBitmapRowOff(winId, cRow), guiWinRowBytes(winId), ReuCommand.STASH)
         guiMarkWinClientRowDirty(winId, cRow)
     }
     guiRowCacheDirty = false
@@ -176,12 +194,42 @@ fun guiRowInvalidate() {
     guiRowCacheDirty = false
 }
 
+// Invalidate row cache and zero [bytes] bytes of guiRowBuf.
+noinline fun guiRowZero(bytes: uword) {
+    guiRowInvalidate()
+    var b: uword = 0
+    while (b < bytes) {
+        guiRowBuf[b] = 0x00
+        b++
+    }
+}
+
+// Overlay 1px left/right frame (and optional top/bottom 1px rule) onto guiRowBuf.
+noinline fun guiRowAddFrame(rowBytes: uword, wCols: ubyte, topEdge: bool, botEdge: bool) {
+    val rOff: uword = rowBytes - 8
+    var y: ubyte = 0
+    while (y < 8) {
+        guiRowBuf[y.toUword()] = guiRowBuf[y.toUword()] | 0x80
+        guiRowBuf[rOff + y.toUword()] = guiRowBuf[rOff + y.toUword()] | 0x01
+        y++
+    }
+    if (topEdge || botEdge) {
+        var c: ubyte = 0
+        while (c < wCols) {
+            val base: uword = c.toUword() shl 3
+            if (topEdge) guiRowBuf[base] = 0xff
+            if (botEdge) guiRowBuf[base + 7] = 0xff
+            c++
+        }
+    }
+}
+
 noinline fun guiRowLoad(winId: ubyte, clientRow: ubyte) {
     if (guiRowCacheWin == winId && guiRowCacheRow == clientRow) {
         return
     }
     guiRowFlush()
-    swapIn(GUI_ROW_BUF_ADDR, guiWinBitmapRowReu(winId, clientRow), guiWinRowBytes(winId))
+    guiReuXfer(GUI_ROW_BUF_ADDR, guiWinReuBank(winId), guiWinBitmapRowOff(winId, clientRow), guiWinRowBytes(winId), ReuCommand.FETCH)
     guiRowCacheWin = winId
     guiRowCacheRow = clientRow
     guiRowCacheDirty = false

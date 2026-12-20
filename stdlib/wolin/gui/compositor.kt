@@ -16,7 +16,7 @@ import c64.vic.*
 
 fun guiCompositorInit(
     desktopFg: ubyte = Color.BLACK,
-    desktopBg: ubyte = Color.CYAN,
+    desktopBg: ubyte = Color.LIGHT_BLUE,
     enableMenuBar: bool = true
 ) {
     guiFontInit()
@@ -77,7 +77,7 @@ noinline fun guiCreateWindow(
     fgBg: ubyte,
     chromeFgBg: ubyte,
     flags: ubyte,
-    title: ubyte[],
+    titleAddr: uword,
     titleLen: ubyte
 ): ubyte {
     if (wCols == 0 || hRows == 0 || col >= GUI_COLS || row >= GUI_ROWS) return GUI_WIN_NONE
@@ -111,11 +111,8 @@ noinline fun guiCreateWindow(
 
     val tlen: ubyte = if (titleLen > GUI_WIN_TITLE_MAX) GUI_WIN_TITLE_MAX else titleLen
     guiWinTitleLen[wid] = tlen
-    val tBase: uword = wid.toUword() * GUI_WIN_TITLE_MAX.toUword()
-    var k: ubyte = 0
-    while (k < tlen) {
-        guiWinTitle[tBase + k.toUword()] = title[k]
-        k++
+    if (tlen > 0) {
+        guiReuXfer(titleAddr, guiWinReuBank(wid), guiWinReuBase(wid) + GUI_TITLE_REU_OFFSET, tlen.toUword(), ReuCommand.STASH)
     }
 
     val prevActive: ubyte = guiActiveWin
@@ -316,12 +313,7 @@ private noinline fun compositeTitleBarSpan(
     val rowBytes: uword = winW.toUword() shl 3
     val active: bool = (wid == guiActiveWin)
 
-    guiRowInvalidate()
-    var b: uword = 0
-    while (b < rowBytes) {
-        guiRowBuf[b] = 0x00
-        b++
-    }
+    guiRowZero(rowBytes)
 
     val yLo: ubyte = if (localRow == 0) 2 else 0
     val yHi: ubyte = if (localRow == 0) 8 else 6
@@ -368,9 +360,9 @@ private noinline fun compositeTitleBarSpan(
 
     // Centered UTF-8 title with clean 4px white halo interrupting pinstripes.
     val tlen: ubyte = guiWinTitleLen[wid]
-    val tBase: uword = wid.toUword() * GUI_WIN_TITLE_MAX.toUword()
     if (tlen > 0) {
-        val titleW: uword = guiMeasureTextAddr(0x0640 + tBase, tlen, FontStyle.NORMAL)
+        guiReuXfer(GUI_TITLE_TMP_ADDR, guiWinReuBank(wid), guiWinReuBase(wid) + GUI_TITLE_REU_OFFSET, tlen.toUword(), ReuCommand.FETCH)
+        val titleW: uword = guiMeasureTextAddr(GUI_TITLE_TMP_ADDR, tlen, FontStyle.NORMAL)
         val titleX: uword = if (rowBytes > titleW + 24) (rowBytes - titleW) ushr 1 else 18
         if (active) {
             val h0: uword = if (titleX >= 4) titleX - 4 else 2
@@ -380,25 +372,13 @@ private noinline fun compositeTitleBarSpan(
         }
         guiDrawUtf8SliceAddrToRow(
             GUI_ROW_BUF_ADDR, rowBytes - 2, titleX, dstY0,
-            0x0640, tBase, tlen, FontStyle.NORMAL, gStart, gEnd
+            GUI_TITLE_TMP_ADDR, 0, tlen, FontStyle.NORMAL, gStart, gEnd
         )
     }
 
     // Crisp 1px outer frame: left (x=0), right (x=w-1), top (localRow=0, y=0),
     // bottom title divider (localRow=1, y=7).
-    val rOff: uword = rowBytes - 8
-    var fy: ubyte = 0
-    while (fy < 8) {
-        guiRowBuf[fy.toUword()] = guiRowBuf[fy.toUword()] | 0x80
-        guiRowBuf[rOff + fy.toUword()] = guiRowBuf[rOff + fy.toUword()] | 0x01
-        fy++
-    }
-    val hEdgeOff: uword = if (localRow == 0) 0 else 7
-    var c: ubyte = 0
-    while (c < winW) {
-        guiRowBuf[(c.toUword() shl 3) + hEdgeOff] = 0xff
-        c++
-    }
+    guiRowAddFrame(rowBytes, winW, localRow == 0, localRow != 0)
 
     val rawChrome: ubyte = guiWinChromeColor[wid]
     val chromeCol: ubyte = if (!active && rawChrome == 0x01) guiColorByte(Color.MEDIUM_GRAY, Color.WHITE) else rawChrome
@@ -413,11 +393,12 @@ private noinline fun compositeWindowClientSpan(
     clientRow: ubyte
 ) {
     val localCol: ubyte = cStart - guiWinCol[owner]
-    val reuBmp: udword = guiWinBitmapRowReu(owner, clientRow) + (localCol.toUdword() shl 3)
-    val reuCol: udword = guiWinColorRowReu(owner, clientRow) + localCol.toUdword()
+    val bank: ubyte = guiWinReuBank(owner)
+    val reuBmp: uword = guiWinBitmapRowOff(owner, clientRow) + (localCol.toUword() shl 3)
+    val reuCol: uword = guiWinColorRowOff(owner, clientRow) + localCol.toUword()
     val bmpOff: uword = GUI_ROW_BITMAP_OFF[row] + (cStart.toUword() shl 3)
-    swapIn(GUI_BITMAP_ADDR + bmpOff, reuBmp, count.toUword() shl 3)
-    swapIn(GUI_SCREEN_ADDR + GUI_ROW_CELL_OFF[row] + cStart.toUword(), reuCol, count.toUword())
+    guiReuXfer(GUI_BITMAP_ADDR + bmpOff, bank, reuBmp, count.toUword() shl 3, ReuCommand.FETCH)
+    guiReuXfer(GUI_SCREEN_ADDR + GUI_ROW_CELL_OFF[row] + cStart.toUword(), bank, reuCol, count.toUword(), ReuCommand.FETCH)
 
     // Overlay crisp 1px outer frame along client left, right, and bottom edges.
     if ((guiWinFlags[owner] & GuiWinFlag.CHROME) != 0) {

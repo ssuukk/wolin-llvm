@@ -211,14 +211,15 @@ class GuiPhase3RunTest {
                     inject(GuiEventType.MOUSE_DOWN, 92, 74, uword(0, GuiMod.LMB))
                     inject(GuiEventType.MOUSE_UP, 92, 74, uword(0, GuiMod.LMB))
 
-                    // (c) Open "File" menu on 16px bar (starts at x=50 -> col 6), hover item 1 (row 3, y=26), click!
+                    // (c) Open "File" menu on 16px bar (starts at x=50 -> col 6; 2 x 12px items -> 4 rows, y=16..47).
+                    // Hover item 1 ('Quit' at localY=16..27 -> y=32..43) at y=36 and click!
                     inject(GuiEventType.MOUSE_DOWN, 56, 6, uword(0, GuiMod.LMB))
-                    // Dropdown cell (6, 3) must now be BLACK on WHITE menu color 0x01!
-                    kout[2] = guiScreen[guiCellOffset(6, 3)]
-                    inject(GuiEventType.MOUSE_MOVE, 56, 26, 0)
-                    inject(GuiEventType.MOUSE_DOWN, 56, 26, uword(0, GuiMod.LMB))
-                    // Dropdown closed: cell (6, 3) must revert to flat cyan desktop 0x00!
-                    kout[3] = guiBitmap[guiBitmapCellOffset(6, 3)]
+                    // Dropdown cell (6, 5) (4th row of 32px dropdown) must now be BLACK on WHITE menu color 0x01!
+                    kout[2] = guiScreen[guiCellOffset(6, 5)]
+                    inject(GuiEventType.MOUSE_MOVE, 56, 36, 0)
+                    inject(GuiEventType.MOUSE_DOWN, 56, 36, uword(0, GuiMod.LMB))
+                    // Dropdown closed: cell (6, 5) must revert to flat cyan desktop 0x00!
+                    kout[3] = guiBitmap[guiBitmapCellOffset(6, 5)]
 
                     // (d) Click 9x9 close box on dragged title bar (col=10 -> leftX=80, row=6 -> topY=48; box at 85..93, 51..59).
                     inject(GuiEventType.MOUSE_DOWN, 88, 54, uword(0, GuiMod.LMB))
@@ -694,10 +695,11 @@ class GuiPhase3RunTest {
                     kout[3] = ti.lo
                     kout[4] = ti.hi
 
-                    // Open Wolin menu on 16px bar (x=16,y=6) then pick "Task Info" (item 1 -> row 3, y=26).
+                    // Open Wolin menu on 16px bar (x=16,y=6; 3 x 12px items -> 5 rows, padTop=2)
+                    // then pick "Task Info" (item 1 -> localY=14..25 -> y=30..41, click y=34).
                     // Launches standalone app_tasks.wproc from REU Bank 11!
                     inject(GuiEventType.MOUSE_DOWN, 16, 6, uword(0, GuiMod.LMB))
-                    inject(GuiEventType.MOUSE_DOWN, 16, 26, uword(0, GuiMod.LMB))
+                    inject(GuiEventType.MOUSE_DOWN, 16, 34, uword(0, GuiMod.LMB))
                     osSleep(20)
 
                     // Popup at col=5,row=4: 2-row Classic Mac chrome 0x01, client at row 6 (0x01), text at x=10,y=6 -> col=6,row=6,y=6.
@@ -1018,6 +1020,174 @@ class GuiPhase3RunTest {
             assertEquals(0x07, dump[1], "App B window kept its own YELLOW background; dump=$dump")
             assertEquals(1, dump[2], "App A completed draw; dump=$dump")
             assertEquals(1, dump[3], "App B completed draw; dump=$dump")
+        } finally {
+            workDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test fun `DrawBatch auto-flushes frames exceeding 832 bytes across multiple chunks without clipping`() {
+        val dir = Files.createTempDirectory("wolinc-gui-autoflush-it")
+        val stdlib = Path.of("stdlib")
+        val srvPayload = buildGuiServer(dir, stdlib)
+
+        val appSrc = dir.resolve("app_big.kt")
+        appSrc.writeText(
+            """
+            package app.big
+            import wolin.gui.*
+            import wolin.os.*
+
+            var win = GuiWindow()
+
+            fun main() {
+                win.open(col = 2, row = 2, wCols = 32, hRows = 16, title = a"BigFrame", fgBg = 0x01, chrome = 0x01)
+                win.draw {
+                    clear(0x01)
+                    // Chunk 1 marker at client cell (0, 0) -> screen (2, 4)
+                    cellColor(0, 0, 1, 1, 0x05)
+                    fillRect(0, 0, 8, 8, GuiDrawMode.SET)
+                    // Emit 130 x 8 B = 1,040 B of commands (> 832 B buffer) to force auto-flush
+                    var i: ubyte = 0
+                    while (i < 130) {
+                        line(8, 8, 24, 8, GuiDrawMode.SET)
+                        i++
+                    }
+                    // Chunk 2 marker at client cell (10, 4) -> screen (12, 8)
+                    cellColor(10, 4, 1, 1, 0x07)
+                    fillRect(80, 32, 8, 8, GuiDrawMode.SET)
+                }
+                sysSend(0, 1)
+                while (true) {
+                    var ev: GuiEvent
+                    guiWaitEvent(ev, 0)
+                }
+            }
+            """.trimIndent(),
+        )
+        val appPrg = dir.resolve("app_big.prg")
+        val rc = runCli(
+            listOf(
+                "--os-gui-proc",
+                "-o", appPrg.toString(),
+                stdlib.resolve("wolin/os/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/client/batch.kt").toString(),
+                stdlib.resolve("wolin/gui/client/widget.kt").toString(),
+                stdlib.resolve("wolin/gui/client/controls.kt").toString(),
+                appSrc.toString(),
+            ),
+        )
+        assertEquals(0, rc, "failed to compile app_big")
+        val appRaw = appPrg.readBytes()
+        val appPayload = appRaw.copyOfRange(2, appRaw.size)
+
+        val reuImage = ByteArray(1024 * 1024)
+        Path.of("examples/gui_os/sysfont.bin").readBytes().copyInto(reuImage, destinationOffset = 0x8000)
+        srvPayload.copyInto(reuImage, destinationOffset = (5 shl 16) + 0x6000)
+        appPayload.copyInto(reuImage, destinationOffset = (6 shl 16) + 0x6000)
+        val reuFile = dir.resolve("autoflush_reu.bin")
+        reuFile.writeBytes(reuImage)
+
+        val kernelSrc = dir.resolve("kernel.kt")
+        kernelSrc.writeText(
+            """
+            package demo.autoflush
+            import wolin.gui.*
+            import wolin.os.*
+
+            var kout: ubyte[16]^0x0200
+
+            fun driver(arg: uword) {
+                var m: uword = 0
+                while (!sysRecv(0, m)) {
+                    osSleep(1)
+                }
+                osSleep(4)
+                kout[0] = guiScreen[guiCellOffset(2, 4)]             // Chunk 1 color (0x05)
+                kout[1] = guiBitmap[guiBitmapCellOffset(2, 4) + 3]   // Chunk 1 pixels (0xFF)
+                kout[2] = guiScreen[guiCellOffset(12, 8)]            // Chunk 2 color (0x07)
+                kout[3] = guiBitmap[guiBitmapCellOffset(12, 8) + 3]  // Chunk 2 pixels (0xFF)
+                // Also verify REU-stored window title ("BigFrame") rendered on title bar row 2
+                var titleAny: ubyte = 0
+                var c: ubyte = 14
+                while (c < 22) {
+                    val base: uword = guiBitmapCellOffset(c, 2)
+                    titleAny = titleAny | guiBitmap[base + 5] | guiBitmap[base + 6]
+                    c++
+                }
+                kout[4] = titleAny
+                kout[15] = 0xaa
+                osTaskExit()
+                while (true) {}
+            }
+
+            fun main() {
+                guiInitVideo()
+                if (osInit(useKernalIrq = false)) {
+                    guiEventsInit()
+                    val srvBank: ubyte = osAllocProcBank() // Bank 5
+                    if (srvBank == 5) osLoadProcessFromReu(srvBank, 5)
+                    val appBank: ubyte = osAllocProcBank() // Bank 6
+                    if (appBank == 6) osLoadProcessFromReu(appBank, 2)
+                    osSpawn(driver, 0, 3)
+                    osStart()
+                }
+                while (true) {}
+            }
+            """.trimIndent(),
+        )
+
+        val kernelPrg = dir.resolve("autoflush_kernel.prg").toAbsolutePath()
+        val sdk = SdkLocator.locate(
+            explicit = null,
+            env = System.getenv(),
+            globRoots = listOf(Path.of(System.getProperty("user.home"), ".local/share/rust-mos")),
+        )
+        val workDir = Files.createTempDirectory("wolinc-gui-autoflush-ir")
+        try {
+            val inputs = listOf(
+                stdlib.resolve("c64/cia.kt"),
+                stdlib.resolve("c64/vic.kt"),
+                stdlib.resolve("c64/sid.kt"),
+                stdlib.resolve("c64/reu.kt"),
+                stdlib.resolve("c64/ultimate.kt"),
+                stdlib.resolve("wolin/os/kernel.kt"),
+                stdlib.resolve("wolin/os/sync.kt"),
+                stdlib.resolve("wolin/os/mailbox.kt"),
+                stdlib.resolve("wolin/os/loader.kt"),
+                stdlib.resolve("wolin/os/syscall_impl.kt"),
+                stdlib.resolve("wolin/os/syscalls.kt"),
+                stdlib.resolve("wolin/gui/vic_bank3.kt"),
+                stdlib.resolve("wolin/gui/cursor_sprites.kt"),
+                stdlib.resolve("wolin/gui/syscalls.kt"),
+                stdlib.resolve("wolin/gui/events.kt"),
+                stdlib.resolve("wolin/gui/input_driver.kt"),
+                stdlib.resolve("wolin/gui/syscall_impl.kt"),
+                kernelSrc,
+            )
+            val linked = compileToPrgFile(
+                inputs = inputs,
+                output = kernelPrg,
+                sdk = sdk,
+                workDir = workDir,
+                osGuiKernel = true,
+            ) ?: error("wolinc failed to compile autoflush test kernel")
+            assertTrue(linked.isNotEmpty())
+
+            val mem = ViceRunner().run(
+                kernelPrg,
+                0x0200,
+                0x020F,
+                5_000L,
+                listOf("-autostartprgmode", "1", "-reu", "-reusize", "1024", "-reuimage", reuFile.toString()),
+            )
+            val dump = mem.map { it.toInt() and 0xff }
+            assertEquals(0xaa, dump[15], "kernel sentinel missing; dump=$dump")
+            assertEquals(0x05, dump[0], "Chunk 1 cellColor (0x05) preserved; dump=$dump")
+            assertEquals(0xff, dump[1], "Chunk 1 fillRect pixels (0xFF) preserved; dump=$dump")
+            assertEquals(0x07, dump[2], "Chunk 2 cellColor (0x07) after auto-flush preserved; dump=$dump")
+            assertEquals(0xff, dump[3], "Chunk 2 fillRect pixels (0xFF) after auto-flush preserved; dump=$dump")
+            assertTrue(dump[4] != 0, "REU-stored window title rendered pixels; dump=$dump")
         } finally {
             workDir.toFile().deleteRecursively()
         }

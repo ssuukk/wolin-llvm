@@ -94,7 +94,7 @@ inline fun guiSetCellColor(col: ubyte, row: ubyte, fgBg: ubyte) {
 // $FFFE and re-enables interrupts on its first RTI. Pass false only if a valid
 // RAM IRQ vector is already installed at $FFFE.
 fun guiInitVideo(
-    border: ubyte = Color.CYAN,
+    border: ubyte = Color.LIGHT_BLUE,
     fg: ubyte = Color.BLACK,
     bg: ubyte = Color.WHITE,
     leaveIrqDisabled: bool = true

@@ -102,6 +102,10 @@ var guiSysEventBuf: GuiEvent^0x02b8
 // server input popping/posting can never clobber a client app's received event.
 var guiSrvEventBuf: GuiEvent^0x02d0
 
+// Resident IEC boot device number ($02D8), populated by boot.prg / kernel.kt
+// from KERNAL $00BA (8..30; defaults to 8 when booted without IEC).
+var guiBootDevice: ubyte^0x02d8
+
 // Resident RPC header between microkernel and gui_server.wproc ($02C4-$02CB).
 enum GuiRpcOp {
     NONE = 0,
@@ -127,8 +131,12 @@ var guiRpcRetA: ubyte^0x02c9
 var guiRpcRetX: ubyte^0x02ca
 var guiRpcRetC: ubyte^0x02cb
 
-// Resident 512-byte draw/menu/text transfer staging buffer ($0300-$04FF).
-var guiSysBatchBuf: ubyte[uword, 512]^0x0300
+// Resident 832-byte draw/menu/text transfer staging buffer ($0300-$063F).
+const val GUI_BATCH_BUF_SIZE: uword = 832
+// High bit on sysGuiDraw `len`: execute commands into the window's REU surface
+// without compositing yet (used by DrawBatch auto-flushing for atomic multi-chunk frames).
+const val GUI_DRAW_MORE_FLAG: uword = 0x8000
+var guiSysBatchBuf: ubyte[uword, 832]^0x0300
 
 // --- Fixed GUI syscall vectors ($0930-$0951) ---
 
@@ -164,10 +172,54 @@ fun sysGuiTaskInfo^0x0954(taskId: ubyte^CPU.A): uword^CPU.AX
 
 fun sysGuiMemInfo^0x0957(kind: ubyte^CPU.A): uword^CPU.AX
 
-// Client-side staging lock for the shared `guiSysBatchBuf` ($0300-$04FF).
+// Client-side staging lock for the shared `guiSysBatchBuf` ($0300-$063F).
 fun sysGuiBatchLock^0x095a()
 
 fun sysGuiBatchUnlock^0x095d()
+
+// Multiplexed no-KERNAL IEC / Meatloaf syscall ($0960).
+//   opDevChan.lo = (GuiIecOp << 5) | (device & 0x1F)
+//   opDevChan.hi = channel (0..15) or priority (for EXEC)
+//   len          = byte count (0..255) in/out of guiSysBatchBuf ($0300)
+enum GuiIecOp {
+    OPEN = 0,   // returns lo = IecStatus (0 = OK)
+    CLOSE = 1,  // returns lo = IecStatus
+    READ = 2,   // returns lo = bytesRead (0..255), hi = (IecStatus << 4) | eofBit
+    WRITE = 3,  // returns lo = IecStatus (writes guiSysBatchBuf[0..len-1] with EOI)
+    EXEC = 4,      // returns lo = spawned tid (0xFF on err), hi = (iecErr << 4) | (loadErr & 0x0F)
+    PROBE = 5,     // returns lo = 1 if any IEC device present, else 0
+    BOOT_PATH = 6  // copies boot URL/dir from REU Bank 0:$9980 to $0300 ($0640 if flags&0x80), returns lo = len
+}
+
+fun sysGuiIec^0x0960(opDevChan: uword^CPU.AX, len: ubyte^CPU.Y): uword^CPU.AX
+
+inline fun guiIecOpOpen(device: ubyte, channel: ubyte, nameLen: ubyte): ubyte {
+    return sysGuiIec(uword(channel, (GuiIecOp.OPEN shl 5) | (device & 0x1f)), nameLen).lo
+}
+
+inline fun guiIecOpClose(device: ubyte, channel: ubyte): ubyte {
+    return sysGuiIec(uword(channel, (GuiIecOp.CLOSE shl 5) | (device & 0x1f)), 0).lo
+}
+
+inline fun guiIecOpRead(device: ubyte, channel: ubyte, maxLen: ubyte): uword {
+    return sysGuiIec(uword(channel, (GuiIecOp.READ shl 5) | (device & 0x1f)), maxLen)
+}
+
+inline fun guiIecOpWrite(device: ubyte, channel: ubyte, len: ubyte): ubyte {
+    return sysGuiIec(uword(channel, (GuiIecOp.WRITE shl 5) | (device & 0x1f)), len).lo
+}
+
+inline fun guiIecOpExec(device: ubyte, prio: ubyte, nameLen: ubyte): uword {
+    return sysGuiIec(uword(prio, (GuiIecOp.EXEC shl 5) | (device & 0x1f)), nameLen)
+}
+
+inline fun guiIecOpProbe(): bool {
+    return sysGuiIec(uword(0, GuiIecOp.PROBE shl 5), 0).lo != 0
+}
+
+inline fun guiIecOpBootPath(flags: ubyte = 0): ubyte {
+    return sysGuiIec(uword(0, GuiIecOp.BOOT_PATH shl 5), flags).lo
+}
 
 // --- Ergonomic client & server wrappers ---
 

@@ -129,11 +129,12 @@ class GuiClientCompileTest {
                 stdlib.resolve("wolin/gui/client/batch.kt").toString(),
                 stdlib.resolve("wolin/gui/client/widget.kt").toString(),
                 stdlib.resolve("wolin/gui/client/controls.kt").toString(),
+                stdlib.resolve("wolin/gui/client/iec_dir.kt").toString(),
                 Path.of("examples/gui_os/app_files.kt").toString(),
             ),
         )
         assertEquals(0, rc, "app_files.wproc should compile cleanly")
         val size = outPrg.readBytes().size
-        assertTrue(size in 100 until 12288, "app_files.wproc should be compact (< 12 KiB), got $size bytes")
+        assertTrue(size in 100 until 20480, "app_files.wproc should fit comfortably (< 20 KiB), got $size bytes")
     }
 }

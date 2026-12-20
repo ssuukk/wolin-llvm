@@ -12,12 +12,13 @@ import wolin.gui.*
 import wolin.os.*
 
 private var fnFiles: ubyte[6] = a"FILES"
+private var kernalLastDev: ubyte^0x00ba
 
 private fun bootAppsTask(arg: uword) {
     guiIecInit()
     var launched: bool = false
     if (guiIecAnyDevice()) {
-        val tid: ubyte = osLoadGuiProcessFromIec(8, addrOf(fnFiles), 5, 2)
+        val tid: ubyte = osLoadGuiProcessFromIec(guiBootDevice, addrOf(fnFiles), 5, 2)
         if (tid != TASK_NONE) {
             launched = true
         }
@@ -30,7 +31,14 @@ private fun bootAppsTask(arg: uword) {
 }
 
 fun main() {
-    guiInitVideo(Color.CYAN, Color.BLACK, Color.WHITE)
+    // Preserve boot device from boot.prg ($02D8) or KERNAL $00BA before process ZP swaps.
+    var dev: ubyte = guiBootDevice
+    if (dev < 8 || dev > 30) {
+        dev = kernalLastDev
+        if (dev < 8 || dev > 30) dev = 8
+        guiBootDevice = dev
+    }
+    guiInitVideo(Color.LIGHT_BLUE, Color.BLACK, Color.WHITE)
     if (osInit(useKernalIrq = false)) {
         guiEventsInit()
 

@@ -18,6 +18,7 @@ const val GUI_MENU_REU_OFFSET: uword = 0x2400
 const val GUI_MENU_NONE: ubyte = 0xff
 const val GUI_MENU_MAX_TITLES: ubyte = 5  // 1 system menu + up to 4 app menus
 const val GUI_MENU_MAX_ITEMS: ubyte = 8
+const val GUI_DROP_ITEM_H: ubyte = 12     // 12px pitch per item (2px pad + 8px glyph + 2px pad)
 
 // Built-in System Menu ("Wolin") definition:
 //   id 1: "About"
@@ -108,7 +109,7 @@ noinline fun guiMenuSetForWindow(wid: ubyte, bufAddr: uword, len: uword): bool {
     val bank: ubyte = guiWinReuBank(wid)
     val reuOff: uword = guiWinReuBase(wid) + GUI_MENU_REU_OFFSET
     if (len > 0) {
-        swapOut(bufAddr, udword(bank.toUword(), reuOff), len)
+        guiReuXfer(bufAddr, bank, reuOff, len, ReuCommand.STASH)
     }
     guiWinMenuLen[wid] = len
     if (wid == guiActiveWin) {
@@ -127,7 +128,7 @@ noinline fun guiMenuLoadForActive() {
         if (len > 0 && len <= GUI_MENU_MAX_BYTES) {
             val bank: ubyte = guiWinReuBank(wid)
             val reuOff: uword = guiWinReuBase(wid) + GUI_MENU_REU_OFFSET
-            swapIn(addrOf(guiActiveMenuBuf), udword(bank.toUword(), reuOff), len)
+            guiReuXfer(addrOf(guiActiveMenuBuf), bank, reuOff, len, ReuCommand.FETCH)
             guiActiveMenuLen = len
         }
     }
@@ -230,7 +231,7 @@ noinline fun guiMenuOpen(menuIdx: ubyte) {
             guiDropItemOffs[guiDropItemCount] = pos.toUbyte()
             guiDropItemLens[guiDropItemCount] = ilen
             val lw: uword = guiMeasureTextAddr(addrOf(guiActiveMenuBuf) + pos, ilen, FontStyle.NORMAL)
-            if (lw + 10 > maxW) maxW = lw + 10
+            if (lw + 14 > maxW) maxW = lw + 14
             pos = pos + ilen.toUword()
             guiDropItemCount++
             it++
@@ -244,14 +245,20 @@ noinline fun guiMenuOpen(menuIdx: ubyte) {
     var col: ubyte = (guiMenuStartX[menuIdx] ushr 3).toUbyte()
     if (col + wCols > GUI_COLS) col = GUI_COLS - wCols
 
+    // Overall height is rounded up to a multiple of 8px cells (no color clash)
+    // with symmetrical 2px (odd count) or 4px (even count) top & bottom padding.
+    val contentH: ubyte = (guiDropItemCount shl 3) + (guiDropItemCount shl 2) // count * 12
+    var hRows: ubyte = (contentH + 11) ushr 3
+    if (hRows > GUI_ROWS - GUI_MENUBAR_ROWS) hRows = GUI_ROWS - GUI_MENUBAR_ROWS
+
     guiOpenMenuIdx = menuIdx
     guiDropCol = col
     guiDropWCols = wCols
-    guiDropHRows = guiDropItemCount
+    guiDropHRows = hRows
     guiDropHover = GUI_MENU_NONE
 
     guiMarkDirtyRect(0, 0, GUI_COLS, GUI_MENUBAR_ROWS)
-    guiMarkDirtyRect(col, GUI_MENUBAR_ROWS, wCols, guiDropHRows)
+    guiMarkDirtyRect(col, GUI_MENUBAR_ROWS, wCols, hRows)
 }
 
 // Handle a click on the 16px Top Menu Bar at pixel X.
@@ -267,25 +274,36 @@ noinline fun guiMenuHandleBarClick(x: uword) {
     guiMenuCloseDropdown()
 }
 
+// Vertical top padding inside the open dropdown so items are symmetrically centered
+// inside the 8px-cell-rounded box (2px for odd item counts, 4px for even counts).
+private inline fun guiDropPadTop(): ubyte {
+    return if ((guiDropItemCount & 1) == 0) 4 else 2
+}
+
+// Pixel-accurate hit-test returning the dropdown item index at ([x], [y]), or GUI_MENU_NONE.
+private noinline fun guiDropItemAt(x: uword, y: ubyte): ubyte {
+    val col: ubyte = (x ushr 3).toUbyte()
+    val row: ubyte = y ushr 3
+    if (!guiDropdownContainsCell(col, row)) return GUI_MENU_NONE
+    val localY: ubyte = y - (GUI_MENUBAR_ROWS shl 3)
+    val padTop: ubyte = guiDropPadTop()
+    if (localY < padTop) return GUI_MENU_NONE
+    var rem: ubyte = localY - padTop
+    var idx: ubyte = 0
+    while (rem >= GUI_DROP_ITEM_H) {
+        rem = rem - GUI_DROP_ITEM_H
+        idx++
+    }
+    return if (idx < guiDropItemCount) idx else GUI_MENU_NONE
+}
+
 // Update dropdown hover highlight during MOUSE_MOVE.
 noinline fun guiMenuHandleHover(x: uword, y: ubyte) {
     if (guiOpenMenuIdx == GUI_MENU_NONE) return
-    val col: ubyte = (x ushr 3).toUbyte()
-    val row: ubyte = y ushr 3
-    var newHover: ubyte = GUI_MENU_NONE
-    if (guiDropdownContainsCell(col, row)) {
-        val idx: ubyte = row - GUI_MENUBAR_ROWS
-        if (idx < guiDropItemCount) newHover = idx
-    }
+    val newHover: ubyte = guiDropItemAt(x, y)
     if (newHover != guiDropHover) {
-        val oldHover: ubyte = guiDropHover
         guiDropHover = newHover
-        if (oldHover != GUI_MENU_NONE) {
-            guiMarkDirtyRect(guiDropCol, GUI_MENUBAR_ROWS + oldHover, guiDropWCols, 1)
-        }
-        if (newHover != GUI_MENU_NONE) {
-            guiMarkDirtyRect(guiDropCol, GUI_MENUBAR_ROWS + newHover, guiDropWCols, 1)
-        }
+        guiMarkDirtyRect(guiDropCol, GUI_MENUBAR_ROWS, guiDropWCols, guiDropHRows)
     }
 }
 
@@ -296,44 +314,29 @@ noinline fun guiMenuHandleDropClick(x: uword, y: ubyte) {
         guiMenuHandleBarClick(x)
         return
     }
-    val col: ubyte = (x ushr 3).toUbyte()
-    val row: ubyte = y ushr 3
-    if (guiDropdownContainsCell(col, row)) {
-        val idx: ubyte = row - GUI_MENUBAR_ROWS
-        if (idx < guiDropItemCount) {
-            val menuIdx: ubyte = guiOpenMenuIdx
-            val itemId: ubyte = guiDropItemIds[idx]
-            guiMenuCloseDropdown()
-            if (menuIdx == 0) {
-                guiLastSysMenuAction = itemId
-                if (itemId == 3) {
-                    guiTaskManagerOpen()
-                } else if (itemId == 2 && guiActiveWin != GUI_WIN_NONE) {
-                    if (guiWinOwner[guiActiveWin] == GUI_OWNER_SYSTEM) {
-                        guiCloseSystemWindow(guiActiveWin)
-                    } else {
-                        var ev: GuiEvent
-                        ev.type = GuiEventType.CLOSE
-                        ev.winId = guiActiveWin
-                        ev.x = 0
-                        ev.y = 0
-                        ev.mods = 0
-                        ev.param = 0
-                        guiServerSendToTask(guiWinOwner[guiActiveWin], ev)
-                    }
-                }
-            } else if (guiActiveWin < GUI_MAX_WINDOWS && guiWinUsed[guiActiveWin]) {
-                var ev: GuiEvent
-                ev.type = GuiEventType.MENU_ACTION
-                ev.winId = guiActiveWin
-                ev.x = menuIdx.toUword()
-                ev.y = itemId
-                ev.mods = 0
-                ev.param = uword(menuIdx, itemId)
-                guiServerSendToTask(guiWinOwner[guiActiveWin], ev)
+    val idx: ubyte = guiDropItemAt(x, y)
+    if (idx != GUI_MENU_NONE) {
+        val menuIdx: ubyte = guiOpenMenuIdx
+        val itemId: ubyte = guiDropItemIds[idx]
+        guiMenuCloseDropdown()
+        if (menuIdx == 0) {
+            guiLastSysMenuAction = itemId
+            if (itemId == 3) {
+                guiTaskManagerOpen()
+            } else if (itemId == 2 && guiActiveWin != GUI_WIN_NONE) {
+                postSimpleWinEvent(guiActiveWin, GuiEventType.CLOSE)
             }
-            return
+        } else if (guiActiveWin < GUI_MAX_WINDOWS && guiWinUsed[guiActiveWin]) {
+            var ev: GuiEvent
+            ev.type = GuiEventType.MENU_ACTION
+            ev.winId = guiActiveWin
+            ev.x = menuIdx.toUword()
+            ev.y = itemId
+            ev.mods = 0
+            ev.param = uword(menuIdx, itemId)
+            guiServerSendToTask(guiWinOwner[guiActiveWin], ev)
         }
+        return
     }
     guiMenuCloseDropdown()
 }
@@ -361,13 +364,7 @@ private noinline fun formatClockDigits() {
 // Render one cell row (row = 0 or 1) of the 16px Top Menu Bar into guiRowBuf
 // and copy the visible dirty span [cStart..cStart+count-1] to live VIC Bank 3.
 noinline fun guiCompositeMenuBarSpan(row: ubyte, cStart: ubyte, count: ubyte) {
-    guiRowInvalidate()
-    // Pure white bar (zero bitmap bits, no bottom black rule so white meets cyan cleanly).
-    var p0: uword = 0
-    while (p0 < 320) {
-        guiRowBuf[p0] = 0x00
-        p0++
-    }
+    guiRowZero(320)
 
     val dstY0: ubyte = if (row == 0) 4 else 0
     val gStart: ubyte = if (row == 0) 0 else 4
@@ -411,59 +408,63 @@ noinline fun guiCompositeMenuBarSpan(row: ubyte, cStart: ubyte, count: ubyte) {
     guiBlitRowSpanToVic(row, cStart, cStart, count, guiColorByte(Color.BLACK, Color.WHITE))
 }
 
-// Render one row of the open dropdown overlay into guiRowBuf and copy the
-// visible dirty span [cStart..cStart+count-1] to live VIC Bank 3.
+private noinline fun drawDropdownItemSlice(
+    idx: ubyte,
+    itemY0: ubyte,
+    cellY0: ubyte,
+    rowBytes: uword
+) {
+    val cellY1: ubyte = cellY0 + 7
+    val itemY1: ubyte = itemY0 + GUI_DROP_ITEM_H - 1
+    val hovered: bool = (idx == guiDropHover)
+    if (hovered) {
+        val hiLo: ubyte = if (itemY0 > cellY0) itemY0 - cellY0 else 0
+        val hiHi: ubyte = (if (itemY1 < cellY1) itemY1 - cellY0 else 7) + 1
+        guiRowFillHoriz(rowBytes, 1, rowBytes - 2, hiLo, hiHi, true)
+    }
+    val textY0: ubyte = itemY0 + 2
+    val textY1: ubyte = textY0 + 7
+    if (textY1 >= cellY0 && textY0 <= cellY1) {
+        val dstY0: ubyte = if (textY0 > cellY0) textY0 - cellY0 else 0
+        val gStart: ubyte = if (cellY0 > textY0) cellY0 - textY0 else 0
+        val gEnd: ubyte = if (cellY1 < textY1) cellY1 - textY0 else 7
+        val style: ubyte = if (hovered) FontStyle.INVERT else FontStyle.NORMAL
+        if (guiOpenMenuIdx == 0) {
+            guiDrawUtf8SliceAddrToRow(
+                GUI_ROW_BUF_ADDR, rowBytes - 2, 7, dstY0,
+                addrOf(SYS_ITEMS_TEXT), SYS_ITEM_OFF[idx].toUword(), SYS_ITEM_LEN[idx], style, gStart, gEnd
+            )
+        } else {
+            guiDrawUtf8SliceAddrToRow(
+                GUI_ROW_BUF_ADDR, rowBytes - 2, 7, dstY0,
+                addrOf(guiActiveMenuBuf), guiDropItemOffs[idx].toUword(), guiDropItemLens[idx], style, gStart, gEnd
+            )
+        }
+    }
+}
+
+// Render one 8px cell row of the airy 12px-per-item dropdown overlay into
+// guiRowBuf and copy the visible dirty span [cStart..cStart+count-1] to VIC Bank 3.
 noinline fun guiCompositeDropdownSpan(row: ubyte, cStart: ubyte, count: ubyte) {
-    val itemIdx: ubyte = row - GUI_MENUBAR_ROWS
+    val localRow: ubyte = row - GUI_MENUBAR_ROWS
     val wCols: ubyte = guiDropWCols
     val rowBytes: uword = wCols.toUword() shl 3
-    val hovered: bool = (itemIdx == guiDropHover)
-    val isFirst: bool = (itemIdx == 0)
-    val isLast: bool = (itemIdx + 1 >= guiDropItemCount)
+    val cellY0: ubyte = localRow shl 3
+    val cellY1: ubyte = cellY0 + 7
 
-    guiRowInvalidate()
-    val fill: ubyte = if (hovered) 0xff else 0x00
-    var b: uword = 0
-    while (b < rowBytes) {
-        guiRowBuf[b] = fill
-        b++
-    }
-    // 1px left & right borders, top border on row 0, bottom border on last item row.
-    var y: ubyte = 0
-    while (y < 8) {
-        guiRowBuf[y.toUword()] = guiRowBuf[y.toUword()] | 0x80
-        guiRowBuf[rowBytes - 8 + y.toUword()] = guiRowBuf[rowBytes - 8 + y.toUword()] | 0x01
-        y++
-    }
-    if (isFirst) {
-        var c: ubyte = 0
-        while (c < wCols) {
-            guiRowBuf[c.toUword() shl 3] = 0xff
-            c++
+    guiRowZero(rowBytes)
+
+    // Draw every 12px item band overlapping [cellY0..cellY1] (at most 2 items).
+    var itemY0: ubyte = guiDropPadTop()
+    var i: ubyte = 0
+    while (i < guiDropItemCount) {
+        if (itemY0 + GUI_DROP_ITEM_H - 1 >= cellY0 && itemY0 <= cellY1) {
+            drawDropdownItemSlice(i, itemY0, cellY0, rowBytes)
         }
-    }
-    if (isLast) {
-        var c: ubyte = 0
-        while (c < wCols) {
-            guiRowBuf[(c.toUword() shl 3) + 7] = 0xff
-            c++
-        }
+        itemY0 = itemY0 + GUI_DROP_ITEM_H
+        i++
     }
 
-    val style: ubyte = if (hovered) FontStyle.INVERT else FontStyle.NORMAL
-    if (guiOpenMenuIdx == 0 && itemIdx < 3) {
-        guiDrawUtf8SliceAddrToRow(
-            GUI_ROW_BUF_ADDR, rowBytes, 5, 0,
-            addrOf(SYS_ITEMS_TEXT), SYS_ITEM_OFF[itemIdx].toUword(), SYS_ITEM_LEN[itemIdx], style, 0, 7
-        )
-    } else if (itemIdx < guiDropItemCount) {
-        val off: ubyte = guiDropItemOffs[itemIdx]
-        val ilen: ubyte = guiDropItemLens[itemIdx]
-        guiDrawUtf8SliceAddrToRow(
-            GUI_ROW_BUF_ADDR, rowBytes, 5, 0,
-            addrOf(guiActiveMenuBuf), off.toUword(), ilen, style, 0, 7
-        )
-    }
-
+    guiRowAddFrame(rowBytes, wCols, localRow == 0, localRow + 1 >= guiDropHRows)
     guiBlitRowSpanToVic(row, cStart - guiDropCol, cStart, count, guiColorByte(Color.BLACK, Color.WHITE))
 }

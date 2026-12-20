@@ -200,3 +200,23 @@ internal fun sysGuiBatchUnlockImpl() {
     guiRetX = 0
     guiRetC = 0
 }
+
+// Optional IEC syscall dispatcher installed by `guiIecInit()` in `iec_io.kt`.
+// Kept decoupled so non-IEC GUI test kernels link without `c64-iec-bridge`.
+@section(".bss") internal var guiIecSyscallReady: bool = false
+@section(".bss") internal var guiIecSyscallHandler: (ubyte, ubyte, ubyte) -> uword
+
+internal fun sysGuiIecImpl() {
+    val a: ubyte = guiArgA
+    val x: ubyte = guiArgX
+    val y: ubyte = guiArgY
+    osIrqEnable()
+    var r: uword = if ((a ushr 5) == GuiIecOp.EXEC) uword(0x10, 0xff) else uword(0x10, 1)
+    if (guiIecSyscallReady) {
+        r = guiIecSyscallHandler(a, x, y)
+    }
+    osIrqDisable()
+    guiRetA = r.lo
+    guiRetX = r.hi
+    guiRetC = 0
+}

@@ -60,7 +60,7 @@ noinline fun guiFontInit() {
     guiFontRangeCount = 0
     guiFontAsciiBase = GUI_FONT_REU_BASE + 8
 
-    swapIn(addrOf(guiFontFetchBuf), udword(GUI_FONT_REU_BANK.toUword(), GUI_FONT_REU_BASE), 8)
+    guiReuXfer(addrOf(guiFontFetchBuf), GUI_FONT_REU_BANK, GUI_FONT_REU_BASE, 8, ReuCommand.FETCH)
     if (guiFontFetchBuf[0] != 0x57 || guiFontFetchBuf[1] != 0x46 || guiFontFetchBuf[2] != 1) {
         return
     }
@@ -71,11 +71,7 @@ noinline fun guiFontInit() {
     guiFontAsciiBase = GUI_FONT_REU_BASE + asciiOff
     guiFontRangeCount = nRanges
     if (nRanges > 0) {
-        swapIn(
-            addrOf(guiFontRanges),
-            udword(GUI_FONT_REU_BANK.toUword(), GUI_FONT_REU_BASE + rangesOff),
-            nRanges.toUword() shl 3
-        )
+        guiReuXfer(addrOf(guiFontRanges), GUI_FONT_REU_BANK, GUI_FONT_REU_BASE + rangesOff, nRanges.toUword() shl 3, ReuCommand.FETCH)
     }
     guiFontReady = true
 }
@@ -138,7 +134,7 @@ noinline fun guiFontLoadSlot(cp: uword): ubyte {
         off = guiFontAsciiBase + (qIdx shl 3) + qIdx
     }
 
-    swapIn(addrOf(guiFontFetchBuf), udword(bank.toUword(), off), 9)
+    guiReuXfer(addrOf(guiFontFetchBuf), bank, off, 9, ReuCommand.FETCH)
     guiFontCacheCpLo[slot] = cp.lo
     guiFontCacheCpHi[slot] = cp.hi
     guiFontCacheAdv[slot] = guiFontFetchBuf[0]

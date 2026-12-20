@@ -17,7 +17,7 @@ loading.
 | `app_clock.prg` (`CLOCK`) | Disk / REU Bank 7 | Live uptime clock with timeout-driven `Canvas` progress bar |
 | `app_notes.prg` (`NOTES`) | Disk / REU Bank 8 | Quick notepad with live `TextBox` keyboard input, cursor keys, and Backspace |
 | `app_calc.prg` (`CALC`) | Disk / REU Bank 9 | Classic Mac desk-accessory pocket calculator |
-| `app_files.prg` (`FILES`) | Disk / REU Bank 10 | Primary `"Volumes"` browser opened on boot (`PathBar`, 12px `ListView`, `ScrollBar`, `StatusBar` + app launcher) |
+| `app_files.prg` (`FILES`) | Disk / REU Bank 10 | Primary `"Volumes"` IEC/Meatloaf directory browser opened on boot (interactive Path/URL bar, 48-entry scrollable list, quote-delimited long filenames, `NFO` skipping, `CD:`/`CD←`, IEC + REU app launcher) |
 | `app_tasks.prg` (`TASKS`) | Disk / REU Bank 11 | Standalone Task Manager & REU memory monitor (launched from `Wolin -> Task Info` or the `Tasks` icon) |
 | `boot.prg` (`BOOT`) | Disk `meatloaf/BOOT` | BASIC V2 / KERNAL `LOAD` bootstrap: loads `SYSFONT`, `GUI_SERVER`, and apps into REU Banks 0 and 5–11, loads `KERNEL`, and jumps to it |
 
@@ -64,7 +64,7 @@ x64sc -speed 400 -reu -reusize 1024 -reuimage examples/gui_os/gui_os.reu \
 
 - **Mouse:** Press `Alt+M` in VICE to grab the 1351 mouse (Port 1), or use Joystick Port 2.
 - **Try:**
-  - Click rows in **Volumes** (`REU RAM`, `Apps`, `Drive 8`, `Tasks`) and click the selected row again (or press `Return`) to browse `/Apps` or `/REU` and launch apps.
+  - Click rows in **Volumes** (`REU RAM`, `Apps`, `Drive 8`, `Tasks`) and click the selected row again (or press `Return`) to browse live IEC/Meatloaf directories on **Drive 8** (`$`, `CD:`, `CD←`), launch `.wproc` apps straight from disk/Meatloaf, or click the PathBar / press `F1` (`Go -> Enter Path`) to type any path or Meatloaf URL.
   - Single-click any desktop icon (`Hello`, `Notes`, `Calc`, `Clock`, `Files`, `Tasks`) to select it, or double-click to launch/focus it.
   - Drag windows by their 16px pinstriped Classic Mac title bars and watch the `+2px/+2px` black drop shadow and instant REU re-reveal.
   - Open **Wolin -> Task Info** (or double-click **Tasks**) to inspect running tasks and REU bank usage.

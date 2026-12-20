@@ -35,6 +35,7 @@ object GuiSyscallRuntime {
         Entry(0x0957, "guiMemInfo", "sysGuiMemInfoImpl", Result.UWORD),
         Entry(0x095a, "guiBatchLock", "sysGuiBatchLockImpl", Result.VOID),
         Entry(0x095d, "guiBatchUnlock", "sysGuiBatchUnlockImpl", Result.VOID),
+        Entry(0x0960, "guiIec", "sysGuiIecImpl", Result.UWORD),
     )
 
     private fun helperSymbol(name: String): String = "wolin.gui.syscall_impl.$name\$"

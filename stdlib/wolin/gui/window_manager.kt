@@ -9,6 +9,7 @@ import wolin.os.*
 // (`sysGuiServerWait`, `sysGuiServerPopInput`, `sysGuiServerReply`,
 // `sysGuiServerPostApp`) and resident scratch ($02B8-$02CB, $0300-$04FF).
 
+const val GUI_FILES_APP_BANK: ubyte = 10
 const val GUI_TASKS_APP_BANK: ubyte = 11
 const val TM_MAX_TASKS: ubyte = 16
 
@@ -16,6 +17,12 @@ const val TM_MAX_TASKS: ubyte = 16
 @section(".bss") internal var guiDragOffCol: ubyte = 0
 @section(".bss") internal var guiDragOffRow: ubyte = 0
 @section(".bss") internal var guiServerReady: bool = false
+@section(".bss") private var guiSysAppTid: ubyte[2]
+
+private const val SYS_APP_NAMES: ubyte[10] = [
+    0x46, 0x49, 0x4c, 0x45, 0x53, // "FILES" (slot 0, len 5)
+    0x54, 0x41, 0x53, 0x4b, 0x53  // "TASKS" (slot 1, len 5)
+]
 
 // --- App activation helpers (used by Desktop Icons and Wolin -> Task Info) --
 
@@ -40,9 +47,24 @@ private noinline fun guiFindAppWindow(tid: ubyte): ubyte {
     return GUI_WIN_NONE
 }
 
-// Focus an already-running app in REU [bank], or launch it if not running.
-noinline fun guiActivateAppBank(bank: ubyte) {
-    val tid: ubyte = guiFindAppTask(bank)
+// Focus an already-running core system app (slot 0 = Files, slot 1 = Tasks),
+// or launch it from its pre-packed REU bank (REU-only mode) or on demand from
+// `guiBootDevice` via the deadlock-free $FF98 IEC EXEC path.
+noinline fun guiActivateSystemApp(slot: ubyte) {
+    if (slot >= 2) return
+    val bank: ubyte = if (slot == 0) GUI_FILES_APP_BANK else GUI_TASKS_APP_BANK
+    var tid: ubyte = guiSysAppTid[slot]
+    if (tid < TM_MAX_TASKS) {
+        if ((sysGuiTaskInfo(tid).lo & 0x0f) == 0) {
+            tid = GUI_TASK_NONE
+            guiSysAppTid[slot] = GUI_TASK_NONE
+        }
+    } else {
+        tid = GUI_TASK_NONE
+    }
+    if (tid == GUI_TASK_NONE) {
+        tid = guiFindAppTask(bank)
+    }
     if (tid != GUI_TASK_NONE) {
         val wid: ubyte = guiFindAppWindow(tid)
         if (wid != GUI_WIN_NONE) {
@@ -50,11 +72,31 @@ noinline fun guiActivateAppBank(bank: ubyte) {
         }
         return
     }
-    sysExecReu(bank, 2)
+    // 1. Instant launch from pre-packed REU bank (REU-only mode).
+    var spawned: ubyte = sysExecReu(bank, 2)
+    // 2. Otherwise load on demand from the boot device + saved boot URL/dir
+    //    via guiRowBuf ($0640) so gui_server never contends on guiBatchMutex.
+    if (spawned == GUI_TASK_NONE) {
+        var dev: ubyte = guiBootDevice
+        if (dev < 8 || dev > 30) dev = 8
+        guiRowInvalidate()
+        val blen: ubyte = guiIecOpBootPath(0x80)
+        val off: ubyte = if (slot == 0) 0 else 5
+        var i: ubyte = 0
+        while (i < 5) {
+            guiRowBuf[(blen + i).toUword()] = SYS_APP_NAMES[off + i]
+            i++
+        }
+        val res: uword = guiIecOpExec(dev, 2, (blen + 5) | 0x80)
+        spawned = res.lo
+    }
+    if (spawned < TM_MAX_TASKS) {
+        guiSysAppTid[slot] = spawned
+    }
 }
 
 fun guiTaskManagerOpen() {
-    guiActivateAppBank(GUI_TASKS_APP_BANK)
+    guiActivateSystemApp(1)
 }
 
 fun guiCloseSystemWindow(wid: ubyte) {
@@ -67,11 +109,13 @@ fun guiServerInit() {
     guiDragWin = GUI_WIN_NONE
     guiDragOffCol = 0
     guiDragOffRow = 0
+    guiSysAppTid[0] = GUI_TASK_NONE
+    guiSysAppTid[1] = GUI_TASK_NONE
     guiServerReady = true
     guiCompositeDirty()
 }
 
-private noinline fun postSimpleWinEvent(wid: ubyte, type: ubyte) {
+internal noinline fun postSimpleWinEvent(wid: ubyte, type: ubyte) {
     if (wid >= GUI_MAX_WINDOWS || !guiWinUsed[wid]) return
     if (guiWinOwner[wid] == GUI_OWNER_SYSTEM) return
     var ev: GuiEvent
@@ -205,7 +249,7 @@ noinline fun guiServerProcessEvent(ev: GuiEvent^) {
     }
 }
 
-// Handle one synchronous RPC request placed in $02C4-$02C8 (+ $0300-$04FF).
+// Handle one synchronous RPC request placed in $02C4-$02C8 (+ $0300-$063F).
 private noinline fun handleRpc() {
     val op: ubyte = guiRpcOp
     val caller: ubyte = guiRpcCallerTid
@@ -224,14 +268,8 @@ private noinline fun handleRpc() {
         val chromeFgBg: ubyte = guiSysBatchBuf[5]
         var tlen: ubyte = guiSysBatchBuf[6]
         if (tlen > GUI_WIN_TITLE_MAX) tlen = GUI_WIN_TITLE_MAX
-        var titleTmp: ubyte[24]
-        var i: ubyte = 0
-        while (i < tlen) {
-            titleTmp[i] = guiSysBatchBuf[7 + i.toUword()]
-            i++
-        }
         val wid: ubyte = guiCreateWindow(
-            caller, col, row, wCols, hRows, fgBg, chromeFgBg, argY, titleTmp, tlen
+            caller, col, row, wCols, hRows, fgBg, chromeFgBg, argY, 0x0307, tlen
         )
         if (wid != GUI_WIN_NONE) {
             guiMenuLoadForActive()
@@ -246,13 +284,14 @@ private noinline fun handleRpc() {
         }
     } else if (op == GuiRpcOp.DRAW) {
         val wid: ubyte = argY
-        var len: uword = argAX
-        if (len > 512) len = 512
+        val more: bool = (argAX & GUI_DRAW_MORE_FLAG) != 0
+        var len: uword = argAX & 0x7fff
+        if (len > GUI_BATCH_BUF_SIZE) len = GUI_BATCH_BUF_SIZE
         val ok: bool = wid < GUI_MAX_WINDOWS &&
             guiWinUsed[wid] &&
             guiWinOwner[wid] == caller &&
             guiExecDrawBatchAddr(wid, 0x0300, len)
-        if (ok) {
+        if (ok && !more) {
             guiCompositeDirty()
         }
         guiRpcRetC = if (ok) 1 else 0
