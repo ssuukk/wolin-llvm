@@ -5,22 +5,24 @@ package demo.app_notes
 import wolin.gui.*
 import wolin.os.*
 
-private const val PAL_WHITE: ubyte = 0x01 // BLACK on WHITE
-
 var win = GuiWindow()
 var lblPrompt = Label(x = 10, y = 8, text = a"Quick note:", style = FontStyle.BOLD)
 var inputBox = TextBox(x = 10, y = 22, w = 156, h = 16, maxLen = 22)
 
 private fun redraw() {
     win.draw {
-        clear(PAL_WHITE)
+        clear(win.fgBg)
         lblPrompt.draw(this)
         inputBox.draw(this)
     }
 }
 
 fun main() {
-    win.open(col = 10, row = 9, wCols = 22, hRows = 8, title = a"Notes", fgBg = PAL_WHITE, chrome = PAL_WHITE)
+    win.openColors(
+        col = 10, row = 9, wCols = 22, hRows = 8, title = a"Notes",
+        lead = GuiColor.BLACK, bg = GuiColor.YELLOW,
+        chromeLead = GuiColor.BROWN, chromeBg = GuiColor.YELLOW
+    )
     win.menuBar {
         menu(a"Edit") {
             item(1, a"Clear")

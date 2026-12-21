@@ -185,7 +185,7 @@ private noinline fun loadVirtualView(view: ubyte) {
         totalRows = 3
     } else if (view == VIEW_APPS) {
         setPathStr(a"/Apps")
-        totalRows = 7
+        totalRows = 8
     } else {
         setPathStr(a"/REU")
         totalRows = 4
@@ -320,6 +320,8 @@ private noinline fun drawVirtualRow(var b: DrawBatch^, rowIdx: ubyte, ry: ubyte,
             name = a"Calc"; sub = a"-- App"; icon = ListIcon.APP
         } else if (rowIdx == 5) {
             name = a"Web"; sub = a"-- App"; icon = ListIcon.APP
+        } else if (rowIdx == 6) {
+            name = a"Write"; sub = a"-- App"; icon = ListIcon.APP
         } else {
             name = a"Tasks"; sub = a"-- System"; icon = ListIcon.APP
         }
@@ -411,7 +413,7 @@ private noinline fun redraw() {
         freeBanks = sysGuiMemInfo(2)
     }
     win.draw {
-        clear(PAL_WHITE)
+        clear(win.fgBg)
         drawTopPathBar(this)
         var vis: ubyte = 0
         while (vis < VISIBLE_ROWS) {
@@ -705,6 +707,8 @@ private noinline fun activateSelected() {
         } else if (idx == 5) {
             launchBootApp(a"WEB", 12)
         } else if (idx == 6) {
+            launchBootApp(a"WRITE", 13)
+        } else if (idx == 7) {
             launchBootApp(a"TASKS", 11)
         }
     } else if (currentView == VIEW_REU) {
@@ -954,7 +958,7 @@ private noinline fun handleEvent(ev: GuiEvent^) {
 
 fun main() {
     // Centered on the 40x25 desktop: cols 5..33, rows 3..20 (leaves left & right icons visible!)
-    win.open(col = 5, row = 3, wCols = 29, hRows = 18, title = a"Volumes", fgBg = PAL_WHITE, chrome = PAL_WHITE)
+    win.openColors(col = 5, row = 3, wCols = 29, hRows = 18, title = a"Volumes")
     win.menuBar {
         menu(a"File") {
             item(1, a"Open")

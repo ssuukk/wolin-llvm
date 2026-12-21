@@ -137,4 +137,24 @@ class GuiClientCompileTest {
         val size = outPrg.readBytes().size
         assertTrue(size in 100 until 20480, "app_files.wproc should fit comfortably (< 20 KiB), got $size bytes")
     }
+
+    @Test fun `Write word processor app compiles cleanly within 24 KiB window`() {
+        val dir = Files.createTempDirectory("wolinc-gui-write-test")
+        val stdlib = Path.of("stdlib")
+        val outPrg = dir.resolve("app_write.prg")
+        val rc = runCli(
+            listOf(
+                "--os-gui-proc",
+                "-o", outPrg.toString(),
+                stdlib.resolve("wolin/os/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/client/batch.kt").toString(),
+                stdlib.resolve("wolin/gui/client/text_doc.kt").toString(),
+                Path.of("examples/gui_os/app_write.kt").toString(),
+            ),
+        )
+        assertEquals(0, rc, "app_write.wproc should compile cleanly")
+        val size = outPrg.readBytes().size
+        assertTrue(size in 100 until 20480, "app_write.wproc should fit comfortably (< 20 KiB), got $size bytes")
+    }
 }

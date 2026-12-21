@@ -309,6 +309,7 @@ impl MenuBarBuilder {
 struct GuiWindow {
     var id: ubyte = GUI_WIN_NONE
     var running: bool = false
+    var fgBg: ubyte = 0x01
 }
 
 impl GuiWindow {
@@ -319,18 +320,19 @@ impl GuiWindow {
         hRows: ubyte,
         title: string,
         fgBg: ubyte = 0x01,
-        chrome: ubyte = 0x01,
+        chrome: ubyte = 0xff,
         flags: ubyte = GuiWinFlag.CHROME
     ): ubyte {
         var tlen: ubyte = guiStrLen(title)
         if (tlen > 24) tlen = 24
+        val effChrome: ubyte = if (chrome == 0xff) fgBg else chrome
         sysGuiBatchLock()
         guiSysBatchBuf[0] = col
         guiSysBatchBuf[1] = row
         guiSysBatchBuf[2] = wCols
         guiSysBatchBuf[3] = hRows
         guiSysBatchBuf[4] = fgBg
-        guiSysBatchBuf[5] = chrome
+        guiSysBatchBuf[5] = effChrome
         guiSysBatchBuf[6] = tlen
         var i: ubyte = 0
         while (i < tlen) {
@@ -341,7 +343,34 @@ impl GuiWindow {
         sysGuiBatchUnlock()
         this.id = wid
         this.running = (wid != GUI_WIN_NONE)
+        this.fgBg = fgBg
         return wid
+    }
+
+    // Open a window using explicit lead (foreground) and background colors,
+    // with optional independent title-bar chrome colors (defaults to lead/bg).
+    inline fun openColors(
+        col: ubyte,
+        row: ubyte,
+        wCols: ubyte,
+        hRows: ubyte,
+        title: string,
+        lead: ubyte = GuiColor.BLACK,
+        bg: ubyte = GuiColor.WHITE,
+        chromeLead: ubyte = lead,
+        chromeBg: ubyte = bg,
+        flags: ubyte = GuiWinFlag.CHROME
+    ): ubyte {
+        return this.open(
+            col = col,
+            row = row,
+            wCols = wCols,
+            hRows = hRows,
+            title = title,
+            fgBg = guiColor(lead, bg),
+            chrome = guiColor(chromeLead, chromeBg),
+            flags = flags
+        )
     }
 
     fun close() {

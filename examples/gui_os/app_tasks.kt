@@ -8,7 +8,6 @@ package demo.app_tasks
 import wolin.gui.*
 import wolin.os.*
 
-private const val PAL_WHITE: ubyte = 0x01 // BLACK on WHITE (Classic Mac theme)
 private const val TM_MAX_TASKS: ubyte = 16
 
 var win = GuiWindow()
@@ -36,11 +35,13 @@ private fun redraw() {
     val me: ubyte = sysCurrentTask()
 
     win.draw {
-        clear(PAL_WHITE)
+        clear(win.fgBg)
+        // Cyan summary header strip (rows 0..4, y=0..39) above light-green task list
+        cellColor(0, 0, 30, 5, guiColor(GuiColor.CYAN, GuiColor.BLACK))
         text(10, 6, a"Active Tasks: $active / 16", FontStyle.BOLD)
         text(10, 18, a"REU: $totalBanks banks ($totalKb KB)")
         text(10, 29, a"Proc banks used: $usedBanks   free: $freeBanks")
-        line(6, 40, 233, 40, GuiDrawMode.SET)
+        line(6, 39, 233, 39, GuiDrawMode.SET)
 
         var rowY: ubyte = 46
         var shown: ubyte = 0
@@ -75,7 +76,10 @@ private fun redraw() {
 }
 
 fun main() {
-    win.open(col = 5, row = 4, wCols = 30, hRows = 18, title = a"Task Manager", fgBg = PAL_WHITE, chrome = PAL_WHITE)
+    win.openColors(
+        col = 5, row = 4, wCols = 30, hRows = 18, title = a"Task Manager",
+        lead = GuiColor.LIGHT_GREEN, bg = GuiColor.BLACK
+    )
     win.menuBar {
         menu(a"Tasks") {
             item(1, a"Refresh")

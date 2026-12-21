@@ -11,8 +11,6 @@ package demo.app_hello
 import wolin.gui.*
 import wolin.os.*
 
-private const val PAL_WHITE: ubyte = 0x01 // BLACK on WHITE
-
 var clicks: ubyte = 0
 var win = GuiWindow()
 var lblTitle = Label(x = 10, y = 7, text = u"Wolin OS • UTF-8", style = FontStyle.BOLD)
@@ -21,7 +19,7 @@ var chkFast = CheckBox(x = 96, y = 76, label = a"Beep")
 
 private fun redraw() {
     win.draw {
-        clear(PAL_WHITE)
+        clear(win.fgBg)
         lblTitle.draw(this)
         text(120, 7, u"Clicks: $clicks")
         line(6, 19, 177, 19, GuiDrawMode.SET)
@@ -35,7 +33,11 @@ private fun redraw() {
 }
 
 fun main() {
-    win.open(col = 8, row = 4, wCols = 23, hRows = 14, title = a"Hello", fgBg = PAL_WHITE, chrome = PAL_WHITE)
+    win.openColors(
+        col = 8, row = 4, wCols = 23, hRows = 14, title = a"Hello",
+        lead = GuiColor.PURPLE, bg = GuiColor.WHITE,
+        chromeLead = GuiColor.WHITE, chromeBg = GuiColor.PURPLE
+    )
     win.menuBar {
         menu(a"File") {
             item(1, a"Reset")

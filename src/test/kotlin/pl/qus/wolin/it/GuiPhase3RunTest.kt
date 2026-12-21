@@ -796,13 +796,13 @@ class GuiPhase3RunTest {
             assertEquals(0x20, dump[3] and 0xf0, "app task priority == 2")
             assertTrue((dump[3] and 0x0f) != 0, "app task active")
             assertEquals(6, dump[4], "app task proc bank == 6")
-            assertEquals(0x01, dump[5], "Task Info popup Classic Mac title chrome color == 0x01")
-            assertEquals(0x01, dump[6], "Task Info popup client color == 0x01")
+            assertEquals(0xd0, dump[5], "Task Info popup terminal title chrome color == 0xd0 (LIGHT_GREEN on BLACK)")
+            assertEquals(0x30, dump[6], "Task Info popup summary header color == 0x30 (CYAN on BLACK)")
             assertTrue(dump[7] != 0, "Task Info popup rendered text pixels")
             assertEquals(0x16, dump[8], "popup close restores app client cell at (5,4)")
             assertEquals(0x16, dump[9], "popup close restores app client cell at (5,6)")
             assertTrue(dump[10] != 0, "Tasks desktop icon bitmap pixels rendered at (36,7)")
-            assertEquals(0x01, dump[11], "double-clicking Tasks desktop icon reopens Task Info popup")
+            assertEquals(0xd0, dump[11], "double-clicking Tasks desktop icon reopens Task Info popup")
 
             // TextBox cursor test results at $0210..$0216
             assertEquals(5, dump[16 + 0], "TextBox len after cursor edits; dump=$dump")

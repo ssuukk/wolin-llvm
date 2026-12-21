@@ -97,17 +97,25 @@ java -cp "$CP" pl.qus.wolin.driver.MainKt \
   "$STD/wolin/gui/client/iec_dir.kt" \
   "$OUT_DIR/app_files.kt"
 build_app app_tasks
-echo "Building app_web.prg (--os-gui-proc + wolin.gui client toolkit + html_strip)..."
+echo "Building app_web.prg (--os-gui-proc + wolin.gui batch + web_url + web_doc)..."
 java -cp "$CP" pl.qus.wolin.driver.MainKt \
   --os-gui-proc \
   -o "$OUT_DIR/app_web.prg" \
   "$STD/wolin/os/syscalls.kt" \
   "$STD/wolin/gui/syscalls.kt" \
   "$STD/wolin/gui/client/batch.kt" \
-  "$STD/wolin/gui/client/widget.kt" \
-  "$STD/wolin/gui/client/controls.kt" \
-  "$STD/wolin/gui/client/html_strip.kt" \
+  "$STD/wolin/gui/client/web_url.kt" \
+  "$STD/wolin/gui/client/web_doc.kt" \
   "$OUT_DIR/app_web.kt"
+echo "Building app_write.prg (--os-gui-proc + wolin.gui batch + text_doc)..."
+java -cp "$CP" pl.qus.wolin.driver.MainKt \
+  --os-gui-proc \
+  -o "$OUT_DIR/app_write.prg" \
+  "$STD/wolin/os/syscalls.kt" \
+  "$STD/wolin/gui/syscalls.kt" \
+  "$STD/wolin/gui/client/batch.kt" \
+  "$STD/wolin/gui/client/text_doc.kt" \
+  "$OUT_DIR/app_write.kt"
 
 echo "Building boot.prg (BASIC/KERNAL LOAD REU bootstrap)..."
 java -cp "$CP" pl.qus.wolin.driver.MainKt \
@@ -115,7 +123,7 @@ java -cp "$CP" pl.qus.wolin.driver.MainKt \
   "$STD/c64/reu.kt" \
   "$OUT_DIR/boot.kt"
 
-echo "Packing 1 MiB REU image gui_os.reu (Bank 0:\$8000=sysfont+icons, Bank 5=server, Banks 10..12=Files/Tasks/Web)..."
+echo "Packing 1 MiB REU image gui_os.reu (Bank 0:\$8000=sysfont+icons, Bank 5=server, Banks 10..13=Files/Tasks/Web/Write)..."
 python3 - "$OUT_DIR" <<'PY'
 import sys, pathlib
 out = pathlib.Path(sys.argv[1])
@@ -127,6 +135,7 @@ for bank, name in [
     (10, "app_files.prg"),
     (11, "app_tasks.prg"),
     (12, "app_web.prg"),
+    (13, "app_write.prg"),
 ]:
     data = (out / name).read_bytes()[2:]  # strip 2-byte $6000 PRG load header
     off = (bank << 16) + 0x6000
@@ -150,7 +159,8 @@ if [ -n "$C1541" ]; then
     -write "$OUT_DIR/app_notes.prg" "notes,p" \
     -write "$OUT_DIR/app_calc.prg" "calc,p" \
     -write "$OUT_DIR/app_tasks.prg" "tasks,p" \
-    -write "$OUT_DIR/app_web.prg" "web,p" >/dev/null
+    -write "$OUT_DIR/app_web.prg" "web,p" \
+    -write "$OUT_DIR/app_write.prg" "write,p" >/dev/null
   echo "Wrote $OUT_DIR/disk.d64"
 fi
 
@@ -169,7 +179,8 @@ if [ -n "$C1541" ]; then
     -write "$OUT_DIR/app_calc.prg" "calc,p" \
     -write "$OUT_DIR/app_files.prg" "files,p" \
     -write "$OUT_DIR/app_tasks.prg" "tasks,p" \
-    -write "$OUT_DIR/app_web.prg" "web,p" >/dev/null
+    -write "$OUT_DIR/app_web.prg" "web,p" \
+    -write "$OUT_DIR/app_write.prg" "write,p" >/dev/null
   echo "Wrote $OUT_DIR/meatloaf.d64"
 fi
 
@@ -189,7 +200,8 @@ cp "$OUT_DIR/app_calc.prg" "$DEPLOY_DIR/CALC"
 cp "$OUT_DIR/app_files.prg" "$DEPLOY_DIR/FILES"
 cp "$OUT_DIR/app_tasks.prg" "$DEPLOY_DIR/TASKS"
 cp "$OUT_DIR/app_web.prg" "$DEPLOY_DIR/WEB"
-echo "Wrote $DEPLOY_DIR (BOOT, KERNEL, SYSFONT, GUI_SERVER, FILES, HELLO, CLOCK, NOTES, CALC, TASKS, WEB)"
+cp "$OUT_DIR/app_write.prg" "$DEPLOY_DIR/WRITE"
+echo "Wrote $DEPLOY_DIR (BOOT, KERNEL, SYSFONT, GUI_SERVER, FILES, HELLO, CLOCK, NOTES, CALC, TASKS, WEB, WRITE)"
 
 echo ""
 echo "Standalone from device 8 (Meatloaf / 1541): copy meatloaf/* to one directory and from BASIC run:"

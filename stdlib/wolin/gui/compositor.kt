@@ -381,7 +381,8 @@ private noinline fun compositeTitleBarSpan(
     guiRowAddFrame(rowBytes, winW, localRow == 0, localRow != 0)
 
     val rawChrome: ubyte = guiWinChromeColor[wid]
-    val chromeCol: ubyte = if (!active && rawChrome == 0x01) guiColorByte(Color.MEDIUM_GRAY, Color.WHITE) else rawChrome
+    val cBg: ubyte = rawChrome & 0x0f
+    val chromeCol: ubyte = if (!active && cBg != Color.MEDIUM_GRAY) guiColorByte(Color.MEDIUM_GRAY, cBg) else rawChrome
     guiBlitRowSpanToVic(row, cStart - winCol, cStart, count, chromeCol)
 }
 

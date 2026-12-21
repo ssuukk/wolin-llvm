@@ -5,27 +5,30 @@ package demo.app_clock
 import wolin.gui.*
 import wolin.os.*
 
-private const val PAL_WHITE: ubyte = 0x01 // BLACK on WHITE
-
 var win = GuiWindow()
 var secs: ubyte = 0
 var mins: ubyte = 0
-var barCanvas = Canvas(x = 12, y = 26, w = 120, h = 12, style = GuiBoxStyle.SUNKEN)
+var barCanvas = Canvas(x = 8, y = 24, w = 128, h = 16, style = GuiBoxStyle.SUNKEN)
 
 private fun redraw() {
-    val barW: uword = (secs.toUword() * 116) / 60
+    val barW: uword = (secs.toUword() * 124) / 60
     win.draw {
-        clear(PAL_WHITE)
-        text(12, 9, a"Uptime: $mins m $secs s", style = FontStyle.BOLD)
+        clear(win.fgBg)
+        text(10, 9, a"Uptime: $mins m $secs s", style = FontStyle.BOLD)
+        cellColor(1, 3, 16, 2, guiColor(GuiColor.CYAN, GuiColor.BLUE))
         barCanvas.draw(this)
         if (barW > 0) {
-            fillRect(14, 28, barW, 8, GuiDrawMode.SET)
+            fillRect(10, 26, barW, 12, GuiDrawMode.SET)
         }
     }
 }
 
 fun main() {
-    win.open(col = 14, row = 5, wCols = 18, hRows = 8, title = a"Clock", fgBg = PAL_WHITE, chrome = PAL_WHITE)
+    win.openColors(
+        col = 14, row = 5, wCols = 18, hRows = 8, title = a"Clock",
+        lead = GuiColor.WHITE, bg = GuiColor.BLUE,
+        chromeLead = GuiColor.LIGHT_BLUE, chromeBg = GuiColor.BLUE
+    )
     win.menuBar {
         menu(a"Clock") {
             item(1, a"Reset")

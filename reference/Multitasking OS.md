@@ -368,6 +368,12 @@ no `$0314` vector, and no KERNAL `LOAD`/`CHROUT`.
   `osLoadGuiProcessFromIec` (streams a PRG `.wproc` directly into a newly
   allocated REU bank, preserving `$01 = $35` and the active `$6000-$BFFF`
   process window).
+- **UTF-8 everywhere (no PETSCII conversion):** Wolin GUI OS operates strictly
+  in UTF-8 end-to-end. The REU-backed `WFN1` system font (`SYSFONT`) renders
+  UTF-8 directly, and Meatloaf is switched into `UTF8:1` mode at boot (`boot.kt`)
+  so Meatloaf I/O — filenames, directory listings, URLs, and full-mode HTTP
+  `j`/`hq` query responses — is delivered directly in UTF-8 without PETSCII
+  conversion.
 
 #### Current GUI memory map
 

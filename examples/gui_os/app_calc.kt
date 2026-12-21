@@ -8,7 +8,6 @@ package demo.app_calc
 import wolin.gui.*
 import wolin.os.*
 
-private const val PAL_WHITE: ubyte = 0x01 // BLACK on WHITE
 private const val BTN_COUNT: ubyte = 19
 
 private const val OP_NONE: ubyte = 0
@@ -482,18 +481,19 @@ private noinline fun formatDisplay(): ubyte {
 private noinline fun redraw() {
     val dlen: ubyte = formatDisplay()
     win.draw {
-        clear(PAL_WHITE)
-        // Sunken LCD display box
-        box(10, 6, 108, 16, GuiBoxStyle.SUNKEN)
+        clear(win.fgBg)
+        // Cell-aligned sunken LCD display box (cols 1..14, rows 1..2 -> x=8..119, y=8..23)
+        cellColor(1, 1, 14, 2, guiColor(GuiColor.BLACK, GuiColor.LIGHT_GREEN))
+        box(8, 8, 112, 16, GuiBoxStyle.SUNKEN)
         // Pending operator indicator on left of display
-        if (pendingOp == OP_ADD) text(14, 10, a"+", FontStyle.NORMAL)
-        else if (pendingOp == OP_SUB) text(14, 10, a"-", FontStyle.NORMAL)
-        else if (pendingOp == OP_MUL) text(14, 10, a"*", FontStyle.NORMAL)
-        else if (pendingOp == OP_DIV) text(14, 10, a"/", FontStyle.NORMAL)
+        if (pendingOp == OP_ADD) text(12, 12, a"+", FontStyle.NORMAL)
+        else if (pendingOp == OP_SUB) text(12, 12, a"-", FontStyle.NORMAL)
+        else if (pendingOp == OP_MUL) text(12, 12, a"*", FontStyle.NORMAL)
+        else if (pendingOp == OP_DIV) text(12, 12, a"/", FontStyle.NORMAL)
         // Right-aligned bold value inside display
         val textW: uword = dlen.toUword() * 6
-        val dx: uword = if (textW < 92) 114 - textW else 22
-        textBytes(dx, 10, dispBuf, 0, dlen, FontStyle.BOLD)
+        val dx: uword = if (textW < 96) 116 - textW else 20
+        textBytes(dx, 12, dispBuf, 0, dlen, FontStyle.BOLD)
 
         var i: ubyte = 0
         while (i < BTN_COUNT) {
@@ -515,7 +515,11 @@ private noinline fun redraw() {
 
 fun main() {
     clearAll()
-    win.open(col = 12, row = 4, wCols = 16, hRows = 17, title = a"Calc", fgBg = PAL_WHITE, chrome = PAL_WHITE)
+    win.openColors(
+        col = 12, row = 4, wCols = 16, hRows = 17, title = a"Calc",
+        lead = GuiColor.BLACK, bg = GuiColor.LIGHT_GRAY,
+        chromeLead = GuiColor.WHITE, chromeBg = GuiColor.DARK_GRAY
+    )
     win.menuBar {
         menu(a"Calc") {
             item(1, a"Clear")

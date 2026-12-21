@@ -19,8 +19,16 @@ loading.
 | `app_calc.prg` (`CALC`) | Disk / REU Bank 9 | Classic Mac desk-accessory pocket calculator |
 | `app_files.prg` (`FILES`) | Disk / REU Bank 10 | Primary `"Volumes"` IEC/Meatloaf directory browser opened on boot (interactive Path/URL bar, 48-entry scrollable list, quote-delimited long filenames, `NFO` skipping, `CD:`/`CD←`, IEC + REU app launcher) |
 | `app_tasks.prg` (`TASKS`) | Disk / REU Bank 11 | Standalone Task Manager & REU memory monitor (launched from `Wolin -> Task Info` or the `Tasks` icon) |
-| `app_web.prg` (`WEB`) | Disk / REU Bank 12 | Minimal read-only HTML browser for Meatloaf (URL bar, streaming 6502 HTML stripper, headings, bold, UTF-8 entities, ScrollBar) |
+| `app_web.prg` (`WEB`) | Disk / REU Bank 12 | Meatloaf `hq` HTML5 browser in native UTF-8 (clickable underlined links with lazy `hq[N]@href` lookup, relative URL resolution, Back history, instant Reader/Full/Links views, GET search forms) |
+| `app_write.prg` (`WRITE`) | Disk / REU Bank 13 | Classic MacWrite-style word processor (proportional word wrap, Bold/Underline/Mono styles, Left/Center/Right paragraph alignment, selection/Cut/Copy/Paste, Find, and IEC/Meatloaf SEQ file Open & Save) |
 | `boot.prg` (`BOOT`) | Disk `meatloaf/BOOT` | BASIC V2 / KERNAL `LOAD` bootstrap: loads `SYSFONT`, `GUI_SERVER`, and apps into REU Banks 0 and 5–11, loads `KERNEL`, and jumps to it |
+
+## Character Encoding: UTF-8 Everywhere
+
+Wolin GUI OS operates **strictly in UTF-8 end-to-end** — apps do **not** convert between PETSCII and ASCII/UTF-8:
+
+- **Display & UI:** The `WFN1` system font (`SYSFONT` in REU Bank 0) and all `wolin.gui` text primitives render UTF-8 directly (`a"..."` / `u"..."` literals, never PETSCII).
+- **Meatloaf I/O & HTTP:** On boot (`boot.kt`), Wolin OS probes Meatloaf (`X?`) and switches it into native UTF-8 mode (`UTF8:1`). In this mode Meatloaf passes filenames, paths, URLs, and full-mode HTTP query results (`j`, `hq`) directly as UTF-8 — so GUI apps (such as `FILES` and `WEB`) consume Meatloaf output verbatim with zero PETSCII conversion.
 
 ## Run standalone from one directory (Meatloaf / 1541 / BASIC V2)
 
@@ -38,7 +46,8 @@ examples/gui_os/meatloaf/
   CALC        desktop app (REU Bank 9)
   FILES       "Volumes" browser (REU Bank 10)
   TASKS       Task Manager & REU monitor (REU Bank 11)
-  WEB         Minimal Meatloaf HTML browser (REU Bank 12)
+  WEB         Meatloaf `hq` HTML5 browser with clickable links (REU Bank 12)
+  WRITE       MacWrite-style word processor with rich formatting & disk I/O (REU Bank 13)
 ```
 
 Copy the contents of that directory to one directory on device 8 (Meatloaf SD

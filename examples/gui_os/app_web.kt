@@ -1,16 +1,21 @@
-// examples/gui_os/app_web.kt - Minimal Read-Only Web Browser for Wolin GUI OS (.wproc)
+// examples/gui_os/app_web.kt - Meatloaf `hq` HTML5 Web Browser for Wolin GUI OS (.wproc)
+//
+// Operates strictly in native UTF-8 end-to-end (WFN1 system font + Meatloaf
+// `UTF8:1` mode — zero PETSCII conversion).
 //
 // Features:
-//   - Interactive URL bar (click or F1 to edit up to 127 chars, Return = Go, Esc = Cancel/Stop)
-//   - Stock Meatloaf HTTP transport over no-KERNAL `sysGuiIec`:
-//       * Primary: Full-mode HTTP client on channel 2 (`m get`, headers, `s`, `status`,
-//         `r-h` redirect + Content-Type sniffing, `r-b` chunked streaming)
-//       * Optional: Direct GET on channel 0 (switchable in Mode menu)
-//   - Single-pass streaming HTML stripper (`html_strip.kt`): skips `<head>`/`<script>`/
-//     `<style>`/`<svg>`, decodes HTML entities into UTF-8, extracts `<title>`, headings
-//     (`<h1>`..`<h6>`), bold (`<b>`/`<strong>`), bullets (`<li>`), rules (`<hr>`), and
-//     monospace (`<code>`/`<pre>`) into an 8 KiB `.bss` document buffer.
-//   - Fast local proportional word-wrap + O(1) ScrollBar & keyboard navigation.
+//   - Meatloaf full-mode HTTP + `hq` (Gumbo HTML5 + CSS selectors on ESP32):
+//       * Handles real-world pages up to 512 KB in ESP32 PSRAM without sending
+//         `<head>`, `<script>`, `<style>`, or raw HTML tags over IEC.
+//       * Auto Reader Mode (`article` / `main` / `body`), Full Page, and Links
+//         Only views — instant view switching using the cached ESP32 DOM!
+//       * Persistent channel 2 with lazy `hq[<domIdx>]@href` lookup on click or
+//         focus (zero full-URL table bloat in C64 RAM).
+//       * Plain-text (`text/plain`) passthrough via `r-b`.
+//   - Clickable inline underlined links + keyboard link focus (`N`/`P`/`F3`,
+//     `Return` to follow) + RFC-style relative URL resolution (`web_url.kt`).
+//   - Back history (`<` toolbar button, `Backspace`, `File -> Back`).
+//   - GET Search Form support (`/` or `File -> Search`) for FrogFind & DDG Lite.
 
 package demo.app_web
 
@@ -19,25 +24,51 @@ import wolin.os.*
 
 private const val PAL_WHITE: ubyte = 0x01 // BLACK on WHITE
 
-// Window geometry: 34 x 22 cells -> 272 x 160 px client area (leaves right icons visible!)
+// Window geometry: 34 x 22 cells -> 272 x 160 px client area
 private const val WIN_COL: ubyte = 1
 private const val WIN_ROW: ubyte = 2
 private const val WIN_W_COLS: ubyte = 34
 private const val WIN_H_ROWS: ubyte = 22
 private const val WIN_W_PX: uword = 272
 
-private const val URL_MAX: ubyte = 127
-private const val URL_VIS_CHARS: ubyte = 42
+// Top toolbar geometry (y = 1..13)
+private const val BACK_BTN_X: uword = 2
+private const val BACK_BTN_W: uword = 15
+private const val URL_BOX_X: uword = 19
+private const val URL_BOX_W: uword = 223
+private const val URL_VIS_CHARS: ubyte = 38
 private const val GO_BTN_X: uword = 244
+
+private const val URL_MAX: ubyte = 127
+private const val HIST_MAX: ubyte = 3
 
 private const val VIEW_X: uword = 6
 private const val VIEW_Y: ubyte = 18
 private const val VIEW_W: uword = 248
 private const val LINE_H: ubyte = 10
 private const val VISIBLE_LINES: ubyte = 13
-private const val MAX_LINES: ubyte = 180
-
+private const val MAX_LINES: ubyte = 100
 private const val STATUS_Y: ubyte = 147
+
+// Scrollbar geometry
+private const val SB_X: uword = 261
+private const val SB_Y: ubyte = 15
+private const val SB_H: ubyte = 133
+
+// View modes
+private const val VIEW_READER: ubyte = 0
+private const val VIEW_FULL: ubyte = 1
+private const val VIEW_LINKS: ubyte = 2
+
+// Active `a[href]` selector scope (matched to Pass 3 so `hq[N]@href` hits ESP32 cache!)
+private const val SCOPE_ALL: ubyte = 0
+private const val SCOPE_ARTICLE: ubyte = 1
+private const val SCOPE_MAIN: ubyte = 2
+
+// Inline top-bar editor mode
+private const val EDIT_NONE: ubyte = 0
+private const val EDIT_URL: ubyte = 1
+private const val EDIT_SEARCH: ubyte = 2
 
 // Per-line style flags stored in `lineFlags[]`
 private const val LF_BOLD: ubyte = 0x01
@@ -45,6 +76,46 @@ private const val LF_H1: ubyte = 0x02
 private const val LF_H2: ubyte = 0x04
 private const val LF_HR: ubyte = 0x08
 private const val LF_MONO: ubyte = 0x10
+
+private const val MAX_VIS_LINKS: ubyte = 16
+
+private const val POW10: uword[5] = [10000, 1000, 100, 10, 1]
+
+// Packed selector tags for `sendScopedBlockCmd`: [len, ascii...] terminated by 0
+private const val BLK_SEL_TAGS: ubyte[23] = [
+    2, 0x68, 0x31,       // h1
+    2, 0x68, 0x32,       // h2
+    2, 0x68, 0x33,       // h3
+    1, 0x70,             // p
+    2, 0x6c, 0x69,       // li
+    3, 0x70, 0x72, 0x65, // pre
+    2, 0x68, 0x72,       // hr
+    0
+]
+
+// Wire-format menu bar blob for `sysGuiSetMenu` (eliminates ~1 KiB of MenuBarBuilder code!):
+//   [menuCount, titleLen, title..., itemCount, (id, labelLen, label...)...]
+private const val WEB_MENU_BLOB: ubyte[185] = [
+    3,
+    4, 0x46,0x69,0x6c,0x65, 6,                                          // "File" (6 items)
+      1, 9,  0x4f,0x70,0x65,0x6e,0x20,0x28,0x46,0x31,0x29,              //   1: Open (F1)
+      2, 10, 0x53,0x65,0x61,0x72,0x63,0x68,0x20,0x28,0x2f,0x29,         //   2: Search (/)
+      3, 9,  0x42,0x61,0x63,0x6b,0x20,0x28,0x42,0x53,0x29,              //   3: Back (BS)
+      4, 11, 0x52,0x65,0x6c,0x6f,0x61,0x64,0x20,0x28,0x46,0x35,0x29,    //   4: Reload (F5)
+      5, 7,  0x57,0x65,0x6c,0x63,0x6f,0x6d,0x65,                        //   5: Welcome
+      6, 5,  0x43,0x6c,0x6f,0x73,0x65,                                  //   6: Close
+    4, 0x56,0x69,0x65,0x77, 4,                                          // "View" (4 items)
+      20, 6, 0x52,0x65,0x61,0x64,0x65,0x72,                             //  20: Reader
+      21, 9, 0x46,0x75,0x6c,0x6c,0x20,0x50,0x61,0x67,0x65,              //  21: Full Page
+      22, 9, 0x4c,0x69,0x6e,0x6b,0x73,0x20,0x28,0x4c,0x29,              //  22: Links (L)
+      23, 9, 0x4e,0x65,0x78,0x74,0x20,0x4c,0x69,0x6e,0x6b,              //  23: Next Link
+    5, 0x53,0x69,0x74,0x65,0x73, 5,                                     // "Sites" (5 items)
+      10, 11, 0x65,0x78,0x61,0x6d,0x70,0x6c,0x65,0x2e,0x63,0x6f,0x6d,   //  10: example.com
+      11, 8,  0x36,0x38,0x6b,0x2e,0x6e,0x65,0x77,0x73,                  //  11: 68k.news
+      12, 12, 0x66,0x72,0x6f,0x67,0x66,0x69,0x6e,0x64,0x2e,0x63,0x6f,0x6d, // 12: frogfind.com
+      13, 12, 0x74,0x65,0x78,0x74,0x2e,0x6e,0x70,0x72,0x2e,0x6f,0x72,0x67, // 13: text.npr.org
+      14, 8,  0x44,0x44,0x47,0x20,0x4c,0x69,0x74,0x65                   //  14: DDG Lite
+]
 
 // Exact ASCII 0x20..0x7F proportional advance widths matching `tools/gen_sysfont.py`
 private const val WEB_FONT_WIDTHS: ubyte[96] = [
@@ -56,66 +127,92 @@ private const val WEB_FONT_WIDTHS: ubyte[96] = [
     6, 6, 5, 5, 4, 6, 6, 6, 5, 6, 5, 4, 2, 4, 6, 6
 ]
 
-// Built-in offline welcome page (rendered through the same streaming HTML parser!)
-private val WELCOME_HTML: string = a"<html><head><title>Wolin Web</title></head><body><h1>Wolin Web</h1><p>Minimal HTML browser for <b>Wolin OS</b> + <b>Meatloaf</b>.</p><h2>Controls</h2><ul><li><b>URL bar</b> / <b>F1</b>: enter address</li><li><b>Sites</b> menu: presets; <b>Esc</b>: stop</li><li><b>Up/Down</b>, <b>Space/B</b>, <b>Home</b>: scroll</li></ul><hr><p>Streams HTML in 128B IEC chunks &mdash; strips scripts &amp; styles into <code>UTF-8</code> text (&copy;).</p></body></html>"
-
-// --- App state ---
+// --- App state (.bss) ---
 
 var win = GuiWindow()
-var scrollBar = ScrollBar(x = 261, y = 15, h = 133, total = 0, visible = VISIBLE_LINES, scrollPos = 0)
 
 @section(".bss") var iecDevice: ubyte = 0
-@section(".bss") var iecUtf8Mode: bool = false
 @section(".bss") var iecUtf8Probed: bool = false
-@section(".bss") var useDirectGet: bool = false
+@section(".bss") var chan2Open: bool = false
+@section(".bss") var isWelcomePage: bool = false
+@section(".bss") var isPlainPage: bool = false
 @section(".bss") var isLoading: bool = false
 @section(".bss") var stopRequested: bool = false
 
-// Active URL & inline editor buffers (ASCII)
+@section(".bss") var viewMode: ubyte = 0
+@section(".bss") var activeLinkScope: ubyte = 0
+@section(".bss") var focusedLink: ubyte = 0
+@section(".bss") var editMode: ubyte = 0
+@section(".bss") var scrollPos: ubyte = 0
+
+// Active URL & inline editor buffers (UTF-8/ASCII)
 @section(".bss") var urlBuf: ubyte[128]
 @section(".bss") var urlLen: ubyte = 0
-@section(".bss") var editingUrl: bool = false
 @section(".bss") var editBuf: ubyte[128]
 @section(".bss") var editLen: ubyte = 0
 @section(".bss") var editPos: ubyte = 0
 
-// Redirect / streaming scratch buffers (editBuf doubles as header line buffer during fetch)
+// 3-slot circular Back history (384 B)
+@section(".bss") var histBuf: ubyte[uword, 384]
+@section(".bss") var histLens: ubyte[3]
+@section(".bss") var histHead: ubyte = 0
+@section(".bss") var histCount: ubyte = 0
+
+// Detected GET search form on current page
+@section(".bss") var hasSearchForm: bool = false
+@section(".bss") var formActionBuf: ubyte[64]
+@section(".bss") var formActionLen: ubyte = 0
+@section(".bss") var formParamBuf: ubyte[20]
+@section(".bss") var formParamLen: ubyte = 0
+
+// Scratch & I/O buffers
 @section(".bss") var redirBuf: ubyte[128]
 @section(".bss") var redirLen: ubyte = 0
+@section(".bss") var hrefBuf: ubyte[128]
+@section(".bss") var hrefLen: ubyte = 0
+@section(".bss") var cmdBuf: ubyte[96]
 @section(".bss") var chunkBuf: ubyte[64]
 @section(".bss") var runBuf: ubyte[64]
-@section(".bss") var statusBuf: ubyte[64]
+@section(".bss") var statusBuf: ubyte[48]
 @section(".bss") var statusLen: ubyte = 0
 @section(".bss") var lastHttpStatus: word = 0
 
 // Wrapped visual line index (O(1) scrolling)
-@section(".bss") var lineStart: uword[180]
-@section(".bss") var lineLen: ubyte[180]
-@section(".bss") var lineFlags: ubyte[180]
+@section(".bss") var lineStart: uword[100]
+@section(".bss") var lineLen: ubyte[100]
+@section(".bss") var lineFlags: ubyte[100]
 @section(".bss") var lineCount: ubyte = 0
 
-// --- Compact ASCII buffer helpers ---
+// On-screen visible link hitboxes populated during `redraw()` (zero hit-test re-walk!)
+@section(".bss") var visLinkIdx: ubyte[16]
+@section(".bss") var visLinkY: ubyte[16]
+@section(".bss") var visLinkX0: uword[16]
+@section(".bss") var visLinkX1: uword[16]
+@section(".bss") var visLinkCount: ubyte = 0
 
-private noinline fun setBufStr(var dst: ubyte[], s: string, maxLen: ubyte): ubyte {
-    var i: ubyte = 0
-    while (i < maxLen && s[i] != 0) {
-        dst[i] = s[i]
-        i++
-    }
-    dst[i] = 0
-    return i
-}
+// Active text-run state for `flushRun()` (avoids 7-arg 6502 register spills)
+@section(".bss") private var runX: uword = 0
+@section(".bss") private var runY: ubyte = 0
+@section(".bss") private var runW: uword = 0
+@section(".bss") private var runLen: ubyte = 0
+@section(".bss") private var runStyle: ubyte = 0
+@section(".bss") private var runLink: ubyte = 0
+
+// --- Compact UTF-8/ASCII buffer helpers (zero 16-bit hardware division!) ---
 
 private noinline fun appendBufStr(var dst: ubyte[], start: ubyte, s: string, maxLen: ubyte): ubyte {
     var p: ubyte = start
     var i: ubyte = 0
     while (p < maxLen && s[i] != 0) {
         dst[p] = s[i]
-        p++
-        i++
+        p++; i++
     }
     dst[p] = 0
     return p
+}
+
+private inline fun setBufStr(var dst: ubyte[], s: string, maxLen: ubyte): ubyte {
+    return appendBufStr(dst, 0, s, maxLen)
 }
 
 private noinline fun appendBufBytes(var dst: ubyte[], start: ubyte, src: ubyte[], srcLen: ubyte, maxLen: ubyte): ubyte {
@@ -123,76 +220,38 @@ private noinline fun appendBufBytes(var dst: ubyte[], start: ubyte, src: ubyte[]
     var i: ubyte = 0
     while (p < maxLen && i < srcLen) {
         dst[p] = src[i]
-        p++
+        p++; i++
+    }
+    dst[p] = 0
+    return p
+}
+
+// POW10 subtraction formatter — avoids pulling in 444 B of `__udivmodhi4`/`__udivhi3`!
+private noinline fun appendBufDec(var dst: ubyte[], start: ubyte, value: uword, maxLen: ubyte): ubyte {
+    var p: ubyte = start
+    var v: uword = value
+    var started: bool = false
+    var i: ubyte = 0
+    while (i < 5 && p < maxLen) {
+        val d: uword = POW10[i]
+        var digit: ubyte = 0
+        while (v >= d) {
+            v = v - d
+            digit++
+        }
+        if (digit != 0 || started || i == 4) {
+            dst[p] = a'0' + digit
+            p++
+            started = true
+        }
         i++
     }
     dst[p] = 0
     return p
-}
-
-private noinline fun appendBufDec(var dst: ubyte[], start: ubyte, value: uword, maxLen: ubyte): ubyte {
-    var tmp: ubyte[6]
-    var n: ubyte = 0
-    var v: uword = value
-    if (v == 0) {
-        tmp[0] = a'0'
-        n = 1
-    } else {
-        while (v > 0 && n < 5) {
-            tmp[n] = a'0' + (v % 10).toUbyte()
-            v = v / 10
-            n++
-        }
-    }
-    var p: ubyte = start
-    while (n > 0 && p < maxLen) {
-        n--
-        dst[p] = tmp[n]
-        p++
-    }
-    dst[p] = 0
-    return p
-}
-
-private noinline fun appendBufSigned(var dst: ubyte[], start: ubyte, value: word, maxLen: ubyte): ubyte {
-    var p: ubyte = start
-    if (value < 0) {
-        if (p < maxLen) {
-            dst[p] = a'-'
-            p++
-        }
-        return appendBufDec(dst, p, (0 - value).toUword(), maxLen)
-    }
-    return appendBufDec(dst, p, value.toUword(), maxLen)
 }
 
 private noinline fun setStatusStr(s: string) {
-    statusLen = setBufStr(statusBuf, s, 60)
-}
-
-private noinline fun setUrlStr(s: string) {
-    urlLen = setBufStr(urlBuf, s, URL_MAX)
-}
-
-private noinline fun asciiToPetscii(c: ubyte): ubyte {
-    if (c >= 0x61 && c <= 0x7a) return c - 0x20
-    if (c >= 0x41 && c <= 0x5a) return c + 0x80
-    return c
-}
-
-private noinline fun toLowerAscii(c: ubyte): ubyte {
-    if (c >= a'A' && c <= a'Z') return c + 32
-    return c
-}
-
-private noinline fun startsWithCase(buf: ubyte[], len: ubyte, prefix: string): bool {
-    var i: ubyte = 0
-    while (prefix[i] != 0) {
-        if (i >= len) return false
-        if (toLowerAscii(buf[i]) != toLowerAscii(prefix[i])) return false
-        i++
-    }
-    return true
+    statusLen = setBufStr(statusBuf, s, 46)
 }
 
 private noinline fun parseSignedDec(buf: ubyte[], len: ubyte): word {
@@ -200,22 +259,62 @@ private noinline fun parseSignedDec(buf: ubyte[], len: ubyte): word {
     while (i < len && (buf[i] == a' ' || buf[i] == 0x09)) i++
     if (i >= len) return -100
     var neg: bool = false
-    if (buf[i] == a'-') {
-        neg = true
-        i++
-    } else if (buf[i] == a'+') {
-        i++
-    }
+    if (buf[i] == a'-') { neg = true; i++ }
+    else if (buf[i] == a'+') i++
     var acc: uword = 0
     var digits: ubyte = 0
     while (i < len && buf[i] >= a'0' && buf[i] <= a'9') {
-        acc = (acc * 10) + (buf[i] - a'0').toUword()
+        acc = (acc shl 3) + (acc shl 1) + (buf[i] - a'0').toUword()
         digits++
         i++
     }
     if (digits == 0) return -100
     val v: word = acc.toWord()
     return if (neg) 0 - v else v
+}
+
+// --- 3-slot circular Back history ---
+
+private noinline fun histSlot(idx: ubyte): ubyte {
+    var s: ubyte = histHead + idx
+    if (s >= HIST_MAX) s = s - HIST_MAX
+    return s
+}
+
+private noinline fun pushHistory() {
+    if (urlLen == 0) return
+    var slot: ubyte = 0
+    if (histCount < HIST_MAX) {
+        slot = histSlot(histCount)
+        histCount++
+    } else {
+        slot = histHead
+        histHead++
+        if (histHead >= HIST_MAX) histHead = 0
+    }
+    val base: uword = slot.toUword() shl 7
+    var i: ubyte = 0
+    while (i < urlLen && i < URL_MAX) {
+        histBuf[base + i.toUword()] = urlBuf[i]
+        i++
+    }
+    histLens[slot] = i
+}
+
+private noinline fun popHistoryToUrl(): bool {
+    if (histCount == 0) return false
+    histCount--
+    val slot: ubyte = histSlot(histCount)
+    val base: uword = slot.toUword() shl 7
+    val len: ubyte = histLens[slot]
+    var i: ubyte = 0
+    while (i < len && i < URL_MAX) {
+        urlBuf[i] = histBuf[base + i.toUword()]
+        i++
+    }
+    urlBuf[i] = 0
+    urlLen = i
+    return true
 }
 
 // --- Proportional word-wrapping layout engine ---
@@ -237,9 +336,7 @@ private noinline fun charAdvancePx(b0: ubyte, style: ubyte): ubyte {
     if ((style & FontStyle.MONO) != 0) return 6
     if (b0 >= 0x20 && b0 <= 0x7f) {
         var adv: ubyte = WEB_FONT_WIDTHS[b0 - 0x20]
-        if ((style & FontStyle.BOLD) != 0 && b0 != 0x20 && adv < 8) {
-            adv++
-        }
+        if ((style & FontStyle.BOLD) != 0 && b0 != 0x20 && adv < 8) adv++
         return adv
     }
     if ((b0 & 0xc0) == 0x80) return 0
@@ -247,45 +344,38 @@ private noinline fun charAdvancePx(b0: ubyte, style: ubyte): ubyte {
 }
 
 private noinline fun applyTokenFlags(flags: ubyte, tok: ubyte): ubyte {
-    if (tok == HTML_TOK_BOLD_ON) return flags | LF_BOLD
-    if (tok == HTML_TOK_BOLD_OFF) return flags & ~(LF_BOLD | LF_H1 | LF_H2)
-    if (tok == HTML_TOK_H1) return (flags & ~LF_H2) | LF_H1
-    if (tok == HTML_TOK_H2) return (flags & ~LF_H1) | LF_H2
-    if (tok == HTML_TOK_MONO_ON) return flags | LF_MONO
-    if (tok == HTML_TOK_MONO_OFF) return flags & ~LF_MONO
+    if (tok == WEB_TOK_H1) return (flags & ~LF_H2) | LF_H1
+    if (tok == WEB_TOK_H2) return (flags & ~LF_H1) | LF_H2
+    if (tok == WEB_TOK_MONO_ON) return flags | LF_MONO
+    if (tok == WEB_TOK_MONO_OFF) return flags & ~LF_MONO
     return flags
 }
 
-// Wrap `htmlDocBuf[0..htmlDocLen-1]` into `lineStart/lineEnd/lineFlags[0..lineCount-1]`.
 private noinline fun layoutDocument() {
     lineCount = 0
     var pos: uword = 0
     var curFlags: ubyte = 0
 
-    while (pos < htmlDocLen && lineCount < MAX_LINES) {
-        // Consume leading style tokens before recording lineStart so the line gets
-        // the right initial flags (e.g. H1 underline & bold) right from x=0.
-        while (pos < htmlDocLen) {
-            val b: ubyte = htmlDocBuf[pos]
-            if (b >= 0x20 || b == HTML_TOK_NL || b == HTML_TOK_HR) break
+    while (pos < webDocLen && lineCount < MAX_LINES) {
+        while (pos < webDocLen) {
+            val b: ubyte = webDocBuf[pos]
+            if (b >= 0x20 || b == WEB_TOK_NL || b == WEB_TOK_HR) break
             curFlags = applyTokenFlags(curFlags, b)
             pos++
         }
-        if (pos >= htmlDocLen) break
+        if (pos >= webDocLen) break
 
-        // Horizontal rule line
-        if (htmlDocBuf[pos] == HTML_TOK_HR) {
+        if (webDocBuf[pos] == WEB_TOK_HR) {
             lineStart[lineCount] = pos
             lineLen[lineCount] = 0
             lineFlags[lineCount] = LF_HR
             lineCount++
             pos++
-            if (pos < htmlDocLen && htmlDocBuf[pos] == HTML_TOK_NL) pos++
+            if (pos < webDocLen && webDocBuf[pos] == WEB_TOK_NL) pos++
             continue
         }
 
-        // Empty paragraph-break line
-        if (htmlDocBuf[pos] == HTML_TOK_NL) {
+        if (webDocBuf[pos] == WEB_TOK_NL) {
             lineStart[lineCount] = pos
             lineLen[lineCount] = 0
             lineFlags[lineCount] = 0
@@ -303,30 +393,16 @@ private noinline fun layoutDocument() {
         var endPos: uword = pos
         var wrapped: bool = false
 
-        while (pos < htmlDocLen) {
-            if (pos - startPos >= 240) {
-                endPos = pos
-                wrapped = true
-                break
-            }
-            val b: ubyte = htmlDocBuf[pos]
-            if (b == HTML_TOK_NL) {
-                endPos = pos
-                pos++
+        while (pos < webDocLen) {
+            if (pos - startPos >= 240) { endPos = pos; wrapped = true; break }
+            val b: ubyte = webDocBuf[pos]
+            if (b == WEB_TOK_NL) {
+                endPos = pos; pos++
                 curFlags = curFlags & ~(LF_H1 | LF_H2)
-                wrapped = true
-                break
+                wrapped = true; break
             }
-            if (b == HTML_TOK_HR) {
-                endPos = pos
-                wrapped = true
-                break
-            }
-            if (b < 0x20) {
-                curFlags = applyTokenFlags(curFlags, b)
-                pos++
-                continue
-            }
+            if (b == WEB_TOK_HR) { endPos = pos; wrapped = true; break }
+            if (b < 0x20) { curFlags = applyTokenFlags(curFlags, b); pos++; continue }
 
             val step: ubyte = utf8Step(b)
             val cw: ubyte = charAdvancePx(b, styleFromFlags(curFlags))
@@ -338,20 +414,12 @@ private noinline fun layoutDocument() {
                 } else {
                     endPos = pos
                 }
-                wrapped = true
-                break
+                wrapped = true; break
             }
 
-            if (b == a' ') {
-                lastSpacePos = pos
-                lastSpaceFlags = curFlags
-            }
+            if (b == a' ') { lastSpacePos = pos; lastSpaceFlags = curFlags }
             curW = curW + cw.toUword()
-            if (pos + step.toUword() <= htmlDocLen) {
-                pos = pos + step.toUword()
-            } else {
-                pos = htmlDocLen
-            }
+            pos = if (pos + step.toUword() <= webDocLen) pos + step.toUword() else webDocLen
             endPos = pos
         }
 
@@ -362,44 +430,81 @@ private noinline fun layoutDocument() {
         if (!wrapped) break
     }
 
-    scrollBar.total = lineCount
     if (lineCount <= VISIBLE_LINES) {
-        scrollBar.scrollPos = 0
-    } else {
-        val maxScroll: ubyte = lineCount - VISIBLE_LINES
-        if (scrollBar.scrollPos > maxScroll) scrollBar.scrollPos = maxScroll
+        scrollPos = 0
+    } else if (scrollPos > lineCount - VISIBLE_LINES) {
+        scrollPos = lineCount - VISIBLE_LINES
     }
 }
 
-// --- Rendering ---
+// --- Rendering & on-screen hitbox capture ---
+
+// Helper replacing `DrawBatch.text` (370 B) with single `textBytes` path.
+private noinline fun drawStr(var b: DrawBatch^, x: uword, y: ubyte, s: string, style: ubyte) {
+    val n: ubyte = setBufStr(runBuf, s, 60)
+    b.textBytes(x, y, runBuf, 0, n, style)
+}
 
 private noinline fun drawUrlBar(var b: DrawBatch^) {
     b.line(1, 15, WIN_W_PX - 2, 15, GuiDrawMode.SET)
-    if (editingUrl) {
-        b.box(2, 1, 240, 13, GuiBoxStyle.SUNKEN)
-        var start: ubyte = 0
-        if (editPos > URL_VIS_CHARS) {
-            start = editPos - URL_VIS_CHARS
-        }
+    b.box(BACK_BTN_X, 1, BACK_BTN_W, 13, if (histCount > 0) GuiBoxStyle.RAISED else GuiBoxStyle.SINGLE)
+    drawStr(b, BACK_BTN_X + 5, 4, a"<", if (histCount > 0) FontStyle.BOLD else FontStyle.NORMAL)
+
+    if (editMode != EDIT_NONE) {
+        b.box(URL_BOX_X, 1, URL_BOX_W, 13, GuiBoxStyle.SUNKEN)
+        var start: ubyte = if (editPos > URL_VIS_CHARS) editPos - URL_VIS_CHARS else 0
         var visLen: ubyte = editLen - start
         if (visLen > URL_VIS_CHARS) visLen = URL_VIS_CHARS
-        b.textWithCursorSlice(5, 4, editBuf, start, visLen, editPos, FontStyle.NORMAL)
+        // Build cursor-injected slice in runBuf (eliminates 347 B textWithCursorSlice!)
+        var p: ubyte = 0
+        var i: ubyte = 0
+        while (i < visLen) {
+            if (start + i == editPos) { runBuf[p] = a'_'; p++ }
+            runBuf[p] = editBuf[start + i]
+            p++; i++
+        }
+        if (editPos >= start + visLen) { runBuf[p] = a'_'; p++ }
+        b.textBytes(URL_BOX_X + 3, 4, runBuf, 0, p, FontStyle.NORMAL)
     } else {
-        b.box(2, 1, 240, 13, GuiBoxStyle.SINGLE)
-        var visLen: ubyte = urlLen
-        if (visLen > URL_VIS_CHARS) visLen = URL_VIS_CHARS
+        b.box(URL_BOX_X, 1, URL_BOX_W, 13, GuiBoxStyle.SINGLE)
+        var visLen: ubyte = if (urlLen > URL_VIS_CHARS) URL_VIS_CHARS else urlLen
         if (visLen > 0) {
-            b.textBytes(5, 4, urlBuf, 0, visLen, FontStyle.NORMAL)
+            b.textBytes(URL_BOX_X + 3, 4, urlBuf, 0, visLen, FontStyle.NORMAL)
         } else {
-            b.text(5, 4, a"http://...", FontStyle.NORMAL)
+            drawStr(b, URL_BOX_X + 3, 4, a"http://...", FontStyle.NORMAL)
         }
     }
+
     b.box(GO_BTN_X, 1, 26, 13, GuiBoxStyle.RAISED)
-    if (isLoading) {
-        b.text(GO_BTN_X + 9, 4, a"X", FontStyle.BOLD)
-    } else {
-        b.text(GO_BTN_X + 6, 4, a"Go", FontStyle.BOLD)
+    var gx: uword = GO_BTN_X + 6
+    var gl: string = a"Go"
+    if (isLoading) { gx = GO_BTN_X + 9; gl = a"X" }
+    else if (editMode == EDIT_SEARCH) { gx = GO_BTN_X + 7; gl = a"?" }
+    drawStr(b, gx, 4, gl, FontStyle.BOLD)
+}
+
+private noinline fun flushRun(var b: DrawBatch^) {
+    if (runLen == 0) return
+    var st: ubyte = runStyle
+    if (runLink != WEB_LINK_NONE) {
+        if (visLinkCount < MAX_VIS_LINKS) {
+            visLinkIdx[visLinkCount] = runLink
+            visLinkY[visLinkCount] = runY
+            visLinkX0[visLinkCount] = runX
+            visLinkX1[visLinkCount] = runX + runW
+            visLinkCount++
+        }
+        if (runLink == focusedLink) {
+            b.fillRect(runX, runY, runW, 8, GuiDrawMode.SET)
+            st = st | FontStyle.INVERT
+        } else if (runW > 1) {
+            b.line(runX, runY + 7, runX + runW - 1, runY + 7, GuiDrawMode.SET)
+        }
     }
+    b.textBytes(runX, runY, runBuf, 0, runLen, st)
+    runX = runX + runW
+    runLen = 0
+    runW = 0
 }
 
 private noinline fun drawDocLine(var b: DrawBatch^, idx: ubyte, ry: ubyte) {
@@ -413,87 +518,129 @@ private noinline fun drawDocLine(var b: DrawBatch^, idx: ubyte, ry: ubyte) {
     if (len == 0) return
     val end: uword = start + len.toUword()
 
-    var x: uword = VIEW_X
+    runX = VIEW_X
+    runY = ry
+    runW = 0
+    runLen = 0
     var flags: ubyte = flags0
-    var curStyle: ubyte = styleFromFlags(flags)
-    var runLen: ubyte = 0
-    var runW: uword = 0
+    runStyle = styleFromFlags(flags)
+    runLink = WEB_LINK_NONE
     var p: uword = start
 
     while (p < end) {
-        val ch: ubyte = htmlDocBuf[p]
+        val ch: ubyte = webDocBuf[p]
         if (ch < 0x20) {
             val nextFlags: ubyte = applyTokenFlags(flags, ch)
             val nextStyle: ubyte = styleFromFlags(nextFlags)
-            if (nextStyle != curStyle && runLen > 0) {
-                b.textBytes(x, ry, runBuf, 0, runLen, curStyle)
-                x = x + runW
-                runLen = 0
-                runW = 0
-            }
+            if (nextStyle != runStyle) flushRun(b)
             flags = nextFlags
-            curStyle = nextStyle
+            runStyle = nextStyle
             p++
             continue
         }
+        val nextLink: ubyte = webLinkAtOffset(p)
         val step: ubyte = utf8Step(ch)
-        if (runLen + step > 62) {
-            b.textBytes(x, ry, runBuf, 0, runLen, curStyle)
-            x = x + runW
-            runLen = 0
-            runW = 0
-        }
-        val cw: ubyte = charAdvancePx(ch, curStyle)
+        if (nextLink != runLink || runLen + step > 62) flushRun(b)
+        runLink = nextLink
+        val cw: ubyte = charAdvancePx(ch, runStyle)
         var k: ubyte = 0
         while (k < step && p < end) {
-            runBuf[runLen] = htmlDocBuf[p]
+            runBuf[runLen] = webDocBuf[p]
             runLen++
             p++
             k++
         }
         runW = runW + cw.toUword()
     }
+    flushRun(b)
 
-    if (runLen > 0) {
-        b.textBytes(x, ry, runBuf, 0, runLen, curStyle)
-    }
-    // Subtle full-width rule under <h1>..<h3> headings
     if ((flags0 & LF_H1) != 0) {
         b.line(VIEW_X, ry + 8, VIEW_X + VIEW_W - 2, ry + 8, GuiDrawMode.SET)
     }
 }
 
+private noinline fun drawScrollBar(var b: DrawBatch^) {
+    b.box(SB_X, SB_Y, 10, SB_H, GuiBoxStyle.SINGLE)
+    b.line(SB_X, SB_Y + 10, SB_X + 9, SB_Y + 10, GuiDrawMode.SET)
+    b.line(SB_X, SB_Y + SB_H - 10, SB_X + 9, SB_Y + SB_H - 10, GuiDrawMode.SET)
+    drawStr(b, SB_X + 2, SB_Y + 1, a"^", FontStyle.NORMAL)
+    drawStr(b, SB_X + 2, SB_Y + SB_H - 9, a"v", FontStyle.NORMAL)
+    if (lineCount > VISIBLE_LINES) {
+        val maxS: ubyte = lineCount - VISIBLE_LINES
+        var step: ubyte = 1
+        if (maxS < 24) step = 4 else if (maxS < 48) step = 2
+        var ty: ubyte = SB_Y + 12
+        var sp: ubyte = scrollPos
+        while (sp > 0 && ty < SB_Y + 108) {
+            ty = ty + step
+            sp--
+        }
+        b.fillRect(SB_X + 2, ty, 6, 12, GuiDrawMode.SET)
+    }
+}
+
 private noinline fun drawStatusBar(var b: DrawBatch^) {
     b.line(1, STATUS_Y, WIN_W_PX - 2, STATUS_Y, GuiDrawMode.SET)
-    var visLen: ubyte = statusLen
-    if (visLen > 44) visLen = 44
+    var visLen: ubyte = if (statusLen > 44) 44 else statusLen
     b.textBytes(6, STATUS_Y + 3, statusBuf, 0, visLen, FontStyle.NORMAL)
     val gx: uword = WIN_W_PX - 4
     b.line(gx - 4, 156, gx, 152, GuiDrawMode.SET)
     b.line(gx - 2, 156, gx, 154, GuiDrawMode.SET)
 }
 
-private noinline fun drawScrollBarWrap(var b: DrawBatch^) {
-    scrollBar.draw(b)
-}
-
 private noinline fun redraw() {
+    visLinkCount = 0
     win.draw {
-        clear(PAL_WHITE)
+        clear(win.fgBg)
+        cellColor(0, 0, WIN_W_COLS, 2, guiColor(GuiColor.BLUE, GuiColor.WHITE))
         drawUrlBar(this)
         var vis: ubyte = 0
         while (vis < VISIBLE_LINES) {
-            val idx: ubyte = scrollBar.scrollPos + vis
+            val idx: ubyte = scrollPos + vis
             if (idx >= lineCount) break
             drawDocLine(this, idx, VIEW_Y + (vis * LINE_H))
             vis++
         }
-        drawScrollBarWrap(this)
+        drawScrollBar(this)
         drawStatusBar(this)
     }
 }
 
-// --- Meatloaf IEC / HTTP transport (no-KERNAL `sysGuiIec`) ---
+private noinline fun hitTestLink(clickX: uword, clickY: ubyte): ubyte {
+    var i: ubyte = 0
+    while (i < visLinkCount) {
+        val y0: ubyte = visLinkY[i]
+        if (clickY >= y0 && clickY < y0 + LINE_H &&
+            clickX >= visLinkX0[i] && clickX < visLinkX1[i]
+        ) {
+            return visLinkIdx[i]
+        }
+        i++
+    }
+    return WEB_LINK_NONE
+}
+
+private noinline fun scrollToLink(linkIdx: ubyte) {
+    if (linkIdx >= webLinkCount || lineCount <= VISIBLE_LINES) return
+    val targetOff: uword = webLinkStart[linkIdx]
+    var i: ubyte = 0
+    while (i < lineCount) {
+        val s: uword = lineStart[i]
+        if (targetOff >= s && targetOff < s + lineLen[i].toUword()) {
+            if (i < scrollPos) {
+                scrollPos = i
+            } else if (i >= scrollPos + VISIBLE_LINES) {
+                var nextPos: ubyte = i - VISIBLE_LINES + 1
+                if (nextPos > lineCount - VISIBLE_LINES) nextPos = lineCount - VISIBLE_LINES
+                scrollPos = nextPos
+            }
+            return
+        }
+        i++
+    }
+}
+
+// --- Meatloaf IEC / UTF-8 HTTP + `hq` transport (zero PETSCII conversion) ---
 
 private noinline fun iecWriteCh15(s: string): ubyte {
     sysGuiBatchLock()
@@ -523,44 +670,46 @@ private noinline fun iecReadChunk(channel: ubyte, maxLen: ubyte): uword {
 private noinline fun probeMeatloafUtf8() {
     if (iecUtf8Probed) return
     iecUtf8Probed = true
-    iecUtf8Mode = false
-
-    // 1541-safe `X?` probe before attempting `UTF8:1`.
     if (iecWriteCh15(a"X?") != 0) return
     val r1: uword = iecReadChunk(15, 32)
     if (r1.lo < 2 || chunkBuf[0] != a'0' || chunkBuf[1] != a'9') return
-
     if (iecWriteCh15(a"UTF8:1") != 0) return
-    val r2: uword = iecReadChunk(15, 32)
-    val n2: ubyte = r2.lo
-    if (n2 >= 6 && chunkBuf[0] == a'0' && chunkBuf[1] == a'0') {
-        var i: ubyte = 2
-        while (i + 3 < n2) {
-            if (toLowerAscii(chunkBuf[i]) == a'u' &&
-                toLowerAscii(chunkBuf[i + 1]) == a't' &&
-                toLowerAscii(chunkBuf[i + 2]) == a'f' &&
-                chunkBuf[i + 3] == a'8'
-            ) {
-                iecUtf8Mode = true
-                return
-            }
-            i++
+    iecReadChunk(15, 32)
+}
+
+private noinline fun closeChannel2() {
+    if (chan2Open) {
+        guiIecOpClose(iecDevice, 2)
+        chan2Open = false
+    }
+}
+
+private noinline fun checkCancelEvents() {
+    while (sysGuiPollEventRaw()) {
+        val t: ubyte = guiSysEventBuf.type
+        if (t == GuiEventType.CLOSE) {
+            stopRequested = true
+            closeChannel2()
+            win.close()
+            return
+        }
+        if ((t == GuiEventType.KEY_DOWN && guiSysEventBuf.param.lo == GuiKey.ESC) ||
+            (t == GuiEventType.MOUSE_DOWN && guiSysEventBuf.y < 15 && guiSysEventBuf.x >= GO_BTN_X)
+        ) {
+            stopRequested = true
+            return
         }
     }
 }
 
-// Write a PETSCII command line (with trailing CR $0D) to Meatloaf HTTP ch 2.
-// Note: Meatloaf's SA 2 HTTP command parser ALWAYS expects PETSCII even when
-// `UTF8:1` is enabled (unlike OPEN URLs, which use raw UTF-8/ASCII in UTF8:1).
-// Retries on `IecStatus.NOT_PRESENT` (1) while Meatloaf is busy doing DNS/TLS
-// connect or flash save after OPEN.
-private noinline fun mlWriteCmd(s: string): ubyte {
+// Write a raw UTF-8/ASCII command + CR ($0D) to Meatloaf HTTP ch 2.
+private noinline fun mlWriteCmdBytes(src: ubyte[], len: ubyte): ubyte {
     var tries: ubyte = 0
     while (tries < 60 && !stopRequested) {
         sysGuiBatchLock()
         var i: ubyte = 0
-        while (s[i] != 0 && i < 240) {
-            guiSysBatchBuf[i.toUword()] = asciiToPetscii(s[i])
+        while (i < len && i < 240) {
+            guiSysBatchBuf[i.toUword()] = src[i]
             i++
         }
         guiSysBatchBuf[i.toUword()] = 0x0d
@@ -575,298 +724,336 @@ private noinline fun mlWriteCmd(s: string): ubyte {
     return if (stopRequested) 3 else 1
 }
 
-private noinline fun mlOpenUrl(channel: ubyte, src: ubyte[], len: ubyte): ubyte {
+private noinline fun mlWriteCmd(s: string): ubyte {
+    val len: ubyte = setBufStr(cmdBuf, s, 94)
+    return mlWriteCmdBytes(cmdBuf, len)
+}
+
+private noinline fun mlOpenUrl(src: ubyte[], len: ubyte): ubyte {
     sysGuiBatchLock()
     var i: ubyte = 0
     while (i < len && i < 250) {
-        val ch: ubyte = src[i]
-        guiSysBatchBuf[i.toUword()] = if (iecUtf8Mode) ch else asciiToPetscii(ch)
+        guiSysBatchBuf[i.toUword()] = src[i]
         i++
     }
-    val err: ubyte = guiIecOpOpen(iecDevice, channel, i)
+    val err: ubyte = guiIecOpOpen(iecDevice, 2, i)
     sysGuiBatchUnlock()
+    if (err == 0) chan2Open = true
     return err
 }
 
-private noinline fun mlReadStatus(): word {
-    if (mlWriteCmd(a"status") != 0) return -100
+// Read up to 64 bytes from ch 2, retrying on busy/timeout while polling cancel events.
+private noinline fun iecReadCh2Retry(): uword {
     var tries: ubyte = 0
-    while (tries < 60 && !stopRequested) {
-        val r: uword = iecReadChunk(2, 16)
-        val n: ubyte = r.lo
+    while (!stopRequested) {
+        val r: uword = iecReadChunk(2, 64)
         val err: ubyte = r.hi ushr 4
-        if (err == 0 && n > 0) {
-            return parseSignedDec(chunkBuf, n)
+        if (r.lo == 0 && (err == 1 || err == 2) && tries < 60) {
+            tries++
+            checkCancelEvents()
+            sysSleep(5)
+            continue
         }
-        if (err != 1 && err != 2) return -100
-        checkCancelEvents()
-        sysSleep(5)
-        tries++
+        return r
     }
-    return -100
+    return uword(0x30, 0)
 }
 
-// Inspect response headers (`r-h`): extract `Location:` for redirects and
-// detect `Content-Type: text/plain`.
+private noinline fun mlReadShortVal(var dst: ubyte[], maxLen: ubyte): ubyte {
+    var outLen: ubyte = 0
+    while (!stopRequested) {
+        val r: uword = iecReadCh2Retry()
+        val got: ubyte = r.lo
+        var i: ubyte = 0
+        while (i < got) {
+            val c: ubyte = chunkBuf[i]
+            if (c == 0x0d || c == 0x0a) {
+                if (outLen > 0) break
+            } else if (outLen < maxLen) {
+                dst[outLen] = c
+                outLen++
+            }
+            i++
+        }
+        if ((r.hi ushr 4) != 0 || (r.hi & 1) != 0 || got == 0) break
+    }
+    dst[outLen] = 0
+    return outLen
+}
+
+private noinline fun mlReadIntCmd(cmd: string): word {
+    if (mlWriteCmd(cmd) != 0) return -100
+    val n: ubyte = mlReadShortVal(redirBuf, 16)
+    if (n == 0) return -100
+    return parseSignedDec(redirBuf, n)
+}
+
 private noinline fun mlReadHeaders(wantLocation: bool): bool {
     redirLen = 0
     redirBuf[0] = 0
     var isPlain: bool = false
     if (mlWriteCmd(a"r-h") != 0) return false
 
-    var lineLen: ubyte = 0
-    while (true) {
+    var hdrLen: ubyte = 0
+    while (!stopRequested) {
         val r: uword = iecReadChunk(2, 64)
         val got: ubyte = r.lo
         val hi: ubyte = r.hi
-        val err: ubyte = hi ushr 4
-        val eof: bool = (hi & 1) != 0
         var k: ubyte = 0
         while (k < got) {
             val ch: ubyte = chunkBuf[k]
             if (ch == 0x0d || ch == 0x0a) {
-                if (lineLen > 0) {
-                    if (wantLocation && startsWithCase(editBuf, lineLen, a"location:")) {
+                if (hdrLen > 0) {
+                    if (wantLocation && webStartsWithCase(editBuf, hdrLen, a"location:")) {
                         var s: ubyte = 9
-                        while (s < lineLen && editBuf[s] == a' ') s++
+                        while (s < hdrLen && editBuf[s] == a' ') s++
                         var d: ubyte = 0
-                        while (s < lineLen && d < URL_MAX) {
-                            redirBuf[d] = editBuf[s]
-                            d++; s++
-                        }
-                        redirBuf[d] = 0
-                        redirLen = d
-                    } else if (startsWithCase(editBuf, lineLen, a"content-type:")) {
+                        while (s < hdrLen && d < URL_MAX) { redirBuf[d] = editBuf[s]; d++; s++ }
+                        redirBuf[d] = 0; redirLen = d
+                    } else if (webStartsWithCase(editBuf, hdrLen, a"content-type:")) {
                         var s: ubyte = 13
-                        while (s < lineLen && editBuf[s] == a' ') s++
-                        if (s + 10 <= lineLen && startsWithCase(slice(editBuf, s.toUword()), lineLen - s, a"text/plain")) {
-                            isPlain = true
-                        }
+                        while (s < hdrLen && editBuf[s] == a' ') s++
+                        if (webStartsWithCaseAt(editBuf, s, hdrLen - s, a"text/plain")) isPlain = true
                     }
-                    lineLen = 0
+                    hdrLen = 0
                 }
-            } else if (lineLen < 126) {
-                editBuf[lineLen] = ch
-                lineLen++
+            } else if (hdrLen < 126) {
+                editBuf[hdrLen] = ch
+                hdrLen++
             }
             k++
         }
-        if (err != 0 || eof || got == 0) break
+        if ((hi ushr 4) != 0 || (hi & 1) != 0 || got == 0) break
     }
     return isPlain
 }
 
-// Poll for Esc key / Stop button / Close during a long IEC download.
-private noinline fun checkCancelEvents() {
-    while (sysGuiPollEventRaw()) {
-        val t: ubyte = guiSysEventBuf.type
-        if (t == GuiEventType.CLOSE) {
-            stopRequested = true
-            win.close()
-            return
+// Stream active ch 2 view into `web_doc` (0=title, 1=tags, 2=blocks, 3=links, 4=linksOnly, 5=plain).
+private noinline fun streamCh2IntoDoc(kind: ubyte) {
+    while (!stopRequested) {
+        val r: uword = iecReadCh2Retry()
+        val got: ubyte = r.lo
+        if (got > 0) {
+            if (kind == 0) webDocFeedTitleChunk(chunkBuf, got)
+            else if (kind == 1) webDocFeedTagsChunk(chunkBuf, got)
+            else if (kind == 2) webDocFeedBlocksChunk(chunkBuf, got)
+            else if (kind == 3) webDocFeedLinksChunk(chunkBuf, got)
+            else if (kind == 4) webDocFeedLinksOnlyChunk(chunkBuf, got)
+            else if (!webDocFeedPlainChunk(chunkBuf, got)) break
         }
-        if (t == GuiEventType.KEY_DOWN && guiSysEventBuf.param.lo == GuiKey.ESC) {
-            stopRequested = true
-            return
-        }
-        if (t == GuiEventType.MOUSE_DOWN && guiSysEventBuf.y < 15 && guiSysEventBuf.x >= GO_BTN_X) {
-            stopRequested = true
-            return
-        }
+        checkCancelEvents()
+        if ((r.hi ushr 4) != 0 || (r.hi & 1) != 0 || got == 0) break
     }
 }
 
-private noinline fun updateLoadingStatus() {
-    var p: ubyte = setBufStr(statusBuf, a"RX ", 60)
-    if (htmlRxKb > 0) {
-        p = appendBufDec(statusBuf, p, htmlRxKb, 60)
-        p = appendBufStr(statusBuf, p, a"KB", 60)
-    } else {
-        p = appendBufDec(statusBuf, p, htmlRxRem, 60)
-        p = appendBufStr(statusBuf, p, a"B", 60)
+private noinline fun appendScopePrefix(start: ubyte, scope: ubyte): ubyte {
+    if (scope == SCOPE_ARTICLE) return appendBufStr(cmdBuf, start, a"article ", 94)
+    if (scope == SCOPE_MAIN) return appendBufStr(cmdBuf, start, a"main ", 94)
+    return start
+}
+
+// Dynamically build `hq[*]:tag <scope> h1,...` or `hq[*] <scope> h1,...` in `cmdBuf`.
+private noinline fun sendScopedBlockCmd(isTag: bool, scope: ubyte): ubyte {
+    var p: ubyte = setBufStr(cmdBuf, if (isTag) a"hq[*]:tag " else a"hq[*] ", 94)
+    var ti: ubyte = 0
+    while (BLK_SEL_TAGS[ti] != 0) {
+        if (ti > 0 && p < 94) { cmdBuf[p] = a','; p++ }
+        p = appendScopePrefix(p, scope)
+        val tlen: ubyte = BLK_SEL_TAGS[ti]
+        ti++
+        var k: ubyte = 0
+        while (k < tlen && p < 94) { cmdBuf[p] = BLK_SEL_TAGS[ti + k]; p++; k++ }
+        ti = ti + tlen
     }
-    p = appendBufStr(statusBuf, p, a" -> ", 60)
-    p = appendBufDec(statusBuf, p, htmlDocLen, 60)
-    p = appendBufStr(statusBuf, p, a"B (Esc)", 60)
-    statusLen = p
+    return mlWriteCmdBytes(cmdBuf, p)
+}
+
+private noinline fun setPresetUrl(var dst: ubyte[], idx: ubyte): ubyte {
+    if (idx == 0) return setBufStr(dst, a"http://example.com", URL_MAX)
+    if (idx == 1) return setBufStr(dst, a"http://68k.news", URL_MAX)
+    if (idx == 2) return setBufStr(dst, a"http://frogfind.com", URL_MAX)
+    if (idx == 3) return setBufStr(dst, a"https://text.npr.org", URL_MAX)
+    return setBufStr(dst, a"https://lite.duckduckgo.com/lite/", URL_MAX)
 }
 
 private noinline fun updateDoneStatus() {
     var p: ubyte = 0
-    if (htmlTitleLen > 0) {
-        p = appendBufBytes(statusBuf, 0, htmlTitleBuf, htmlTitleLen, 28)
-        p = appendBufStr(statusBuf, p, a"  ", 60)
-    } else if (lastHttpStatus > 0) {
-        p = setBufStr(statusBuf, a"HTTP ", 60)
-        p = appendBufSigned(statusBuf, p, lastHttpStatus, 60)
-        p = appendBufStr(statusBuf, p, a"  ", 60)
+    if (webTitleLen > 0) {
+        p = appendBufBytes(statusBuf, 0, webTitleBuf, webTitleLen, 22)
+        p = appendBufStr(statusBuf, p, a" ", 46)
     }
-    p = appendBufDec(statusBuf, p, lineCount.toUword(), 60)
-    p = appendBufStr(statusBuf, p, a"L", 60)
-    if (htmlDocTruncated) {
-        p = appendBufStr(statusBuf, p, a" (4K cap)", 60)
-    } else if (stopRequested) {
-        p = appendBufStr(statusBuf, p, a" (stopped)", 60)
+    p = appendBufDec(statusBuf, p, lineCount.toUword(), 46)
+    p = appendBufStr(statusBuf, p, a"L", 46)
+    if (webLinkCount > 0) {
+        p = appendBufStr(statusBuf, p, a" ", 46)
+        p = appendBufDec(statusBuf, p, webLinkCount.toUword(), 46)
+        p = appendBufStr(statusBuf, p, a"lnk", 46)
     }
+    if (hasSearchForm) p = appendBufStr(statusBuf, p, a" /:Find", 46)
     statusLen = p
 }
 
-// Stream body bytes from already-open IEC [channel] (0 or 2) into `html_strip`.
-private noinline fun streamBodyFromChannel(channel: ubyte, plainMode: bool) {
-    htmlReset(plainMode)
-    lineCount = 0
-    scrollBar.total = 0
-    scrollBar.scrollPos = 0
-
-    var nextUiKb: uword = 1
-    var paintedFirst: bool = false
-    var busyTries: ubyte = 0
-
-    while (!stopRequested && !htmlIsFull()) {
-        val r: uword = iecReadChunk(channel, 64)
-        val got: ubyte = r.lo
-        val hi: ubyte = r.hi
-
-        val err: ubyte = hi ushr 4
-        val eof: bool = (hi & 1) != 0
-        if (got == 0 && err == 1 && busyTries < 50) {
-            busyTries++
-            checkCancelEvents()
-            sysSleep(5)
-            continue
-        }
-        busyTries = 0
-        if (got > 0) {
-            htmlFeedChunk(chunkBuf, got)
-        }
-        checkCancelEvents()
-
-        if (!paintedFirst && htmlDocLen >= 512) {
-            paintedFirst = true
-            layoutDocument()
-            updateLoadingStatus()
-            redraw()
-            nextUiKb = htmlRxKb + 2
-        } else if (htmlRxKb >= nextUiKb) {
-            updateLoadingStatus()
-            redraw()
-            nextUiKb = htmlRxKb + 2
-        }
-
-        if (err != 0 || eof || got == 0) break
+private noinline fun probeSearchForm() {
+    hasSearchForm = false
+    formActionLen = 0
+    formParamLen = 0
+    if (mlWriteCmd(a"hq@name form input[type=search],form input[type=text],form input[name=q]") != 0) return
+    formParamLen = mlReadShortVal(formParamBuf, 19)
+    if (formParamLen == 0) return
+    if (mlWriteCmd(a"hq@action form") == 0) {
+        formActionLen = mlReadShortVal(formActionBuf, 63)
     }
-    htmlFinish()
+    hasSearchForm = true
+}
+
+private noinline fun extractHtmlViaHq(probeTitleAndForm: bool) {
+    focusedLink = WEB_LINK_NONE
+    scrollPos = 0
+
+    if (probeTitleAndForm) {
+        webDocReset()
+        setStatusStr(a"Parsing DOM...")
+        redraw()
+        if (mlWriteCmd(a"hq title") == 0) {
+            streamCh2IntoDoc(0)
+            webDocFinishTitle()
+        }
+        probeSearchForm()
+    }
+
+    if (viewMode == VIEW_LINKS) {
+        activeLinkScope = SCOPE_ALL
+        setStatusStr(a"Loading links...")
+        redraw()
+        webDocBeginLinksOnly()
+        if (mlWriteCmd(a"hq[*] a[href]") == 0) streamCh2IntoDoc(4)
+        webDocFinishLinksOnly()
+        layoutDocument()
+        return
+    }
+
+    var scope: ubyte = SCOPE_ALL
+    if (viewMode == VIEW_READER) {
+        if (mlReadIntCmd(a"hq? article") > 0) scope = SCOPE_ARTICLE
+        else if (mlReadIntCmd(a"hq? main") > 0) scope = SCOPE_MAIN
+    }
+
+    setStatusStr(a"Extracting...")
+    redraw()
+
+    webDocBeginTags()
+    if (sendScopedBlockCmd(true, scope) == 0) streamCh2IntoDoc(1)
+    webDocFinishTags()
+
+    webDocBeginBlocks()
+    if (sendScopedBlockCmd(false, scope) == 0) streamCh2IntoDoc(2)
+    webDocFinishBlocks()
+
+    // Fallback for link/table-only pages (DuckDuckGo Lite, FrogFind, etc.)
+    if (webDocLen < 48) {
+        activeLinkScope = SCOPE_ALL
+        webDocBeginLinksOnly()
+        if (mlWriteCmd(a"hq[*] a[href]") == 0) streamCh2IntoDoc(4)
+        webDocFinishLinksOnly()
+        layoutDocument()
+        return
+    }
+
+    activeLinkScope = scope
+    webDocBeginLinks()
+    var lp: ubyte = setBufStr(cmdBuf, a"hq[*] ", 94)
+    lp = appendScopePrefix(lp, scope)
+    lp = appendBufStr(cmdBuf, lp, a"a[href]", 94)
+    if (mlWriteCmdBytes(cmdBuf, lp) == 0) streamCh2IntoDoc(3)
+    webDocFinishLinks()
+
     layoutDocument()
 }
 
-// Resolve a redirect `Location:` (handles absolute `http://`/`https://` and root-relative `/path`).
-private noinline fun applyRedirectLocation(): bool {
-    if (redirLen == 0) return false
-    if (startsWithCase(redirBuf, redirLen, a"http://") ||
-        startsWithCase(redirBuf, redirLen, a"https://")
-    ) {
-        var i: ubyte = 0
-        while (i < redirLen && i < URL_MAX) {
-            urlBuf[i] = redirBuf[i]
-            i++
-        }
-        urlBuf[i] = 0
-        urlLen = i
-        return true
+private noinline fun queryLinkHref(linkIdx: ubyte): bool {
+    hrefLen = 0
+    hrefBuf[0] = 0
+    if (linkIdx >= webLinkCount) return false
+
+    if (isWelcomePage) {
+        hrefLen = setPresetUrl(hrefBuf, webLinkDomIdx[linkIdx].lo)
+        return hrefLen > 0
     }
-    if (redirBuf[0] == a'/') {
-        // Keep scheme://host[:port] from current urlBuf, replace path with redirBuf.
-        var p: ubyte = 0
-        var slashes: ubyte = 0
-        while (p < urlLen) {
-            if (urlBuf[p] == a'/') {
-                slashes++
-                if (slashes == 3) break
-            }
-            p++
-        }
-        if (slashes >= 2) {
-            var k: ubyte = 0
-            while (k < redirLen && p < URL_MAX) {
-                urlBuf[p] = redirBuf[k]
-                p++; k++
-            }
-            urlBuf[p] = 0
-            urlLen = p
-            return true
-        }
-    }
-    return false
+
+    if (!chan2Open) return false
+    var p: ubyte = setBufStr(cmdBuf, a"hq[", 94)
+    p = appendBufDec(cmdBuf, p, webLinkDomIdx[linkIdx], 94)
+    p = appendBufStr(cmdBuf, p, a"]@href ", 94)
+    p = appendScopePrefix(p, activeLinkScope)
+    p = appendBufStr(cmdBuf, p, a"a[href]", 94)
+    if (mlWriteCmdBytes(cmdBuf, p) != 0) return false
+    hrefLen = mlReadShortVal(hrefBuf, URL_MAX)
+    return hrefLen > 0
 }
 
-// Ensure URL has an `http://` or `https://` scheme (prepends `http://` if missing).
-private noinline fun normalizeUrl() {
-    if (urlLen == 0) return
-    if (startsWithCase(urlBuf, urlLen, a"http://") ||
-        startsWithCase(urlBuf, urlLen, a"https://")
-    ) {
-        return
-    }
-    val prefixLen: ubyte = 7 // "http://"
-    if (urlLen + prefixLen > URL_MAX) return
-    var i: ubyte = urlLen
-    while (i > 0) {
-        i--
-        urlBuf[i + prefixLen] = urlBuf[i]
-    }
-    urlBuf[0] = a'h'
-    urlBuf[1] = a't'
-    urlBuf[2] = a't'
-    urlBuf[3] = a'p'
-    urlBuf[4] = a':'
-    urlBuf[5] = a'/'
-    urlBuf[6] = a'/'
-    urlLen = urlLen + prefixLen
-    urlBuf[urlLen] = 0
+// --- Built-in offline welcome page with clickable preset links ---
+
+private noinline fun appendWelcomeLink(label: string, idx: uword) {
+    webDocAppendStr(u"• ")
+    val s: uword = webDocLen
+    webDocAppendStr(label)
+    webDocAddLink(s, webDocLen, idx)
+    webDocAppendTok(WEB_TOK_NL)
 }
 
 private noinline fun loadBuiltInWelcome() {
-    setUrlStr(a"about:wolin")
-    htmlReset(false)
-    var i: uword = 0
-    while (WELCOME_HTML[i] != 0) {
-        htmlFeedByte(WELCOME_HTML[i])
-        i++
-    }
-    htmlFinish()
-    layoutDocument()
-    lastHttpStatus = 0
-    setStatusStr(a"Ready  (F1=URL, Sites=presets)")
-}
+    closeChannel2()
+    isWelcomePage = true
+    isPlainPage = false
+    hasSearchForm = false
+    focusedLink = WEB_LINK_NONE
+    urlLen = setBufStr(urlBuf, a"about:wolin", URL_MAX)
 
-private noinline fun iecCloseChan(ch: ubyte) {
-    guiIecOpClose(iecDevice, ch)
+    webDocReset()
+    webTitleLen = setBufStr(webTitleBuf, a"Wolin Web", WEB_TITLE_CAP)
+
+    webDocAppendTok(WEB_TOK_H1)
+    webDocAppendStr(a"Wolin Web\n\n")
+    webDocAppendStr(a"Meatloaf hq HTML5 browser (UTF-8).\n\n")
+    webDocAppendTok(WEB_TOK_H2)
+    webDocAppendStr(a"Quick Links\n")
+    appendWelcomeLink(a"Example Domain", 0)
+    appendWelcomeLink(a"68k.news", 1)
+    appendWelcomeLink(a"FrogFind Search", 2)
+    appendWelcomeLink(a"NPR Text", 3)
+    appendWelcomeLink(a"DuckDuckGo Lite", 4)
+    webDocAppendTok(WEB_TOK_HR)
+    webDocAppendTok(WEB_TOK_NL)
+    webDocAppendStr(u"Click links or N/P+Ret; <:Back F1:URL /:Find")
+
+    layoutDocument()
+    scrollPos = 0
+    lastHttpStatus = 0
+    setStatusStr(a"Ready  (click a link or press F1)")
 }
 
 private noinline fun finishLoadErr(msg: string) {
+    closeChannel2()
     isLoading = false
     setStatusStr(msg)
     redraw()
 }
 
-private noinline fun finishIecErr(step: ubyte, code: ubyte) {
-    var p: ubyte = setBufStr(statusBuf, a"IEC err ", 60)
-    p = appendBufDec(statusBuf, p, code.toUword(), 60)
-    p = appendBufStr(statusBuf, p, a" at step ", 60)
-    statusLen = appendBufDec(statusBuf, p, step.toUword(), 60)
-    isLoading = false
-    redraw()
-}
-
 private noinline fun fetchCurrentUrl() {
-    editingUrl = false
+    editMode = EDIT_NONE
     if (urlLen == 0) return
-    if (startsWithCase(urlBuf, urlLen, a"about:")) {
+    if (webStartsWithCase(urlBuf, urlLen, a"about:")) {
         loadBuiltInWelcome()
         redraw()
         return
     }
-    normalizeUrl()
+    urlLen = webNormalizeUrl(urlBuf, urlLen, URL_MAX)
+    if (urlLen == 0) return
+
+    closeChannel2()
+    isWelcomePage = false
+    isPlainPage = false
+    hasSearchForm = false
     isLoading = true
     stopRequested = false
     lastHttpStatus = 0
@@ -875,49 +1062,34 @@ private noinline fun fetchCurrentUrl() {
 
     probeMeatloafUtf8()
 
-    if (useDirectGet) {
-        val openErr: ubyte = mlOpenUrl(0, urlBuf, urlLen)
-        if (openErr != 0) {
-            finishIecErr(1, openErr)
-            return
-        }
-        streamBodyFromChannel(0, false)
-        iecCloseChan(0)
-        isLoading = false
-        updateDoneStatus()
-        redraw()
-        return
-    }
-
-    // Full-mode HTTP client on Meatloaf channel 2 (follows up to 3 redirects).
     var hops: ubyte = 0
     while (hops < 4 && !stopRequested) {
-        val openErr: ubyte = mlOpenUrl(2, urlBuf, urlLen)
-        if (openErr != 0) {
-            finishIecErr(1, openErr)
+        if (mlOpenUrl(urlBuf, urlLen) != 0) {
+            finishLoadErr(a"IEC open error")
             return
         }
         var wErr: ubyte = mlWriteCmd(a"m get")
-        if (wErr == 0) wErr = mlWriteCmd(a"h accept: text/html, text/plain;q=0.9")
+        if (wErr == 0) wErr = mlWriteCmd(a"h accept: text/html,text/plain;q=0.9")
         if (wErr == 0) wErr = mlWriteCmd(a"h accept-encoding: identity")
-        if (wErr == 0) wErr = mlWriteCmd(a"h user-agent: WolinWeb/0.1")
+        if (wErr == 0) wErr = mlWriteCmd(a"h user-agent: WolinWeb/0.2")
         if (wErr == 0) wErr = mlWriteCmd(a"s")
         if (wErr != 0) {
-            iecCloseChan(2)
-            finishIecErr(2, wErr)
+            finishLoadErr(a"IEC send error")
             return
         }
 
-        val st: word = mlReadStatus()
+        val st: word = mlReadIntCmd(a"status")
         lastHttpStatus = st
 
         if (st == 301 || st == 302 || st == 303 || st == 307 || st == 308) {
             mlReadHeaders(true)
-            iecCloseChan(2)
-            if (!applyRedirectLocation()) {
-                finishLoadErr(a"Redirect missing Location")
+            closeChannel2()
+            val resolved: ubyte = webResolveUrl(urlBuf, urlLen, redirBuf, redirLen, hrefBuf, URL_MAX)
+            if (resolved == 0) {
+                finishLoadErr(a"Bad redirect")
                 return
             }
+            urlLen = appendBufBytes(urlBuf, 0, hrefBuf, resolved, URL_MAX)
             setStatusStr(a"Redirecting...")
             redraw()
             hops++
@@ -925,122 +1097,174 @@ private noinline fun fetchCurrentUrl() {
         }
 
         if (st == 200) {
-            val isPlain: bool = mlReadHeaders(false)
-            if (mlWriteCmd(a"r-b") == 0) {
-                streamBodyFromChannel(2, isPlain)
+            isPlainPage = mlReadHeaders(false)
+            if (isPlainPage) {
+                webDocReset()
+                webDocBeginPlain()
+                if (mlWriteCmd(a"r-b") == 0) streamCh2IntoDoc(5)
+                webDocFinishPlain()
+                closeChannel2()
+                layoutDocument()
             } else {
-                setStatusStr(a"r-b failed")
+                extractHtmlViaHq(true)
             }
-            iecCloseChan(2)
             isLoading = false
             updateDoneStatus()
             redraw()
             return
         }
 
-        if (st > 0 && mlWriteCmd(a"r-b") == 0) {
-            streamBodyFromChannel(2, false)
-        }
-        iecCloseChan(2)
-        if (st == -1) {
-            finishLoadErr(a"Connection refused (-1)")
-        } else if (st == -2) {
-            finishLoadErr(a"DNS lookup failed (-2)")
-        } else if (st == -100) {
-            finishLoadErr(a"Meatloaf HTTP I/O error")
+        closeChannel2()
+        var p: ubyte = setBufStr(statusBuf, a"HTTP/Err ", 46)
+        if (st < 0) {
+            statusBuf[p] = a'-'; p++
+            statusLen = appendBufDec(statusBuf, p, (0 - st).toUword(), 46)
         } else {
-            val p: ubyte = setBufStr(statusBuf, a"HTTP status ", 60)
-            statusLen = appendBufSigned(statusBuf, p, st, 60)
-            isLoading = false
-            redraw()
+            statusLen = appendBufDec(statusBuf, p, st.toUword(), 46)
         }
+        isLoading = false
+        redraw()
         return
     }
 
     finishLoadErr(a"Too many redirects")
 }
 
-// --- URL editor & scrolling helpers ---
+private noinline fun navigateToUrl(newUrl: ubyte[], newLen: ubyte) {
+    if (newLen == 0) return
+    pushHistory()
+    urlLen = appendBufBytes(urlBuf, 0, newUrl, newLen, URL_MAX)
+    fetchCurrentUrl()
+}
 
-private noinline fun enterEditUrl() {
-    var i: ubyte = 0
-    while (i < urlLen && i < URL_MAX) {
-        editBuf[i] = urlBuf[i]
-        i++
+private noinline fun followLink(linkIdx: ubyte) {
+    if (linkIdx >= webLinkCount) return
+    focusedLink = linkIdx
+    setStatusStr(a"Following link...")
+    redraw()
+
+    if (!queryLinkHref(linkIdx)) {
+        setStatusStr(a"No href")
+        redraw()
+        return
     }
-    editBuf[i] = 0
-    editLen = i
-    editPos = i
-    editingUrl = true
-    setStatusStr(a"Enter URL, Return=Go, Esc=Cancel")
+
+    var resolved: ubyte = 0
+    if (isWelcomePage) {
+        resolved = appendBufBytes(redirBuf, 0, hrefBuf, hrefLen, URL_MAX)
+    } else {
+        resolved = webResolveUrl(urlBuf, urlLen, hrefBuf, hrefLen, redirBuf, URL_MAX)
+    }
+    if (resolved == 0) {
+        setStatusStr(a"Unsupported link")
+        redraw()
+        return
+    }
+    navigateToUrl(redirBuf, resolved)
+}
+
+private noinline fun focusNextLink(delta: word) {
+    if (webLinkCount == 0) {
+        setStatusStr(a"No links")
+        redraw()
+        return
+    }
+    var next: word = 0
+    if (focusedLink == WEB_LINK_NONE) {
+        next = if (delta >= 0) 0 else (webLinkCount - 1).toWord()
+    } else {
+        next = focusedLink.toWord() + delta
+    }
+    if (next < 0) next = (webLinkCount - 1).toWord()
+    if (next >= webLinkCount.toWord()) next = 0
+    focusedLink = next.toUbyte()
+    scrollToLink(focusedLink)
+
+    if (queryLinkHref(focusedLink)) {
+        val p: ubyte = setBufStr(statusBuf, a"-> ", 46)
+        statusLen = appendBufBytes(statusBuf, p, hrefBuf, hrefLen, 46)
+    }
     redraw()
 }
 
-private noinline fun submitEditUrl() {
-    var s: ubyte = 0
-    var e: ubyte = editLen
-    while (s < e && editBuf[s] == a' ') s++
-    while (e > s && editBuf[e - 1] == a' ') e--
-    val trimmed: ubyte = e - s
-    if (trimmed == 0) {
-        editingUrl = false
+private noinline fun switchViewMode(newMode: ubyte) {
+    viewMode = newMode
+    if (chan2Open && !isPlainPage && !isWelcomePage) {
+        extractHtmlViaHq(false)
+        updateDoneStatus()
+    } else {
+        setStatusStr(if (newMode == VIEW_LINKS) a"View: Links" else a"View updated")
+    }
+    redraw()
+}
+
+// --- Top bar editor (URL & Search) ---
+
+private noinline fun enterEditUrl() {
+    editLen = appendBufBytes(editBuf, 0, urlBuf, urlLen, URL_MAX)
+    editPos = editLen
+    editMode = EDIT_URL
+    setStatusStr(a"URL: Return=Go Esc=Cancel")
+    redraw()
+}
+
+private noinline fun enterEditSearch() {
+    if (!hasSearchForm) {
+        setStatusStr(a"No search form")
+        redraw()
+        return
+    }
+    editBuf[0] = 0
+    editLen = 0
+    editPos = 0
+    editMode = EDIT_SEARCH
+    setStatusStr(a"Find: Return=Go Esc=Cancel")
+    redraw()
+}
+
+private noinline fun submitEditor() {
+    val wasSearch: bool = editMode == EDIT_SEARCH
+    editMode = EDIT_NONE
+    if (editLen == 0) {
         updateDoneStatus()
         redraw()
         return
     }
-    var k: ubyte = 0
-    while (k < trimmed && k < URL_MAX) {
-        urlBuf[k] = editBuf[s + k]
-        k++
+    if (wasSearch) {
+        var actLen: ubyte = 0
+        if (formActionLen > 0) {
+            actLen = webResolveUrl(urlBuf, urlLen, formActionBuf, formActionLen, redirBuf, URL_MAX)
+        }
+        if (actLen == 0) {
+            actLen = appendBufBytes(redirBuf, 0, urlBuf, urlLen, URL_MAX)
+        }
+        val built: ubyte = webBuildSearchUrl(
+            redirBuf, actLen, formParamBuf, formParamLen, editBuf, editLen, hrefBuf, URL_MAX
+        )
+        if (built > 0) navigateToUrl(hrefBuf, built)
+        return
     }
-    urlBuf[k] = 0
-    urlLen = k
-    fetchCurrentUrl()
+    val normLen: ubyte = webNormalizeUrl(editBuf, editLen, URL_MAX)
+    if (normLen > 0) navigateToUrl(editBuf, normLen)
 }
 
 private noinline fun handleEditKey(ch: ubyte): bool {
-    if (ch == GuiKey.ESC) {
-        editingUrl = false
-        updateDoneStatus()
-        return true
-    }
-    if (ch == GuiKey.RETURN) {
-        submitEditUrl()
-        return false
-    }
-    if (ch == GuiKey.LEFT && editPos > 0) {
-        editPos--
-        return true
-    }
-    if (ch == GuiKey.RIGHT && editPos < editLen) {
-        editPos++
-        return true
-    }
-    if (ch == GuiKey.HOME) {
-        editPos = 0
-        return true
-    }
+    if (ch == GuiKey.ESC) { editMode = EDIT_NONE; updateDoneStatus(); return true }
+    if (ch == GuiKey.RETURN) { submitEditor(); return false }
+    if (ch == GuiKey.LEFT && editPos > 0) { editPos--; return true }
+    if (ch == GuiKey.RIGHT && editPos < editLen) { editPos++; return true }
+    if (ch == GuiKey.HOME) { editPos = 0; return true }
     if (ch == GuiKey.BACKSPACE && editPos > 0) {
         var i: ubyte = editPos - 1
-        while (i + 1 < editLen) {
-            editBuf[i] = editBuf[i + 1]
-            i++
-        }
-        editLen--
-        editPos--
-        editBuf[editLen] = 0
+        while (i + 1 < editLen) { editBuf[i] = editBuf[i + 1]; i++ }
+        editLen--; editPos--; editBuf[editLen] = 0
         return true
     }
     if (ch >= 0x20 && ch <= 0x7e && editLen < URL_MAX) {
         var i: ubyte = editLen
-        while (i > editPos) {
-            editBuf[i] = editBuf[i - 1]
-            i--
-        }
+        while (i > editPos) { editBuf[i] = editBuf[i - 1]; i-- }
         editBuf[editPos] = ch
-        editLen++
-        editPos++
-        editBuf[editLen] = 0
+        editLen++; editPos++; editBuf[editLen] = 0
         return true
     }
     return false
@@ -1049,138 +1273,119 @@ private noinline fun handleEditKey(ch: ubyte): bool {
 private noinline fun scrollBy(delta: word): bool {
     if (lineCount <= VISIBLE_LINES) return false
     val maxScroll: ubyte = lineCount - VISIBLE_LINES
-    var next: word = scrollBar.scrollPos.toWord() + delta
+    var next: word = scrollPos.toWord() + delta
     if (next < 0) next = 0
     if (next > maxScroll.toWord()) next = maxScroll.toWord()
-    if (next.toUbyte() == scrollBar.scrollPos) return false
-    scrollBar.scrollPos = next.toUbyte()
+    if (next.toUbyte() == scrollPos) return false
+    scrollPos = next.toUbyte()
     return true
 }
 
-private noinline fun openPreset(url: string) {
-    setUrlStr(url)
+private noinline fun openPresetIdx(idx: ubyte) {
+    val len: ubyte = setPresetUrl(redirBuf, idx)
+    navigateToUrl(redirBuf, len)
+}
+
+private noinline fun goBack() {
+    if (!popHistoryToUrl()) {
+        setStatusStr(a"No previous page")
+        redraw()
+        return
+    }
     fetchCurrentUrl()
 }
 
 private noinline fun handleEvent(ev: GuiEvent^) {
-    // Menu & close
-    if (ev.isMenu(4) || ev.isClose()) {
+    if (ev.type == GuiEventType.MENU_ACTION) {
+        val m: ubyte = ev.y
+        if (m == 6) { closeChannel2(); win.close() }
+        else if (m == 1) enterEditUrl()
+        else if (m == 2) enterEditSearch()
+        else if (m == 3) goBack()
+        else if (m == 4) fetchCurrentUrl()
+        else if (m == 5) { if (!isWelcomePage) pushHistory(); loadBuiltInWelcome(); redraw() }
+        else if (m >= 10 && m <= 14) openPresetIdx(m - 10)
+        else if (m >= 20 && m <= 22) switchViewMode(m - 20)
+        else if (m == 23) focusNextLink(1)
+        return
+    }
+    if (ev.isClose()) {
+        closeChannel2()
         win.close()
         return
     }
-    if (ev.isMenu(1)) { enterEditUrl(); return }
-    if (ev.isMenu(2)) { fetchCurrentUrl(); return }
-    if (ev.isMenu(3)) { loadBuiltInWelcome(); redraw(); return }
 
-    // Sites menu presets
-    if (ev.isMenu(10)) { openPreset(a"http://example.com"); return }
-    if (ev.isMenu(11)) { openPreset(a"http://68k.news"); return }
-    if (ev.isMenu(12)) { openPreset(a"http://frogfind.com"); return }
-    if (ev.isMenu(13)) { openPreset(a"https://text.npr.org"); return }
-    if (ev.isMenu(14)) { openPreset(a"https://lite.duckduckgo.com/lite/"); return }
-
-    // Mode menu
-    if (ev.isMenu(20)) {
-        useDirectGet = false
-        setStatusStr(a"Mode: Meatloaf Full HTTP (SA 2)")
-        redraw()
-        return
-    }
-    if (ev.isMenu(21)) {
-        useDirectGet = true
-        setStatusStr(a"Mode: Direct GET (SA 0)")
-        redraw()
-        return
-    }
-
-    // Keyboard
     if (ev.isKeyDown()) {
         val ch: ubyte = ev.keyChar()
-        if (editingUrl) {
+        if (editMode != EDIT_NONE) {
             if (handleEditKey(ch)) redraw()
             return
         }
-        if (ch == GuiKey.F1) {
-            enterEditUrl()
-        } else if (ch == GuiKey.F5) {
-            fetchCurrentUrl()
-        } else if (ch == GuiKey.UP) {
-            if (scrollBy(-1)) redraw()
-        } else if (ch == GuiKey.DOWN) {
-            if (scrollBy(1)) redraw()
-        } else if (ch == GuiKey.RIGHT || ch == a' ') {
-            if (scrollBy((VISIBLE_LINES - 1).toWord())) redraw()
-        } else if (ch == GuiKey.LEFT || ch == a'b' || ch == a'B') {
-            if (scrollBy(0 - (VISIBLE_LINES - 1).toWord())) redraw()
-        } else if (ch == GuiKey.HOME) {
-            if (scrollBar.scrollPos != 0) {
-                scrollBar.scrollPos = 0
-                redraw()
-            }
-        }
+        if (ch == GuiKey.F1) enterEditUrl()
+        else if (ch == GuiKey.F3 || ch == a'n' || ch == a'N') focusNextLink(1)
+        else if (ch == a'p' || ch == a'P') focusNextLink(-1)
+        else if (ch == GuiKey.F5) fetchCurrentUrl()
+        else if (ch == a'/') enterEditSearch()
+        else if (ch == GuiKey.BACKSPACE) goBack()
+        else if (ch == GuiKey.RETURN) { if (focusedLink != WEB_LINK_NONE) followLink(focusedLink) }
+        else if (ch == a'l' || ch == a'L') switchViewMode(if (viewMode == VIEW_LINKS) VIEW_READER else VIEW_LINKS)
+        else if (ch == GuiKey.UP) { if (scrollBy(-1)) redraw() }
+        else if (ch == GuiKey.DOWN) { if (scrollBy(1)) redraw() }
+        else if (ch == GuiKey.RIGHT || ch == a' ') { if (scrollBy((VISIBLE_LINES - 1).toWord())) redraw() }
+        else if (ch == GuiKey.LEFT || ch == a'b' || ch == a'B') { if (scrollBy(0 - (VISIBLE_LINES - 1).toWord())) redraw() }
+        else if (ch == GuiKey.HOME && scrollPos != 0) { scrollPos = 0; redraw() }
         return
     }
 
-    // Mouse
     if (ev.isMouseDown()) {
         if (ev.y < 15) {
-            if (ev.x >= GO_BTN_X) {
-                if (editingUrl) submitEditUrl() else fetchCurrentUrl()
-            } else if (!editingUrl) {
-                enterEditUrl()
-            }
+            if (ev.x < URL_BOX_X) goBack()
+            else if (ev.x >= GO_BTN_X) { if (editMode != EDIT_NONE) submitEditor() else fetchCurrentUrl() }
+            else if (editMode == EDIT_NONE) enterEditUrl()
             return
         }
-        if (editingUrl) {
-            editingUrl = false
+        if (editMode != EDIT_NONE) {
+            editMode = EDIT_NONE
             updateDoneStatus()
             redraw()
             return
         }
-        if (scrollBar.onEvent(ev)) {
-            redraw()
+        // Scrollbar click
+        if (ev.x >= SB_X && ev.y >= SB_Y && ev.y < SB_Y + SB_H) {
+            var delta: word = 0
+            if (ev.y < SB_Y + 10) delta = -1
+            else if (ev.y >= SB_Y + SB_H - 10) delta = 1
+            else if (ev.y < SB_Y + 66) delta = 0 - (VISIBLE_LINES - 1).toWord()
+            else delta = (VISIBLE_LINES - 1).toWord()
+            if (scrollBy(delta)) redraw()
             return
         }
-        // Track click on ScrollBar -> Page Up / Page Down
-        if (ev.x >= scrollBar.x && ev.x < scrollBar.x + 10 &&
-            ev.y >= scrollBar.y + 10 && ev.y < scrollBar.y + scrollBar.h - 10
-        ) {
-            val midY: ubyte = scrollBar.y + (scrollBar.h ushr 1)
-            val delta: word = if (ev.y < midY) 0 - (VISIBLE_LINES - 1).toWord() else (VISIBLE_LINES - 1).toWord()
-            if (scrollBy(delta)) redraw()
-        }
+        val hit: ubyte = hitTestLink(ev.x, ev.y)
+        if (hit != WEB_LINK_NONE) followLink(hit)
     }
 }
 
 fun main() {
-    win.open(
+    win.openColors(
         col = WIN_COL,
         row = WIN_ROW,
         wCols = WIN_W_COLS,
         hRows = WIN_H_ROWS,
         title = a"Web",
-        fgBg = PAL_WHITE,
-        chrome = PAL_WHITE
+        lead = GuiColor.BLACK,
+        bg = GuiColor.WHITE,
+        chromeLead = GuiColor.WHITE,
+        chromeBg = GuiColor.BLUE
     )
-    win.menuBar {
-        menu(a"File") {
-            item(1, a"Open URL (F1)")
-            item(2, a"Reload (F5)")
-            item(3, a"Welcome")
-            item(4, a"Close")
-        }
-        menu(a"Sites") {
-            item(10, a"example.com")
-            item(11, a"68k.news")
-            item(12, a"frogfind.com")
-            item(13, a"text.npr.org")
-            item(14, a"DuckDuckGo Lite")
-        }
-        menu(a"Mode") {
-            item(20, a"Full HTTP (SA 2)")
-            item(21, a"Direct GET (SA 0)")
-        }
+    // Install menu bar directly from wire-format blob (saves ~1 KiB vs MenuBarBuilder!)
+    sysGuiBatchLock()
+    var mi: ubyte = 0
+    while (mi < 185) {
+        guiSysBatchBuf[mi.toUword()] = WEB_MENU_BLOB[mi]
+        mi++
     }
+    sysGuiSetMenu(win.id, 185)
+    sysGuiBatchUnlock()
 
     val bd: ubyte = guiBootDevice
     iecDevice = if (bd >= 8 && bd <= 30) bd else 8
@@ -1191,6 +1396,7 @@ fun main() {
     win.eventLoop {
         handleEvent(this)
     }
+    closeChannel2()
     sysExit()
     while (true) {}
 }
