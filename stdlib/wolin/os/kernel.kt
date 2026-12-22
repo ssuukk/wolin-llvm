@@ -245,6 +245,21 @@ internal noinline fun osEnqueueReady(tid: ubyte) {
     }
 }
 
+// Put a preempted task back at the head of its priority queue so a higher-prio
+// wakeup (e.g. 50 Hz input task) resumes it after the higher-prio task blocks,
+// instead of rotating to an equal-priority peer and swapping process windows.
+internal noinline fun osEnqueueReadyFront(tid: ubyte) {
+    val p: ubyte = osTcbPrio[tid]
+    osTcbState[tid] = TaskState.READY
+    val head: ubyte = osReadyHead[p]
+    osTcbNext[tid] = head
+    osReadyHead[p] = tid
+    if (head == TASK_NONE) {
+        osReadyTail[p] = tid
+        osReadyMask = osReadyMask | OS_BIT_MASK[p]
+    }
+}
+
 internal noinline fun osDequeueReady(prio: ubyte): ubyte {
     val tid: ubyte = osReadyHead[prio]
     if (tid == TASK_NONE) {
@@ -424,10 +439,16 @@ internal noinline fun osSchedule() {
     }
 
     // 2. If the outgoing task was still RUNNING (preempted or yielded), put it
-    //    at the tail of its priority queue for round-robin fairness.
+    //    at the tail only when its slice expired (round-robin fairness). If it
+    //    still has slice left it was preempted by a higher-priority wake, so
+    //    keep it at the head to resume after that task blocks.
     val prev: ubyte = osCurTask
     if (osTcbState[prev] == TaskState.RUNNING) {
-        osEnqueueReady(prev)
+        if (osSliceLeft == 0) {
+            osEnqueueReady(prev)
+        } else {
+            osEnqueueReadyFront(prev)
+        }
     }
 
     // 3. O(1) priority bitmap lookup for the next highest-priority READY task.
@@ -682,6 +703,7 @@ fun osStart() {
 }
 
 fun osYield() {
+    osSliceLeft = 0
     __osSoftSwitch()
 }
 
