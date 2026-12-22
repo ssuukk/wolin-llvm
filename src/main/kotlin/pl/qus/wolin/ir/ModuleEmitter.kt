@@ -152,6 +152,7 @@ class ModuleEmitter(
                 TypeMapper.irReturn(fn.retType ?: Types.unit),
                 params,
                 attributes = attributes,
+                section = fn.section,
             )
             val sharedSelfPair = if (fn.isSharedTraitDefault) {
                 params.first() to params.last()
@@ -202,6 +203,7 @@ class ModuleEmitter(
                     retTy,
                     params,
                     attributes = functionAttributes(fn),
+                    section = fn.section,
                 )
                 stmt.startFunction(
                     mangledPrefix, params, program.globals, fn, program.visibleGlobals, self,
@@ -707,7 +709,7 @@ class ModuleEmitter(
 
     private fun functionAttributes(fn: FunDecl): List<String> = buildList {
         if (fn.isInline) add("alwaysinline")
-        if (fn.isNoinline) add("noinline")
+        if (fn.isNoinline || fn.section != null) add("noinline")
         if (fn.isInterrupt && fn.returnAt.isEmpty()) add("interrupt")
     }
 

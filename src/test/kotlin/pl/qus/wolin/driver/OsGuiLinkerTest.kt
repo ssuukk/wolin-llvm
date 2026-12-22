@@ -193,6 +193,82 @@ class OsGuiLinkerTest {
         assertNotEquals(0, runCli(listOf("--os-gui-drv", "-o", bigPrg.toString(), bigSrc.toString())))
     }
 
+    @Test fun `--os-gui-proc emits REU ext for reu_rodata and ovl sections and enforces NOCROSSREFS`() {
+        val (dir, src) = tempSource(
+            "wolinc-gui-proc-ovl",
+            """
+            package app.ovl_link
+            import wolin.gui.*
+
+            @section(".reu_rodata")
+            const val REU_TBL: ubyte[6] = [0x57, 0x4f, 0x4c, 0x49, 0x4e, 0x21]
+
+            var sink: ubyte^0x0200
+            var addrSink: uword^0x0202
+
+            @section(".ovl0")
+            private fun ovlZeroImpl(v: ubyte): ubyte {
+                sink = v + 10
+                return sink
+            }
+
+            @section(".ovl1")
+            private fun ovlOneImpl(v: ubyte): ubyte {
+                sink = v + 20
+                return sink
+            }
+
+            fun main() {
+                addrSink = addrOf(REU_TBL)
+                val p0: ubyte = procOvlEnter(0)
+                val a: ubyte = ovlZeroImpl(1)
+                procOvlLeave(p0)
+                val p1: ubyte = procOvlEnter(1)
+                sink = ovlOneImpl(a)
+                procOvlLeave(p1)
+                while (true) {}
+            }
+            """,
+        )
+        val prg = dir.resolve("ovl_app.prg")
+        val rc = runCli(
+            listOf(
+                "--os-gui-proc", "-o", prg.toString(),
+                "stdlib/c64/reu.kt",
+                "stdlib/wolin/gui/client/overlay.kt",
+                src.toString(),
+            ),
+        )
+        assertEquals(0, rc)
+        assertTrue(prg.exists())
+        val bytes = prg.readBytes()
+        assertEquals(0x18, bytes[5].toInt() and 0xff, "flags must set GUI (0x08) | REU_EXT (0x10)")
+        val loadEnd = uwordAt(bytes, 8)
+        val memEnd = uwordAt(bytes, 10)
+        val extSize = uwordAt(bytes, 16)
+        assertTrue(loadEnd in 0x6010..0xB000, "resident loadEnd=$loadEnd must sit below $0xB000")
+        assertTrue(memEnd in 0xB100..0xC000, "memEnd=$memEnd must cover overlay window")
+        assertTrue(extSize > 6, "extSize=$extSize should hold .reu_rodata + .ovl0 + .ovl1")
+        assertEquals(2 + (loadEnd - 0x6000) + extSize, bytes.size, "PRG size == 2 + resident + extSize")
+        // First 6 bytes of REU ext must be REU_TBL ("WOLIN!")
+        val extOff = 2 + (loadEnd - 0x6000)
+        assertEquals("WOLIN!", String(bytes, extOff, 6, Charsets.US_ASCII))
+
+        // Direct cross-overlay call (.ovl0 -> .ovl1) must be rejected by NOCROSSREFS
+        val badSrc = dir.resolve("bad_cross.kt")
+        badSrc.writeText(
+            """
+            package app.ovl_bad
+            var sink: ubyte^0x0200
+            @section(".ovl1") fun target(x: ubyte): ubyte { sink = x + 1; return sink }
+            @section(".ovl0") fun caller(x: ubyte): ubyte { return target(x) }
+            fun main() { sink = caller(3); while (true) {} }
+            """.trimIndent(),
+        )
+        val badPrg = dir.resolve("bad_cross.prg")
+        assertNotEquals(0, runCli(listOf("--os-gui-proc", "-o", badPrg.toString(), badSrc.toString())))
+    }
+
     @Test fun `GUI profiles are mutually exclusive with each other and other profiles`() {
         val (dir, src) = tempSource("wolinc-gui-cli", "fun main() { }")
         val out = dir.resolve("t.prg")

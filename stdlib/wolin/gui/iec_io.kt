@@ -116,18 +116,13 @@ private noinline fun guiIecBegin() {
     }
 }
 
-// Restore Ultimate 64 turbo speed (caller still holds osLockDepth & guiIecMutex).
-private noinline fun guiIecRestoreTurbo() {
+private noinline fun guiIecEnd() {
     val sc: ubyte = guiIecSavedCtrl
     if (sc != 0xff) {
         turboControl = sc
     } else if (guiIecSavedEn != 0xff) {
         turboEnableBit = guiIecSavedEn & 0x01
     }
-}
-
-private noinline fun guiIecEnd() {
-    guiIecRestoreTurbo()
     osPreemptEnable()
     guiIecMutex.unlock()
 }
@@ -195,81 +190,13 @@ fun guiIecReadStatus(device: ubyte, dstAddr: uword, maxLen: uword): uword {
     return guiIecRead(device, GUI_IEC_CMD_CHANNEL, dstAddr, maxLen)
 }
 
-// Read up to [maxLen] (<= GUI_IEC_STAGE_SIZE) bytes from an open IEC channel
-// and stash them straight into REU at [reuDst], keeping `guiIecStage` protected
-// by `guiIecMutex` across both the IEC read and REU DMA stash.
-private noinline fun guiIecReadChunkToReu(
-    device: ubyte,
-    channel: ubyte,
-    reuDst: udword,
-    maxLen: uword
-): uword {
-    guiIecBegin()
-    val n: uword = __iecRead(device, channel, addrOf(guiIecStage), maxLen)
-    guiIecLastError = __iecLastStatus()
-    guiIecRestoreTurbo()
-    if (n > 0) {
-        swapOut(addrOf(guiIecStage), reuDst, n)
-    }
-    osPreemptEnable()
-    guiIecMutex.unlock()
-    return n
-}
-
-// Stream an already-open IEC channel directly into REU memory starting at
-// [reuDst] (up to [maxBytes]). Returns total bytes transferred.
-// Releases the IEC mutex + turbo guard between 128-byte chunks so the GUI
-// cursor and windows stay responsive during large disk/HTTP transfers.
-noinline fun guiIecReadToReu(
-    device: ubyte,
-    channel: ubyte,
-    reuDst: udword,
-    maxBytes: udword
-): udword {
-    var total: udword = 0
-    var dst: udword = reuDst
-    while (total < maxBytes) {
-        val rem: udword = maxBytes - total
-        val want: uword = if (rem > GUI_IEC_STAGE_SIZE.toUdword()) GUI_IEC_STAGE_SIZE else rem.toUword()
-        val got: uword = guiIecReadChunkToReu(device, channel, dst, want)
-        if (got > 0) {
-            dst = dst + got.toUdword()
-            total = total + got.toUdword()
-        }
-        if (guiIecLastError != IecStatus.OK || guiIecLastEof() || got == 0) {
-            break
-        }
-    }
-    return total
-}
-
-// Open a Meatloaf URL or disk file on [device]/[channel], stream its contents
-// straight into REU memory at [reuDst] (up to [maxBytes]), and close the channel.
-// Returns bytes transferred (0 on open error; inspect `guiIecLastError`).
-noinline fun guiMeatloafFetchToReu(
-    device: ubyte,
-    channel: ubyte,
-    urlAddr: uword,
-    urlLen: ubyte,
-    reuDst: udword,
-    maxBytes: udword
-): udword {
-    val err: ubyte = guiIecOpen(device, channel, urlAddr, urlLen)
-    if (err != IecStatus.OK) {
-        return 0
-    }
-    val total: udword = guiIecReadToReu(device, channel, reuDst, maxBytes)
-    guiIecClose(device, channel)
-    return total
-}
-
 // Load a standalone `--os-gui-proc` `.wproc` binary from IEC [device] (e.g.
 // device 8 1541/Meatloaf, PETSCII filename at [nameAddr]/[nameLen]) directly
 // into a newly allocated REU bank and spawn it at priority [prio].
 //
-// Zero C64 KERNAL ROM usage ($01 = $35 throughout) and zero disturbance to the
-// active $6000-$BFFF process RAM window. Returns the spawned task ID, or
-// `TASK_NONE` on error (inspect `guiIecLastError` / `osLoadLastError`).
+// Streams the 16-byte .wproc header -> bank:$6000, resident body ->
+// bank:$6010..loadEnd, and any trailing REU extension (`.reu_rodata` +
+// `.ovl0..7`) -> bank:$C000..$FF7F without touching C64 KERNAL ROM ($01 = $35).
 noinline fun osLoadGuiProcessFromIec(
     device: ubyte,
     nameAddr: uword,
@@ -282,55 +209,55 @@ noinline fun osLoadGuiProcessFromIec(
         osLoadLastError = 1
         return TASK_NONE
     }
-    val openErr: ubyte = guiIecOpen(device, GUI_IEC_LOAD_CHANNEL, nameAddr, nameLen)
-    if (openErr != IecStatus.OK) {
+    if (guiIecOpen(device, GUI_IEC_LOAD_CHANNEL, nameAddr, nameLen) != IecStatus.OK) {
         osFreeProcBank(bank)
         return TASK_NONE
     }
 
     // Read the 2-byte PRG load address ($00, $60 -> $6000).
-    var hdr: ubyte[2]
-    val hdrGot: uword = guiIecRead(device, GUI_IEC_LOAD_CHANNEL, addrOf(hdr), 2)
-    if (hdrGot < 2 || guiIecLastError != IecStatus.OK) {
-        osLoadLastError = 5
-        guiIecClose(device, GUI_IEC_LOAD_CHANNEL)
-        osFreeProcBank(bank)
-        return TASK_NONE
-    }
-    val loadAddr: uword = uword(hdr[1], hdr[0])
-    if (loadAddr != 0x6000) {
-        osLoadLastError = 4
+    val hdrGot: uword = guiIecRead(device, GUI_IEC_LOAD_CHANNEL, addrOf(guiIecStage), 2)
+    if (hdrGot < 2 || guiIecLastError != IecStatus.OK ||
+        guiIecStage[0] != 0x00 || guiIecStage[1] != 0x60
+    ) {
+        osLoadLastError = if (hdrGot < 2) 5 else 4
         guiIecClose(device, GUI_IEC_LOAD_CHANNEL)
         osFreeProcBank(bank)
         return TASK_NONE
     }
 
-    // Stream payload into REU bank:$6000..$BFFF (max 24 KiB).
+    // Single streaming loop:
+    //   1) $6000..$6010: 16-byte .wproc header (inspect loadEnd in guiIecStage)
+    //   2) $6010..loadEnd: resident image
+    //   3) $C000..$FF80: optional trailing .reu_rodata / .ovl0..7 extension
     var dstOff: uword = 0x6000
+    var limit: uword = 0x6010
     var ok: bool = true
     while (!guiIecLastEof()) {
-        val rem: uword = 0xc000 - dstOff
+        val rem: uword = limit - dstOff
         if (rem == 0) {
+            if (dstOff == 0x6010) {
+                limit = uword(guiIecStage[7], guiIecStage[6])
+                if (limit >= 0x6010 && limit <= 0xc000) continue
+            } else if (dstOff < 0xc000) {
+                dstOff = 0xc000
+                limit = 0xff80
+                continue
+            }
             osLoadLastError = 3
             ok = false
             break
         }
         val want: uword = if (rem > GUI_IEC_STAGE_SIZE) GUI_IEC_STAGE_SIZE else rem
-        val got: uword = guiIecReadChunkToReu(
-            device,
-            GUI_IEC_LOAD_CHANNEL,
-            udword(bank.toUword(), dstOff),
-            want
-        )
+        val got: uword = guiIecRead(device, GUI_IEC_LOAD_CHANNEL, addrOf(guiIecStage), want)
         if (guiIecLastError != IecStatus.OK) {
             ok = false
             break
         }
-        if (got > 0) {
-            dstOff = dstOff + got
-        } else {
-            break
-        }
+        if (got == 0) break
+        osLock()
+        osReuXfer(addrOf(guiIecStage), bank, dstOff, got, ReuCommand.STASH)
+        osUnlock()
+        dstOff = dstOff + got
     }
     guiIecClose(device, GUI_IEC_LOAD_CHANNEL)
 

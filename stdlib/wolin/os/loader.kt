@@ -27,7 +27,7 @@ private fun hdrU16(lo: ubyte): uword {
     return uword(osLoadHdr[lo + 1], osLoadHdr[lo])
 }
 
-private noinline fun reuXfer(c64Addr: uword, bank: ubyte, offset: uword, length: uword, cmd: ubyte) {
+noinline fun osReuXfer(c64Addr: uword, bank: ubyte, offset: uword, length: uword, cmd: ubyte) {
     if (length == 0) return
     asm("")
     reuAddressControl = 0x3f
@@ -59,8 +59,13 @@ private noinline fun osValidateHeader(): bool {
     if (osLoadHdr[0] != 0x57 || osLoadHdr[1] != 0x50) return false
     if (osLoadHdr[2] != 1) return false
     val flags: ubyte = osLoadHdr[3]
-    if ((flags & 0xf0) != 0) return false
-    if (osLoadHdr[14] != 0 || osLoadHdr[15] != 0) return false
+    if ((flags & 0xe0) != 0) return false
+    val extSize: uword = hdrU16(14)
+    if ((flags & 0x10) == 0) {
+        if (extSize != 0) return false
+    } else if (extSize > 0x3f80) {
+        return false
+    }
 
     val winBase: uword = __osProcWindowBase()
     val winEnd: uword = __osProcWindowEnd()
@@ -104,8 +109,8 @@ private noinline fun osSeedProcess(
     while (zpOff < zpDataSize) {
         val rem: ubyte = zpDataSize - zpOff
         val chunk: ubyte = if (rem > 32) 32 else rem
-        reuXfer(addrOf(osLoadStage), bank, zpDataLma + zpOff.toUword(), chunk.toUword(), ReuCommand.FETCH)
-        reuXfer(addrOf(osLoadStage), bank, 0x0120 + zpOff.toUword(), chunk.toUword(), ReuCommand.STASH)
+        osReuXfer(addrOf(osLoadStage), bank, zpDataLma + zpOff.toUword(), chunk.toUword(), ReuCommand.FETCH)
+        osReuXfer(addrOf(osLoadStage), bank, 0x0120 + zpOff.toUword(), chunk.toUword(), ReuCommand.STASH)
         zpOff = zpOff + chunk
     }
     // Clear window .bss/.noinit between loadEnd and memEnd.
@@ -153,7 +158,7 @@ fun osLoadProcessFromReu(bank: ubyte, prio: ubyte): ubyte {
         osUnlock()
         return TASK_NONE
     }
-    reuXfer(addrOf(osLoadHdr), bank, __osProcWindowBase(), 16, ReuCommand.FETCH)
+    osReuXfer(addrOf(osLoadHdr), bank, __osProcWindowBase(), 16, ReuCommand.FETCH)
     if (!osValidateHeader()) {
         if (claimedSlot) osProcBanks[slot] = 0
         osLoadLastError = 4

@@ -227,67 +227,17 @@ struct ScrollBar {
 
 impl ScrollBar : Widget {
     fun draw(var b: DrawBatch^) {
-        val x1: uword = this.x + 9
-        val y1: ubyte = this.y + this.h - 1
-        // Left border + top & bottom 9px arrow boxes.
-        b.line(this.x, this.y, this.x, y1, GuiDrawMode.SET)
-        b.line(this.x, this.y + 9, x1, this.y + 9, GuiDrawMode.SET)
-        b.line(this.x, y1 - 9, x1, y1 - 9, GuiDrawMode.SET)
-        // Up triangle inside top box.
-        b.line(this.x + 4, this.y + 3, this.x + 4, this.y + 3, GuiDrawMode.SET)
-        b.line(this.x + 3, this.y + 4, this.x + 5, this.y + 4, GuiDrawMode.SET)
-        b.line(this.x + 2, this.y + 5, this.x + 6, this.y + 5, GuiDrawMode.SET)
-        // Down triangle inside bottom box.
-        b.line(this.x + 2, y1 - 5, this.x + 6, y1 - 5, GuiDrawMode.SET)
-        b.line(this.x + 3, y1 - 4, this.x + 5, y1 - 4, GuiDrawMode.SET)
-        b.line(this.x + 4, y1 - 3, this.x + 4, y1 - 3, GuiDrawMode.SET)
-
-        // Proportional thumb when content overflows visible rows.
-        if (this.total > this.visible && this.h > 26) {
-            val trackH: ubyte = this.h - 22
-            var thumbH: ubyte = ((this.visible.toUword() * trackH.toUword()) / this.total.toUword()).toUbyte()
-            if (thumbH < 8) thumbH = 8
-            val maxScroll: ubyte = this.total - this.visible
-            val travel: ubyte = trackH - thumbH
-            val thumbOff: ubyte = if (maxScroll > 0) {
-                ((this.scrollPos.toUword() * travel.toUword()) / maxScroll.toUword()).toUbyte()
-            } else {
-                0
-            }
-            b.fillRect(this.x + 2, this.y + 11 + thumbOff, 6, thumbH, GuiDrawMode.SET)
-        }
+        b.scrollBar(this.x, this.y, this.h, this.total, this.visible, this.scrollPos)
     }
 
     fun onEvent(ev: GuiEvent^): bool {
         if (ev.type != GuiEventType.MOUSE_DOWN) return false
-        if (this.total <= this.visible) return false
-        if (guiHitRect(ev, this.x, this.y, 10, 10) && this.scrollPos > 0) {
-            this.scrollPos--
-            return true
-        }
-        val maxScroll: ubyte = this.total - this.visible
-        if (guiHitRect(ev, this.x, this.y + this.h - 10, 10, 10) && this.scrollPos < maxScroll) {
-            this.scrollPos++
-            return true
-        }
-        if (guiHitRect(ev, this.x, this.y + 10, 10, this.h - 20)) {
-            val midY: ubyte = this.y + (this.h ushr 1)
-            val pageStep: ubyte = if (this.visible > 1) this.visible - 1 else 1
-            if (ev.y < midY) {
-                val next: ubyte = if (this.scrollPos > pageStep) this.scrollPos - pageStep else 0
-                if (next != this.scrollPos) {
-                    this.scrollPos = next
-                    return true
-                }
-            } else {
-                val next: ubyte = if (this.scrollPos + pageStep < maxScroll) this.scrollPos + pageStep else maxScroll
-                if (next != this.scrollPos) {
-                    this.scrollPos = next
-                    return true
-                }
-            }
-        }
-        return false
+        val next: ubyte = guiScrollBarClick(
+            ev.x, ev.y, this.x, this.y, this.h, this.total, this.visible, this.scrollPos
+        )
+        if (next == this.scrollPos) return false
+        this.scrollPos = next
+        return true
     }
 }
 

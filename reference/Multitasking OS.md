@@ -144,9 +144,11 @@ full `$0002-$008F` region to LLVM-MOS and `$0090-$00FA` to the C64 KERNAL.
   screen/bitmap/sprites are owned by the resident OS (`$C000/$E000`) and are
   **never** part of the swapped process window; see the `wolin.gui` section
   below.
-- **`.wproc` file format:** 2-byte load address `$6000` followed by the
-  16-byte header at `$6000` and code at `$6010`. Process images do not re-bank
-  `$01` and discard the C64 lowercase-constructor `.init.250`.
+- **`.wproc` file format:** 2-byte load address `$6000`, followed by the
+  16-byte header at `$6000` and resident image bytes up to `loadEnd`, optionally
+  followed immediately by `reuExtSize` trailing REU extension bytes (`.reu_rodata`
+  + `.ovl0`–`.ovl7`) loaded into `procBank:$C000..$FF7F`. Process images do not
+  re-bank `$01` and discard the C64 lowercase-constructor `.init.250`.
 
 #### `.wproc` header (`$6000`, 16 bytes)
 
@@ -154,18 +156,19 @@ full `$0002-$008F` region to LLVM-MOS and `$0090-$00FA` to the C64 KERNAL.
 |---|---|---|---|
 | `$6000` | 2 | `magic` | `'W'`, `'P'` (`0x57, 0x50`) |
 | `$6002` | 1 | `abiVersion` | `1` |
-| `$6003` | 1 | `flags` | bit 3 (`0x08`) GUI process (`$6000-$BFFF`) |
+| `$6003` | 1 | `flags` | bit 3 (`0x08`) GUI process (`$6000-$BFFF`); bit 4 (`0x10`) REU extension present at `procBank:$C000` |
 | `$6004` | 2 | `entryAddr` | task entry (`_start`, `$6010`) |
-| `$6006` | 2 | `loadEnd` | end of file-backed image bytes |
-| `$6008` | 2 | `memEnd` | end of process memory, rounded to 256 B |
+| `$6006` | 2 | `loadEnd` | end of resident file-backed image bytes (`$6010..$C000`) |
+| `$6008` | 2 | `memEnd` | end of swapped process window, rounded to 256 B (`ALIGN($B000 + maxOvlSize, 256)` when overlays are used) |
 | `$600A` | 2 | `zpDataLma` | load address of `.zp.data` initializers |
 | `$600C` | 1 | `zpDataSize` | `.zp.data` size (`0..122`) |
 | `$600D` | 1 | `zpBssSize` | `.zp.bss` size |
-| `$600E` | 2 | `reserved` | must be `0` |
+| `$600E` | 2 | `reuExtSize` | byte length of trailing `.reu_rodata` + `.ovl0`–`.ovl7` payload (`0..16256`; must be `0` when `flags` bit 4 is clear) |
 
 Loader validation uses the linker-provided `__osProcWindowBase` (`$6000`),
 `__osProcWindowEnd` (`$C000`), `__osProcZpSize()` (`122`), and
-`__osProcMinBank()` (`5`): `entryAddr >= $6010`;
+`__osProcMinBank()` (`5`): `(flags & 0xe0) == 0`; if `(flags & 0x10) == 0`
+then `reuExtSize == 0`, else `reuExtSize <= $3F80`; `entryAddr >= $6010`;
 `$6010 <= loadEnd <= memEnd <= $C000`; `entryAddr < memEnd`;
 `zpDataSize + zpBssSize <= 122`; if `zpDataSize > 0`,
 `$6010 <= zpDataLma` and `zpDataLma + zpDataSize <= loadEnd`.
@@ -278,19 +281,24 @@ no `$0314` vector, and no KERNAL `LOAD`/`CHROUT`.
   snapshot syscalls, and no-KERNAL IEC service (`wolin.gui.iec_io`).
 - **Display Server (`gui_server.wproc`, REU Bank 5, `$6000-$BFFF`, `prio 5`):**
   standalone `.wproc` owning window table/z-order, 8×8 cell-snapped windows,
-  title bars/close gadgets, Top Menu Bar + dropdowns, resident 864-byte
-  proportional/monospace font, 2D draw-batch engine, zero-copy REU→VIC span
-  compositor, the server-owned `W -> Task Info` popup (auto-refreshes every
-  3 s), and the `W -> Launcher` popup. Communicates with the microkernel via
+  title bars/close gadgets, Top Menu Bar (`Wolin` menu, app menus, right-aligned
+  `Win` open-window switcher menu, and live `MM:SS` uptime clock), global
+  Alt-Tab window cycling (`C= + Space` / `Ctrl + Space` forward, add `Shift`
+  for reverse), REU-backed UTF-8 font rendering, 2D draw-batch engine, and
+  zero-copy REU→VIC span compositor. Communicates with the microkernel via
   synchronous RPC (`$02C4-$02CB` header + `$0300-$04FF` staging buffer) and
   server syscalls `$0948-$0951`.
 - **GUI apps (`.wproc`, REU Banks 6+, `prio 1..3`):** linked with
   `--os-gui-proc` at `$6000`, block in `guiWaitEvent(ev, timeout)` loops, and
   use the client toolkit in `stdlib/wolin/gui/client/` (`GuiWindow`,
   `DrawBatch`, `MenuBarBuilder`, `Label`, `Button`, `CheckBox`, `TextBox`,
-  `ListView`, `Canvas`). `TextBox` supports cursor `LEFT`/`RIGHT`, mid-string
-  insert, and `BACKSPACE`; Wolin `a"..."` ASCII literals, receiver lambdas,
-  and named-field struct constructors are used throughout.
+  `ListView`, `ScrollBar`, `Canvas`). Vertical scrollbars share the server-side
+  `GuiDrawOp.DRAW_SCROLLBAR` (`8`) primitive via `DrawBatch.scrollBar(...)` and
+  `guiScrollBarClick(...)` (8-byte batch op rendering a 10 px Classic Mac
+  scrollbar with pixel arrows, 50% dither track, and proportional thumb).
+  `TextBox` supports cursor `LEFT`/`RIGHT`, mid-string insert, and `BACKSPACE`;
+  Wolin `a"..."` ASCII literals, receiver lambdas, and named-field struct
+  constructors are used throughout.
 - **VIC Bank 3 hires (`$C000-$FFFF`):** screen matrix `$C000-$C3FF` (40×25
   fg/bg cells), sprites `$C400-$C7FF`, bitmap `$E000-$FF3F`, vectors
   `$FFFA-$FFFF`; VIC Bank 3 is outside every `.wproc` window, so process swaps
@@ -352,12 +360,13 @@ Banks 2..4   12 x 16 KiB window surfaces:
                +$0000  client bitmap (cell-row layout)
                +$2000  client color cells
                +$2400  per-window menu data
-Bank 5       gui_server.wproc ($6000-$BFFF)
+Bank 5       gui_server.wproc ($6000-$BFFF resident + $C000+ code overlays)
 Banks 6+     user GUI .wproc apps (64 KiB bank per app):
                +$0120..+$0199  (   122 B)  process ZP mirror ($0080-$00F9)
                +$0200..+$5FFF  (24,064 B)  private REU buffer Region A (23.5 KiB)
-               +$6000..+$BFFF  (24,576 B)  swapped .wproc window (code + data + .bss)
-               +$C000..+$FF7F  (16,256 B)  private REU buffer Region B (15.9 KiB)
+               +$6000..+$BFFF  (24,576 B)  swapped .wproc window (resident + $B000-$BFFF overlay slot)
+               +$C000..+$FF7F  (16,256 B)  optional static REU ext (.reu_rodata + .ovl0-.ovl7)
+                                           followed by private REU buffer Region B
 ```
 
 #### Large App Buffers in Process REU (`stdlib/wolin/gui/client/reu_buf.kt`)
@@ -367,23 +376,27 @@ and conflicts with OS bank ownership). Instead, link `stdlib/c64/reu.kt` and
 `stdlib/wolin/gui/client/reu_buf.kt` (linked by default in
 `examples/gui_os/build.sh`) to use the **~39.4 KiB (`40,320 B`) of private,
 automatically reclaimed REU RAM** already inside every app's own 64 KiB bank
-(`+$0200..+$5FFF` and `+$C000..+$FF7F`). Keeping large buffers out of `.bss`
-both relieves the 24 KiB `$6000-$BFFF` window limit and speeds up context
-switches (`__proc_mem_end` stays smaller):
+(`+$0200..+$5FFF` and `+$C000..+$FF7F`). When the `.wproc` header advertises a
+static REU extension (`flags` bit 4 + `$600E–$600F`), `procReuInitBank()` /
+`procReuEnsureInit()` automatically start Region B at `$C000 + reuExtSize`, so
+runtime allocations never clobber `.reu_rodata` or code overlays. Keeping large
+buffers out of `.bss` both relieves the `$6000-$BFFF` window limit and speeds
+up context switches (`__proc_mem_end` stays smaller):
 
 - **`procReuAlloc(bytes)` / `procReuFreeBytes()`** — zero-config bump allocator
   across Regions A & B (auto-detects the app's own bank via
   `sysGuiTaskInfo(sysCurrentTask()).hi`, falling back to Bank 2 in standalone
   VICE tests).
-- **`ReuByteBuf`** — large linear byte buffer backed by a shared 4×128 B
-  (`512 B` `.bss`) write-back cache (`ensureAlloc`, `get`, `set`, `append`,
+- **`ReuByteBuf`** — large linear byte buffer backed by a shared 4×64 B
+  (`256 B` `.bss`) write-back cache (`ensureAlloc`, `get`, `set`, `append`,
   `readSlice`, `writeSlice`, `appendSlice`, `insertGap`, `deleteRange`,
-  `fillRange`). Used by `text_doc.kt` (`app_write`: 12 KiB text + 12 KiB attrs
+  `fillRange`). Used by `text_doc.kt` (`app_write`: 10 KiB text + 10 KiB attrs
   + 2 KiB clipboard) and `web_doc.kt` (`app_web`: 16 KiB rendered document).
 - **`ReuSlotTable`** — fixed-stride record store with `0 B` persistent cache
-  (`ensureAlloc`, `readSlot`, `writeSlot`), ideal for URL history (`app_web`:
-  16 × 128 B slots), directory caches (`app_files` / `iec_dir.kt`: 240 × 64 B
-  entries), or undo snapshots.
+  (`ensureAlloc`, `readSlot`, `writeSlot`), ideal for wrapped-line indices
+  (`app_write` / `text_doc.kt`: 200 × 5 B; `app_web`: 250 × 4 B), URL history
+  (`app_web`: 16 × 128 B slots), directory caches (`app_files` / `iec_dir.kt`:
+  240 × 64 B entries), or undo snapshots.
 
 ```kotlin
 @section(".bss") var doc: ReuByteBuf
@@ -392,6 +405,68 @@ switches (`__proc_mem_end` stays smaller):
 fun initBuffers() {
     doc.ensureAlloc(16384)       // 16 KiB in process REU bank (0 B .bss!)
     hist.ensureAlloc(16, 128)    // 16 x 128 B records in process REU bank
+}
+```
+
+#### Static `.reu_rodata` Tables & Per-Process Code Overlays (`stdlib/wolin/gui/client/overlay.kt`)
+
+Large `--os-gui-proc` binaries (`gui_server`, `app_write`, `app_web`) can scale
+well past the 24 KiB C64 RAM window by placing read-only tables in
+`.reu_rodata` and up to **8 mutually exclusive code overlays (`.ovl0`–`.ovl7`)**
+in the process's own REU bank (`+$C000..+$FF7F`, 16,256 B combined):
+
+- **Static `.reu_rodata` tables:** Tag a `const val` array with
+  `@section(".reu_rodata")`. The linker (`c64-gui-proc.ld`) places it at
+  `procBank:$C000+` so `addrOf(TBL)` is its exact 16-bit REU offset within
+  `procReuBank`; read it on demand via `procReuRead(addrOf(TBL), dstAddr, len)`
+  (never index it directly from C64 RAM, where `$C000` is VIC screen memory).
+- **Code overlays (`.ovl0`–`.ovl7`):** Tag cold functions and overlay-private
+  `const val` tables with `@section(".ovlN")` (`N` = `0..7`). The compiler
+  automatically marks `@section` functions `noinline` so LTO never pulls them
+  into resident `.text`.
+  - All 8 overlays share the 4 KiB C64 RAM window at `__ovl_win_base` (default
+    `$B000–$BFFF`, overridable via `--defsym __ovl_win_base_param=...`), using
+    distinct 24-bit LLD `MEMORY` origins (`__ovl_win_base + 0x010000` ..
+    `+ 0x080000`) so 6502 16-bit relocations resolve to `$B000+` while `ld.lld`
+    packs them contiguously after `.reu_rodata` in one single LTO link.
+  - `NOCROSSREFS(.ovl0 ... .ovl7)` rejects accidental direct cross-overlay
+    calls at link time; cross-overlay calls go through resident wrappers.
+  - When overlays are empty, `__reu_ext_size == 0` and the `.wproc` image is
+    byte-for-byte identical to a plain process image.
+- **Runtime API (`stdlib/wolin/gui/client/overlay.kt`, 3 B `.bss`):**
+  Link `stdlib/c64/reu.kt` and `stdlib/wolin/gui/client/overlay.kt` (driver
+  intrinsics `__ovlWinBase`, `__ovlReuOff`, `__ovlSize` are emitted only when
+  `overlay.kt` is linked):
+  - `procOvlEnter(id: ubyte): ubyte` — pages overlay `id` (`0..7`) from
+    `ovlBank:__ovlN_reu_off` into `$B000` via an IRQ-masked REU `FETCH` if not
+    already loaded, and returns the caller's active overlay ID (`0xFF` for
+    resident).
+  - `procOvlLeave(prev: ubyte)` — restores overlay `prev` if unwinding into an
+    outer overlay (enabling arbitrary nested `resident → .ovlA → resident → .ovlB`
+    calls); when returning to resident (`prev == 0xFF`), keeps the loaded
+    overlay cached in `$B000` so repeat calls hit with **zero REU DMA**.
+  - **Preemption safety:** Because `c64-gui-proc.ld` sets
+    `__proc_mem_end = ALIGN($B000 + maxOvlSize, 256)`, `OsSwitchRuntime`
+    automatically preserves and restores the currently mapped overlay bytes in
+    `$B000..` on every 50 Hz task switch with zero kernel switcher changes.
+  - **Loaders:** `osLoadGuiProcessFromIec` (`iec_io.kt`), `boot.kt` (staging
+    `GUI_SERVER` at `$2000`), and `examples/gui_os/build.sh` (`gui_os.reu`)
+    all stream resident bytes to `bank:$6000` and trailing `reuExtSize` bytes
+    to `bank:$C000`.
+
+```kotlin
+@section(".reu_rodata")
+private const val MENU_BLOB: ubyte[174] = [ /* loaded once at startup via procReuRead */ ]
+
+@section(".ovl0")
+private fun saveDocumentOvl(name: ubyte[], len: ubyte) {
+    // Runs at $B000; full access to resident globals, .bss, and resident functions
+}
+
+private noinline fun saveDocument(name: ubyte[], len: ubyte) {
+    val prev: ubyte = procOvlEnter(0)
+    defer { procOvlLeave(prev) }
+    saveDocumentOvl(name, len)
 }
 ```
 

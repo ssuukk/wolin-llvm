@@ -50,8 +50,8 @@ private const val VISIBLE_LINES: ubyte = 13
 private const val MAX_LINES: ubyte = 250
 private const val STATUS_Y: ubyte = 147
 
-// Scrollbar geometry
-private const val SB_X: uword = 261
+// Scrollbar geometry (10px wide, flush with right window border at x=271)
+private const val SB_X: uword = 262
 private const val SB_Y: ubyte = 15
 private const val SB_H: ubyte = 133
 
@@ -81,7 +81,8 @@ private const val MAX_VIS_LINKS: ubyte = 16
 
 private const val POW10: uword[5] = [10000, 1000, 100, 10, 1]
 
-// Packed selector tags for `sendScopedBlockCmd`: [len, ascii...] terminated by 0
+// Packed selector tags for `sendScopedBlockCmd`: [len, ascii...] terminated by 0 (lives in .ovl0!)
+@section(".ovl0")
 private const val BLK_SEL_TAGS: ubyte[23] = [
     2, 0x68, 0x31,       // h1
     2, 0x68, 0x32,       // h2
@@ -93,8 +94,9 @@ private const val BLK_SEL_TAGS: ubyte[23] = [
     0
 ]
 
-// Wire-format menu bar blob for `sysGuiSetMenu` (eliminates ~1 KiB of MenuBarBuilder code!):
+// Wire-format menu bar blob for `sysGuiSetMenu` (stored in process REU .reu_rodata!):
 //   [menuCount, titleLen, title..., itemCount, (id, labelLen, label...)...]
+@section(".reu_rodata")
 private const val WEB_MENU_BLOB: ubyte[185] = [
     3,
     4, 0x46,0x69,0x6c,0x65, 6,                                          // "File" (6 items)
@@ -311,7 +313,12 @@ private noinline fun popHistoryToUrl(): bool {
     return true
 }
 
-// --- Proportional word-wrapping layout engine ---
+// --- Proportional word-wrapping layout (Overlay 3) & rendering (Overlay 2) ---
+
+private const val OVL_NET: ubyte = 0
+private const val OVL_NAV: ubyte = 1
+private const val OVL_DRAW: ubyte = 2
+private const val OVL_LAYOUT: ubyte = 3
 
 private noinline fun utf8Step(b0: ubyte): ubyte {
     if ((b0 & 0x80) == 0) return 1
@@ -345,7 +352,8 @@ private noinline fun applyTokenFlags(flags: ubyte, tok: ubyte): ubyte {
     return flags
 }
 
-private noinline fun writeLineRec(idx: ubyte, start: uword, len: ubyte, flags: ubyte) {
+@section(".ovl3")
+private fun writeLineRec(idx: ubyte, start: uword, len: ubyte, flags: ubyte) {
     lineRec[0] = start.lo
     lineRec[1] = start.hi
     lineRec[2] = len
@@ -353,7 +361,8 @@ private noinline fun writeLineRec(idx: ubyte, start: uword, len: ubyte, flags: u
     lineTable.writeSlot(idx, lineRec, 4)
 }
 
-private noinline fun layoutDocument() {
+@section(".ovl3")
+private fun layoutDocumentOvl() {
     lineTable.ensureAlloc(MAX_LINES, 4)
     lineCount = 0
     var pos: uword = 0
@@ -434,15 +443,23 @@ private noinline fun layoutDocument() {
     }
 }
 
-// --- Rendering & on-screen hitbox capture ---
+private noinline fun layoutDocument() {
+    val prev: ubyte = procOvlEnter(OVL_LAYOUT)
+    defer { procOvlLeave(prev) }
+    layoutDocumentOvl()
+}
+
+// --- Rendering & on-screen hitbox capture (Overlay 2) ---
 
 // Helper replacing `DrawBatch.text` (370 B) with single `textBytes` path.
-private noinline fun drawStr(var b: DrawBatch^, x: uword, y: ubyte, s: string, style: ubyte) {
+@section(".ovl2")
+private fun drawStr(var b: DrawBatch^, x: uword, y: ubyte, s: string, style: ubyte) {
     val n: ubyte = setBufStr(runBuf, s, 60)
     b.textBytes(x, y, runBuf, 0, n, style)
 }
 
-private noinline fun drawUrlBar(var b: DrawBatch^) {
+@section(".ovl2")
+private fun drawUrlBar(var b: DrawBatch^) {
     b.line(1, 15, WIN_W_PX - 2, 15, GuiDrawMode.SET)
     b.box(BACK_BTN_X, 1, BACK_BTN_W, 13, if (histCount > 0) GuiBoxStyle.RAISED else GuiBoxStyle.SINGLE)
     drawStr(b, BACK_BTN_X + 5, 4, a"<", if (histCount > 0) FontStyle.BOLD else FontStyle.NORMAL)
@@ -480,7 +497,8 @@ private noinline fun drawUrlBar(var b: DrawBatch^) {
     drawStr(b, gx, 4, gl, FontStyle.BOLD)
 }
 
-private noinline fun flushRun(var b: DrawBatch^) {
+@section(".ovl2")
+private fun flushRun(var b: DrawBatch^) {
     if (runLen == 0) return
     var st: ubyte = runStyle
     if (runLink != WEB_LINK_NONE) {
@@ -504,7 +522,8 @@ private noinline fun flushRun(var b: DrawBatch^) {
     runW = 0
 }
 
-private noinline fun drawDocLine(var b: DrawBatch^, idx: ubyte, ry: ubyte) {
+@section(".ovl2")
+private fun drawDocLine(var b: DrawBatch^, idx: ubyte, ry: ubyte) {
     lineTable.readSlot(idx, lineRec, 4)
     val start: uword = uword(lineRec[1], lineRec[0])
     val len: ubyte = lineRec[2]
@@ -557,29 +576,8 @@ private noinline fun drawDocLine(var b: DrawBatch^, idx: ubyte, ry: ubyte) {
     }
 }
 
-private noinline fun drawScrollBar(var b: DrawBatch^) {
-    b.box(SB_X, SB_Y, 10, SB_H, GuiBoxStyle.SINGLE)
-    b.line(SB_X, SB_Y + 10, SB_X + 9, SB_Y + 10, GuiDrawMode.SET)
-    b.line(SB_X, SB_Y + SB_H - 10, SB_X + 9, SB_Y + SB_H - 10, GuiDrawMode.SET)
-    drawStr(b, SB_X + 2, SB_Y + 1, a"^", FontStyle.NORMAL)
-    drawStr(b, SB_X + 2, SB_Y + SB_H - 9, a"v", FontStyle.NORMAL)
-    if (lineCount > VISIBLE_LINES) {
-        val maxS: ubyte = lineCount - VISIBLE_LINES
-        var sp: ubyte = scrollPos
-        var step: ubyte = 1
-        if (maxS < 24) step = 4
-        else if (maxS < 48) step = 2
-        else if (maxS >= 96) sp = sp ushr 1
-        var ty: ubyte = SB_Y + 12
-        while (sp > 0 && ty < SB_Y + 108) {
-            ty = ty + step
-            sp--
-        }
-        b.fillRect(SB_X + 2, ty, 6, 12, GuiDrawMode.SET)
-    }
-}
-
-private noinline fun drawStatusBar(var b: DrawBatch^) {
+@section(".ovl2")
+private fun drawStatusBar(var b: DrawBatch^) {
     b.line(1, STATUS_Y, WIN_W_PX - 2, STATUS_Y, GuiDrawMode.SET)
     var visLen: ubyte = if (statusLen > 44) 44 else statusLen
     b.textBytes(6, STATUS_Y + 3, statusBuf, 0, visLen, FontStyle.NORMAL)
@@ -588,7 +586,8 @@ private noinline fun drawStatusBar(var b: DrawBatch^) {
     b.line(gx - 2, 156, gx, 154, GuiDrawMode.SET)
 }
 
-private noinline fun redraw() {
+@section(".ovl2")
+private fun redrawOvl() {
     visLinkCount = 0
     win.draw {
         clear(win.fgBg)
@@ -601,9 +600,15 @@ private noinline fun redraw() {
             drawDocLine(this, idx, VIEW_Y + (vis * LINE_H))
             vis++
         }
-        drawScrollBar(this)
+        scrollBar(SB_X, SB_Y, SB_H, lineCount, VISIBLE_LINES, scrollPos)
         drawStatusBar(this)
     }
+}
+
+private noinline fun redraw() {
+    val prev: ubyte = procOvlEnter(OVL_DRAW)
+    defer { procOvlLeave(prev) }
+    redrawOvl()
 }
 
 private noinline fun hitTestLink(clickX: uword, clickY: ubyte): ubyte {
@@ -641,42 +646,7 @@ private noinline fun scrollToLink(linkIdx: ubyte) {
     }
 }
 
-// --- Meatloaf IEC / UTF-8 HTTP + `hq` transport (zero PETSCII conversion) ---
-
-private noinline fun iecWriteCh15(s: string): ubyte {
-    sysGuiBatchLock()
-    var i: ubyte = 0
-    while (s[i] != 0 && i < 16) {
-        guiSysBatchBuf[i.toUword()] = s[i]
-        i++
-    }
-    val err: ubyte = guiIecOpWrite(iecDevice, 15, i)
-    sysGuiBatchUnlock()
-    return err
-}
-
-private noinline fun iecReadChunk(channel: ubyte, maxLen: ubyte): uword {
-    sysGuiBatchLock()
-    val r: uword = guiIecOpRead(iecDevice, channel, maxLen)
-    val got: ubyte = r.lo
-    var i: ubyte = 0
-    while (i < got && i < 64) {
-        chunkBuf[i] = guiSysBatchBuf[i.toUword()]
-        i++
-    }
-    sysGuiBatchUnlock()
-    return r
-}
-
-private noinline fun probeMeatloafUtf8() {
-    if (iecUtf8Probed) return
-    iecUtf8Probed = true
-    if (iecWriteCh15(a"X?") != 0) return
-    val r1: uword = iecReadChunk(15, 32)
-    if (r1.lo < 2 || chunkBuf[0] != a'0' || chunkBuf[1] != a'9') return
-    if (iecWriteCh15(a"UTF8:1") != 0) return
-    iecReadChunk(15, 32)
-}
+// --- Meatloaf IEC / UTF-8 HTTP + `hq` transport (Overlay 0) ---
 
 private noinline fun closeChannel2() {
     if (chan2Open) {
@@ -703,8 +673,47 @@ private noinline fun checkCancelEvents() {
     }
 }
 
+@section(".ovl0")
+private fun iecWriteCh15(s: string): ubyte {
+    sysGuiBatchLock()
+    var i: ubyte = 0
+    while (s[i] != 0 && i < 16) {
+        guiSysBatchBuf[i.toUword()] = s[i]
+        i++
+    }
+    val err: ubyte = guiIecOpWrite(iecDevice, 15, i)
+    sysGuiBatchUnlock()
+    return err
+}
+
+@section(".ovl0")
+private fun iecReadChunk(channel: ubyte, maxLen: ubyte): uword {
+    sysGuiBatchLock()
+    val r: uword = guiIecOpRead(iecDevice, channel, maxLen)
+    val got: ubyte = r.lo
+    var i: ubyte = 0
+    while (i < got && i < 64) {
+        chunkBuf[i] = guiSysBatchBuf[i.toUword()]
+        i++
+    }
+    sysGuiBatchUnlock()
+    return r
+}
+
+@section(".ovl0")
+private fun probeMeatloafUtf8() {
+    if (iecUtf8Probed) return
+    iecUtf8Probed = true
+    if (iecWriteCh15(a"X?") != 0) return
+    val r1: uword = iecReadChunk(15, 32)
+    if (r1.lo < 2 || chunkBuf[0] != a'0' || chunkBuf[1] != a'9') return
+    if (iecWriteCh15(a"UTF8:1") != 0) return
+    iecReadChunk(15, 32)
+}
+
 // Write a raw UTF-8/ASCII command + CR ($0D) to Meatloaf HTTP ch 2.
-private noinline fun mlWriteCmdBytes(src: ubyte[], len: ubyte): ubyte {
+@section(".ovl0")
+private fun mlWriteCmdBytes(src: ubyte[], len: ubyte): ubyte {
     var tries: ubyte = 0
     while (tries < 60 && !stopRequested) {
         sysGuiBatchLock()
@@ -725,12 +734,14 @@ private noinline fun mlWriteCmdBytes(src: ubyte[], len: ubyte): ubyte {
     return if (stopRequested) 3 else 1
 }
 
-private noinline fun mlWriteCmd(s: string): ubyte {
+@section(".ovl0")
+private fun mlWriteCmd(s: string): ubyte {
     val len: ubyte = setBufStr(cmdBuf, s, 78)
     return mlWriteCmdBytes(cmdBuf, len)
 }
 
-private noinline fun mlOpenUrl(src: ubyte[], len: ubyte): ubyte {
+@section(".ovl0")
+private fun mlOpenUrl(src: ubyte[], len: ubyte): ubyte {
     sysGuiBatchLock()
     var i: ubyte = 0
     while (i < len && i < 250) {
@@ -744,7 +755,8 @@ private noinline fun mlOpenUrl(src: ubyte[], len: ubyte): ubyte {
 }
 
 // Read up to 64 bytes from ch 2, retrying on busy/timeout while polling cancel events.
-private noinline fun iecReadCh2Retry(): uword {
+@section(".ovl0")
+private fun iecReadCh2Retry(): uword {
     var tries: ubyte = 0
     while (!stopRequested) {
         val r: uword = iecReadChunk(2, 64)
@@ -760,7 +772,8 @@ private noinline fun iecReadCh2Retry(): uword {
     return uword(0x30, 0)
 }
 
-private noinline fun mlReadShortVal(var dst: ubyte[], maxLen: ubyte): ubyte {
+@section(".ovl0")
+private fun mlReadShortVal(var dst: ubyte[], maxLen: ubyte): ubyte {
     var outLen: ubyte = 0
     while (!stopRequested) {
         val r: uword = iecReadCh2Retry()
@@ -782,14 +795,16 @@ private noinline fun mlReadShortVal(var dst: ubyte[], maxLen: ubyte): ubyte {
     return outLen
 }
 
-private noinline fun mlReadIntCmd(cmd: string): word {
+@section(".ovl0")
+private fun mlReadIntCmd(cmd: string): word {
     if (mlWriteCmd(cmd) != 0) return -100
     val n: ubyte = mlReadShortVal(redirBuf, 16)
     if (n == 0) return -100
     return parseSignedDec(redirBuf, n)
 }
 
-private noinline fun mlReadHeaders(wantLocation: bool): bool {
+@section(".ovl0")
+private fun mlReadHeaders(wantLocation: bool): bool {
     redirLen = 0
     redirBuf[0] = 0
     var isPlain: bool = false
@@ -830,7 +845,8 @@ private noinline fun mlReadHeaders(wantLocation: bool): bool {
 }
 
 // Stream active ch 2 view into `web_doc` (0=title, 1=tags, 2=blocks, 3=links, 4=linksOnly, 5=plain).
-private noinline fun streamCh2IntoDoc(kind: ubyte) {
+@section(".ovl0")
+private fun streamCh2IntoDoc(kind: ubyte) {
     while (!stopRequested) {
         val r: uword = iecReadCh2Retry()
         val got: ubyte = r.lo
@@ -847,14 +863,16 @@ private noinline fun streamCh2IntoDoc(kind: ubyte) {
     }
 }
 
-private noinline fun appendScopePrefix(start: ubyte, scope: ubyte): ubyte {
+@section(".ovl0")
+private fun appendScopePrefix(start: ubyte, scope: ubyte): ubyte {
     if (scope == SCOPE_ARTICLE) return appendBufStr(cmdBuf, start, a"article ", 78)
     if (scope == SCOPE_MAIN) return appendBufStr(cmdBuf, start, a"main ", 78)
     return start
 }
 
 // Dynamically build `hq[*]:tag <scope> h1,...` or `hq[*] <scope> h1,...` in `cmdBuf`.
-private noinline fun sendScopedBlockCmd(isTag: bool, scope: ubyte): ubyte {
+@section(".ovl0")
+private fun sendScopedBlockCmd(isTag: bool, scope: ubyte): ubyte {
     var p: ubyte = setBufStr(cmdBuf, if (isTag) a"hq[*]:tag " else a"hq[*] ", 78)
     var ti: ubyte = 0
     while (BLK_SEL_TAGS[ti] != 0) {
@@ -869,12 +887,19 @@ private noinline fun sendScopedBlockCmd(isTag: bool, scope: ubyte): ubyte {
     return mlWriteCmdBytes(cmdBuf, p)
 }
 
-private noinline fun setPresetUrl(var dst: ubyte[], idx: ubyte): ubyte {
+@section(".ovl1")
+private fun setPresetUrlOvl(var dst: ubyte[], idx: ubyte): ubyte {
     if (idx == 0) return setBufStr(dst, a"http://example.com", URL_MAX)
     if (idx == 1) return setBufStr(dst, a"http://68k.news", URL_MAX)
     if (idx == 2) return setBufStr(dst, a"http://frogfind.com", URL_MAX)
     if (idx == 3) return setBufStr(dst, a"https://text.npr.org", URL_MAX)
     return setBufStr(dst, a"https://lite.duckduckgo.com/lite/", URL_MAX)
+}
+
+private noinline fun setPresetUrl(var dst: ubyte[], idx: ubyte): ubyte {
+    val prev: ubyte = procOvlEnter(OVL_NAV)
+    defer { procOvlLeave(prev) }
+    return setPresetUrlOvl(dst, idx)
 }
 
 private noinline fun updateDoneStatus() {
@@ -894,7 +919,8 @@ private noinline fun updateDoneStatus() {
     statusLen = p
 }
 
-private noinline fun probeSearchForm() {
+@section(".ovl0")
+private fun probeSearchForm() {
     hasSearchForm = false
     formActionLen = 0
     formParamLen = 0
@@ -907,7 +933,8 @@ private noinline fun probeSearchForm() {
     hasSearchForm = true
 }
 
-private noinline fun extractHtmlViaHq(probeTitleAndForm: bool) {
+@section(".ovl0")
+private fun extractHtmlViaHqOvl(probeTitleAndForm: bool) {
     focusedLink = WEB_LINK_NONE
     scrollPos = 0
 
@@ -971,7 +998,14 @@ private noinline fun extractHtmlViaHq(probeTitleAndForm: bool) {
     layoutDocument()
 }
 
-private noinline fun queryLinkHref(linkIdx: ubyte): bool {
+private noinline fun extractHtmlViaHq(probeTitleAndForm: bool) {
+    val prev: ubyte = procOvlEnter(OVL_NET)
+    defer { procOvlLeave(prev) }
+    extractHtmlViaHqOvl(probeTitleAndForm)
+}
+
+@section(".ovl0")
+private fun queryLinkHrefOvl(linkIdx: ubyte): bool {
     hrefLen = 0
     hrefBuf[0] = 0
     if (linkIdx >= webLinkCount) return false
@@ -992,9 +1026,16 @@ private noinline fun queryLinkHref(linkIdx: ubyte): bool {
     return hrefLen > 0
 }
 
-// --- Built-in offline welcome page with clickable preset links ---
+private noinline fun queryLinkHref(linkIdx: ubyte): bool {
+    val prev: ubyte = procOvlEnter(OVL_NET)
+    defer { procOvlLeave(prev) }
+    return queryLinkHrefOvl(linkIdx)
+}
 
-private noinline fun appendWelcomeLink(label: string, idx: uword) {
+// --- Built-in offline welcome page with clickable preset links (Overlay 1) ---
+
+@section(".ovl1")
+private fun appendWelcomeLink(label: string, idx: uword) {
     webDocAppendStr(u"• ")
     val s: uword = webDocLen
     webDocAppendStr(label)
@@ -1002,7 +1043,8 @@ private noinline fun appendWelcomeLink(label: string, idx: uword) {
     webDocAppendTok(WEB_TOK_NL)
 }
 
-private noinline fun loadBuiltInWelcome() {
+@section(".ovl1")
+private fun loadBuiltInWelcomeOvl() {
     closeChannel2()
     isWelcomePage = true
     isPlainPage = false
@@ -1033,14 +1075,22 @@ private noinline fun loadBuiltInWelcome() {
     setStatusStr(a"Ready  (click a link or press F1)")
 }
 
-private noinline fun finishLoadErr(msg: string) {
+private noinline fun loadBuiltInWelcome() {
+    val prev: ubyte = procOvlEnter(OVL_NAV)
+    defer { procOvlLeave(prev) }
+    loadBuiltInWelcomeOvl()
+}
+
+@section(".ovl0")
+private fun finishLoadErr(msg: string) {
     closeChannel2()
     isLoading = false
     setStatusStr(msg)
     redraw()
 }
 
-private noinline fun fetchCurrentUrl() {
+@section(".ovl0")
+private fun fetchCurrentUrlOvl() {
     editMode = EDIT_NONE
     if (urlLen == 0) return
     if (webStartsWithCase(urlBuf, urlLen, a"about:")) {
@@ -1107,7 +1157,7 @@ private noinline fun fetchCurrentUrl() {
                 closeChannel2()
                 layoutDocument()
             } else {
-                extractHtmlViaHq(true)
+                extractHtmlViaHqOvl(true)
             }
             isLoading = false
             updateDoneStatus()
@@ -1131,6 +1181,12 @@ private noinline fun fetchCurrentUrl() {
     finishLoadErr(a"Too many redirects")
 }
 
+private noinline fun fetchCurrentUrl() {
+    val prev: ubyte = procOvlEnter(OVL_NET)
+    defer { procOvlLeave(prev) }
+    fetchCurrentUrlOvl()
+}
+
 private noinline fun navigateToUrl(newUrl: ubyte[], newLen: ubyte) {
     if (newLen == 0) return
     pushHistory()
@@ -1138,7 +1194,8 @@ private noinline fun navigateToUrl(newUrl: ubyte[], newLen: ubyte) {
     fetchCurrentUrl()
 }
 
-private noinline fun followLink(linkIdx: ubyte) {
+@section(".ovl1")
+private fun followLinkOvl(linkIdx: ubyte) {
     if (linkIdx >= webLinkCount) return
     focusedLink = linkIdx
     setStatusStr(a"Following link...")
@@ -1164,7 +1221,8 @@ private noinline fun followLink(linkIdx: ubyte) {
     navigateToUrl(redirBuf, resolved)
 }
 
-private noinline fun focusNextLink(delta: word) {
+@section(".ovl1")
+private fun focusNextLinkOvl(delta: word) {
     if (webLinkCount == 0) {
         setStatusStr(a"No links")
         redraw()
@@ -1188,6 +1246,18 @@ private noinline fun focusNextLink(delta: word) {
     redraw()
 }
 
+private noinline fun followLink(linkIdx: ubyte) {
+    val prev: ubyte = procOvlEnter(OVL_NAV)
+    defer { procOvlLeave(prev) }
+    followLinkOvl(linkIdx)
+}
+
+private noinline fun focusNextLink(delta: word) {
+    val prev: ubyte = procOvlEnter(OVL_NAV)
+    defer { procOvlLeave(prev) }
+    focusNextLinkOvl(delta)
+}
+
 private noinline fun switchViewMode(newMode: ubyte) {
     viewMode = newMode
     if (chan2Open && !isPlainPage && !isWelcomePage) {
@@ -1199,9 +1269,10 @@ private noinline fun switchViewMode(newMode: ubyte) {
     redraw()
 }
 
-// --- Top bar editor (URL & Search) ---
+// --- Top bar editor (URL & Search — Overlay 1) ---
 
-private noinline fun enterEditUrl() {
+@section(".ovl1")
+private fun enterEditUrlOvl() {
     editLen = appendBufBytes(editBuf, 0, urlBuf, urlLen, URL_MAX)
     editPos = editLen
     editMode = EDIT_URL
@@ -1209,7 +1280,8 @@ private noinline fun enterEditUrl() {
     redraw()
 }
 
-private noinline fun enterEditSearch() {
+@section(".ovl1")
+private fun enterEditSearchOvl() {
     if (!hasSearchForm) {
         setStatusStr(a"No search form")
         redraw()
@@ -1223,7 +1295,8 @@ private noinline fun enterEditSearch() {
     redraw()
 }
 
-private noinline fun submitEditor() {
+@section(".ovl1")
+private fun submitEditorOvl() {
     val wasSearch: bool = editMode == EDIT_SEARCH
     editMode = EDIT_NONE
     if (editLen == 0) {
@@ -1249,9 +1322,10 @@ private noinline fun submitEditor() {
     if (normLen > 0) navigateToUrl(editBuf, normLen)
 }
 
-private noinline fun handleEditKey(ch: ubyte): bool {
+@section(".ovl1")
+private fun handleEditKeyOvl(ch: ubyte): bool {
     if (ch == GuiKey.ESC) { editMode = EDIT_NONE; updateDoneStatus(); return true }
-    if (ch == GuiKey.RETURN) { submitEditor(); return false }
+    if (ch == GuiKey.RETURN) { submitEditorOvl(); return false }
     if (ch == GuiKey.LEFT && editPos > 0) { editPos--; return true }
     if (ch == GuiKey.RIGHT && editPos < editLen) { editPos++; return true }
     if (ch == GuiKey.HOME) { editPos = 0; return true }
@@ -1269,6 +1343,30 @@ private noinline fun handleEditKey(ch: ubyte): bool {
         return true
     }
     return false
+}
+
+private noinline fun enterEditUrl() {
+    val prev: ubyte = procOvlEnter(OVL_NAV)
+    defer { procOvlLeave(prev) }
+    enterEditUrlOvl()
+}
+
+private noinline fun enterEditSearch() {
+    val prev: ubyte = procOvlEnter(OVL_NAV)
+    defer { procOvlLeave(prev) }
+    enterEditSearchOvl()
+}
+
+private noinline fun submitEditor() {
+    val prev: ubyte = procOvlEnter(OVL_NAV)
+    defer { procOvlLeave(prev) }
+    submitEditorOvl()
+}
+
+private noinline fun handleEditKey(ch: ubyte): bool {
+    val prev: ubyte = procOvlEnter(OVL_NAV)
+    defer { procOvlLeave(prev) }
+    return handleEditKeyOvl(ch)
 }
 
 private noinline fun scrollBy(delta: word): bool {
@@ -1353,12 +1451,13 @@ private noinline fun handleEvent(ev: GuiEvent^) {
         }
         // Scrollbar click
         if (ev.x >= SB_X && ev.y >= SB_Y && ev.y < SB_Y + SB_H) {
-            var delta: word = 0
-            if (ev.y < SB_Y + 10) delta = -1
-            else if (ev.y >= SB_Y + SB_H - 10) delta = 1
-            else if (ev.y < SB_Y + 66) delta = 0 - (VISIBLE_LINES - 1).toWord()
-            else delta = (VISIBLE_LINES - 1).toWord()
-            if (scrollBy(delta)) redraw()
+            val next: ubyte = guiScrollBarClick(
+                ev.x, ev.y, SB_X, SB_Y, SB_H, lineCount, VISIBLE_LINES, scrollPos
+            )
+            if (next != scrollPos) {
+                scrollPos = next
+                redraw()
+            }
             return
         }
         val hit: ubyte = hitTestLink(ev.x, ev.y)
@@ -1378,13 +1477,9 @@ fun main() {
         chromeLead = GuiColor.WHITE,
         chromeBg = GuiColor.BLUE
     )
-    // Install menu bar directly from wire-format blob (saves ~1 KiB vs MenuBarBuilder!)
+    // Install menu bar directly from REU .reu_rodata wire-format blob
     sysGuiBatchLock()
-    var mi: ubyte = 0
-    while (mi < 185) {
-        guiSysBatchBuf[mi.toUword()] = WEB_MENU_BLOB[mi]
-        mi++
-    }
+    procReuRead(addrOf(WEB_MENU_BLOB), addrOf(guiSysBatchBuf), 185)
     sysGuiSetMenu(win.id, 185)
     sysGuiBatchUnlock()
 

@@ -8,12 +8,19 @@ import c64.reu.*
 // All coordinates are window-client-relative pixels (0..wCols*8-1, 0..clientHRows*8-1)
 // and are strictly clipped before writing.
 
+private const val GUI_OVL_DRAW2D: ubyte = 0
+private const val GUI_OVL_BLIT: ubyte = 3
+
+@section(".ovl0")
 private const val PIX_BIT: ubyte[8] = [0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01]
+@section(".ovl0")
 private const val LEFT_MASK: ubyte[8] = [0xff, 0x7f, 0x3f, 0x1f, 0x0f, 0x07, 0x03, 0x01]
+@section(".ovl0")
 private const val RIGHT_MASK: ubyte[8] = [0x80, 0xc0, 0xe0, 0xf0, 0xf8, 0xfc, 0xfe, 0xff]
 
 // Apply [mask] onto byte [idx] of guiRowBuf using [mode] and scanline [y].
-private noinline fun applyMask(idx: uword, mask: ubyte, mode: ubyte, y: ubyte) {
+@section(".ovl0")
+private fun applyMask(idx: uword, mask: ubyte, mode: ubyte, y: ubyte) {
     if (mode == GuiDrawMode.SET) {
         guiRowBuf[idx] = guiRowBuf[idx] | mask
     } else if (mode == GuiDrawMode.CLEAR) {
@@ -27,7 +34,8 @@ private noinline fun applyMask(idx: uword, mask: ubyte, mode: ubyte, y: ubyte) {
 }
 
 // Clipped single pixel plot into window [winId]'s client surface.
-noinline fun guiSurfPlot(winId: ubyte, x: uword, y: ubyte, mode: ubyte) {
+@section(".ovl0")
+private fun guiSurfPlot(winId: ubyte, x: uword, y: ubyte, mode: ubyte) {
     val clipW: uword = guiWinRowBytes(winId)
     val clipH: ubyte = guiWinClientHRows(winId) shl 3
     if (x >= clipW || y >= clipH) return
@@ -38,7 +46,8 @@ noinline fun guiSurfPlot(winId: ubyte, x: uword, y: ubyte, mode: ubyte) {
 }
 
 // Fast byte-span horizontal line [x0..x1] inclusive at scanline [y].
-noinline fun guiSurfHLine(winId: ubyte, x0: uword, x1: uword, y: ubyte, mode: ubyte) {
+@section(".ovl0")
+private fun guiSurfHLine(winId: ubyte, x0: uword, x1: uword, y: ubyte, mode: ubyte) {
     val clipW: uword = guiWinRowBytes(winId)
     val clipH: ubyte = guiWinClientHRows(winId) shl 3
     if (clipW == 0 || y >= clipH) return
@@ -76,7 +85,8 @@ noinline fun guiSurfHLine(winId: ubyte, x0: uword, x1: uword, y: ubyte, mode: ub
 }
 
 // Clipped vertical line [y0..y1] inclusive at column [x].
-noinline fun guiSurfVLine(winId: ubyte, x: uword, y0: ubyte, y1: ubyte, mode: ubyte) {
+@section(".ovl0")
+private fun guiSurfVLine(winId: ubyte, x: uword, y0: ubyte, y1: ubyte, mode: ubyte) {
     val clipW: uword = guiWinRowBytes(winId)
     val clipH: ubyte = guiWinClientHRows(winId) shl 3
     if (x >= clipW || clipH == 0) return
@@ -110,7 +120,8 @@ noinline fun guiSurfVLine(winId: ubyte, x: uword, y0: ubyte, y1: ubyte, mode: ub
 }
 
 // Clipped filled rectangle [x..x+w-1, y..y+h-1].
-noinline fun guiSurfFillRect(winId: ubyte, x: uword, y: ubyte, w: uword, h: ubyte, mode: ubyte) {
+@section(".ovl0")
+private fun guiSurfFillRect(winId: ubyte, x: uword, y: ubyte, w: uword, h: ubyte, mode: ubyte) {
     if (w == 0 || h == 0) return
     val clipW: uword = guiWinRowBytes(winId)
     val clipH: ubyte = guiWinClientHRows(winId) shl 3
@@ -129,7 +140,8 @@ noinline fun guiSurfFillRect(winId: ubyte, x: uword, y: ubyte, w: uword, h: ubyt
 }
 
 // Clipped outline / beveled box [x..x+w-1, y..y+h-1].
-noinline fun guiSurfDrawBox(winId: ubyte, x: uword, y: ubyte, w: uword, h: ubyte, style: ubyte) {
+@section(".ovl0")
+private fun guiSurfDrawBox(winId: ubyte, x: uword, y: ubyte, w: uword, h: ubyte, style: ubyte) {
     if (w < 2 || h < 2) return
     val x1: uword = x + w - 1
     val y1: ubyte = y + h - 1
@@ -148,7 +160,8 @@ noinline fun guiSurfDrawBox(winId: ubyte, x: uword, y: ubyte, w: uword, h: ubyte
 }
 
 // Clipped general line (axis-aligned fast paths + Bresenham).
-noinline fun guiSurfDrawLine(
+@section(".ovl0")
+private fun guiSurfDrawLine(
     winId: ubyte,
     x0: uword,
     y0: ubyte,
@@ -201,8 +214,9 @@ noinline fun guiSurfDrawLine(
 
 // Render a string at [bufAddr + startOff .. +len-1] into window [winId]'s client
 // REU surface at arbitrary pixel ([x], [y]), automatically handling 1 or 2
-// straddled 8px cell rows through `guiRowBuf`.
-noinline fun guiSurfDrawTextAddr(
+// straddled 8px cell rows through `guiRowBuf`. Kept resident so `DRAW_TEXT`
+// batches run without overlay contention and `.ovl0` stays comfortably under 4 KiB.
+private fun guiSurfDrawTextAddr(
     winId: ubyte,
     x: uword,
     y: ubyte,
@@ -239,9 +253,82 @@ noinline fun guiSurfDrawTextAddr(
     }
 }
 
+// Compute floor((num * scale) / den) for 0 <= num <= den (1..255) without
+// pulling in 16-bit hardware multiply/divide runtime helpers.
+@section(".ovl0")
+private fun guiScrollScale(num: ubyte, scale: ubyte, den: ubyte): ubyte {
+    if (den == 0 || num == 0 || scale == 0) return 0
+    var prod: uword = 0
+    var step: uword = scale.toUword()
+    var i: ubyte = num
+    while (i > 0) {
+        prod = prod + step
+        i--
+    }
+    var q: ubyte = 0
+    val d: uword = den.toUword()
+    while (prod >= d && q < 255) {
+        prod = prod - d
+        q++
+    }
+    return q
+}
+
+// Classic Mac / GEOS 10px-wide vertical scrollbar ([x..x+9], flush with right
+// window border) with pixel arrow triangles, 50% stippled dither track, and
+// white-filled black-framed proportional thumb.
+@section(".ovl0")
+private fun guiSurfDrawScrollBar(
+    winId: ubyte,
+    x: uword,
+    y: ubyte,
+    h: ubyte,
+    total: ubyte,
+    visible: ubyte,
+    scrollPos: ubyte
+) {
+    if (h < 22) return
+    val x1: uword = x + 9
+    val y1: ubyte = y + h - 1
+    // Clear interior so standalone scrollbar repaints leave no artifacts, then
+    // draw the 10px outer frame and top/bottom 10px arrow box dividers.
+    guiSurfFillRect(winId, x, y, 10, h, GuiDrawMode.CLEAR)
+    guiSurfDrawBox(winId, x, y, 10, h, GuiBoxStyle.SINGLE)
+    guiSurfHLine(winId, x, x1, y + 9, GuiDrawMode.SET)
+    guiSurfHLine(winId, x, x1, y1 - 9, GuiDrawMode.SET)
+    // Symmetric up & down arrow triangles centered inside the 8x8 arrow interiors.
+    var d: ubyte = 0
+    while (d < 3) {
+        val lx: uword = x + (4 - d).toUword()
+        val rx: uword = x + (5 + d).toUword()
+        guiSurfHLine(winId, lx, rx, y + 3 + d, GuiDrawMode.SET)
+        guiSurfHLine(winId, lx, rx, y1 - 3 - d, GuiDrawMode.SET)
+        d++
+    }
+
+    if (total > visible && h > 28) {
+        val trackY: ubyte = y + 10
+        val trackH: ubyte = h - 20
+        // Stippled 50% grey track between arrow boxes.
+        guiSurfFillRect(winId, x + 1, trackY, 8, trackH, GuiDrawMode.DITHER)
+        // Proportional Classic Mac thumb (white fill with top/bottom 1px borders).
+        var thumbH: ubyte = guiScrollScale(visible, trackH, total)
+        if (thumbH < 8) thumbH = 8
+        if (thumbH > trackH) thumbH = trackH
+        val maxScroll: ubyte = total - visible
+        val clampedPos: ubyte = if (scrollPos <= maxScroll) scrollPos else maxScroll
+        val thumbOff: ubyte = guiScrollScale(clampedPos, trackH - thumbH, maxScroll)
+        val thumbY: ubyte = trackY + thumbOff
+        guiSurfFillRect(winId, x + 1, thumbY, 8, thumbH, GuiDrawMode.CLEAR)
+        guiSurfHLine(winId, x + 1, x + 8, thumbY, GuiDrawMode.SET)
+        guiSurfHLine(winId, x + 1, x + 8, thumbY + thumbH - 1, GuiDrawMode.SET)
+    }
+}
+
 // Blit raw cell-aligned bitmap bytes from [bufAddr + startOff] directly into
-// window [winId]'s REU surface.
-noinline fun guiSurfBlitCellsAddr(
+// window [winId]'s REU surface (Overlay 3).
+@section(".ovl3")
+private fun guiSurfBlitCellsAddrOvl(
     winId: ubyte,
     col: ubyte,
     row: ubyte,
@@ -276,10 +363,26 @@ noinline fun guiSurfBlitCellsAddr(
     }
 }
 
+private noinline fun guiSurfBlitCellsAddr(
+    winId: ubyte,
+    col: ubyte,
+    row: ubyte,
+    wCols: ubyte,
+    hRows: ubyte,
+    bufAddr: uword,
+    startOff: uword
+) {
+    val prev: ubyte = procOvlEnter(GUI_OVL_BLIT)
+    defer { procOvlLeave(prev) }
+    guiSurfBlitCellsAddrOvl(winId, col, row, wCols, hRows, bufAddr, startOff)
+}
+
 // Execute a packed draw-command batch at [bufAddr][0..len-1] against [winId] and
 // flush the cell-row cache back to REU.
 noinline fun guiExecDrawBatchAddr(winId: ubyte, bufAddr: uword, len: uword): bool {
     if (winId >= GUI_MAX_WINDOWS || !guiWinUsed[winId]) return false
+    val prev: ubyte = procOvlEnter(GUI_OVL_DRAW2D)
+    defer { procOvlLeave(prev) }
     var buf: ubyte[uword]^bufAddr
     var pos: uword = 0
     while (pos < len) {
@@ -343,6 +446,13 @@ noinline fun guiExecDrawBatchAddr(winId: ubyte, bufAddr: uword, len: uword): boo
             if (pos + bytes > len) break
             guiSurfBlitCellsAddr(winId, col, row, wCols, hRows, bufAddr, pos)
             pos = pos + bytes
+        } else if (op == GuiDrawOp.DRAW_SCROLLBAR) {
+            if (pos + 7 > len) break
+            val x: uword = uword(buf[pos + 1], buf[pos])
+            guiSurfDrawScrollBar(
+                winId, x, buf[pos + 2], buf[pos + 3], buf[pos + 4], buf[pos + 5], buf[pos + 6]
+            )
+            pos = pos + 7
         } else {
             break
         }

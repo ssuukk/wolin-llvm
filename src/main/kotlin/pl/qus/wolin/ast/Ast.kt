@@ -298,6 +298,8 @@ sealed interface Ast {
         val visibility: Visibility = Visibility.PUBLIC,
         /** Receiver type for an extension function (`fun Stream.foo(...)`), or null for ordinary functions. */
         val receiverType: WolinType? = null,
+        /** Explicit linker section name (`@section("...")`), or null for default `.text`. */
+        val section: String? = null,
     ) : Ast {
         /** Trait qualifier added to mangled symbol when two trait impls on one struct share a signature. */
         var mangledTraitQualifier: String? = null

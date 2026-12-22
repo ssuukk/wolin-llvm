@@ -1,61 +1,56 @@
-// examples/gui_os/app_hello.kt - Airy Classic Mac & UTF-8 showcase app
+// examples/gui_os/app_hello.kt - Welcome & Wolin OS info showcase app
 //
 // Demonstrates:
-//   - Unified BLACK-on-WHITE Classic Mac theme & generous padding
-//   - Native `u"..."` UTF-8 string literals rendered from the REU WFN1 font
-//     (English, Polish, Greek, and Russian Cyrillic)
-//   - Declarative DrawBatch, MenuBar, Button & CheckBox widgets
+//   - Unified Classic Mac window theme & proportional REU WFN1 UTF-8 text
+//     (English, Polish, German, Greek, and Russian Cyrillic)
+//   - Quick overview of Wolin OS features (48 MHz U64 turbo, Window Switcher,
+//     and Task Manager)
 
 package demo.app_hello
 
 import wolin.gui.*
 import wolin.os.*
 
-var clicks: ubyte = 0
 var win = GuiWindow()
-var lblTitle = Label(x = 10, y = 7, text = u"Wolin OS • UTF-8", style = FontStyle.BOLD)
-var btnClick = Button(x = 10, y = 73, w = 74, h = 16, label = a"Click Me", labelOffX = 12, labelOffY = 4)
-var chkFast = CheckBox(x = 96, y = 76, label = a"Beep")
 
 private fun redraw() {
     win.draw {
         clear(win.fgBg)
-        lblTitle.draw(this)
-        text(120, 7, u"Clicks: $clicks")
-        line(6, 19, 177, 19, GuiDrawMode.SET)
-        text(10, 25, u"EN: Hello, World!")
-        text(10, 37, u"GR: Γεια σου, κόσμε!")
-        text(10, 49, u"RU: Привет, мир!")
-        text(10, 61, u"PL: Cześć, świecie!")
-        btnClick.draw(this)
-        chkFast.draw(this)
+        text(10, 7, u"Welcome to Wolin OS", FontStyle.BOLD)
+        line(8, 19, 231, 19, GuiDrawMode.SET)
+
+        text(10, 25, u"Hello! • Cześć! • Grüß dich! • Γεια! • Привет!")
+        line(8, 37, 231, 37, GuiDrawMode.SET)
+
+        text(10, 43, u"Preemptive No-KERNAL C64 OS", FontStyle.BOLD)
+        text(10, 54, u"320x200 hires GUI, REU apps & UTF-8.")
+
+        text(10, 68, u"Turbo & IEC:", FontStyle.BOLD)
+        text(10, 79, u"Uses 48 MHz mode if enabled on U64")
+        text(10, 90, u"(auto-drops to 1 MHz for IEC I/O).")
+
+        text(10, 104, u"Window & Task Switcher:", FontStyle.BOLD)
+        text(10, 115, u"C=+Space / Ctrl+Space cycles windows,")
+        text(10, 126, u"add Shift for reverse, or use Win menu.")
+        text(10, 137, u"Open Tasks icon for live task monitor.")
     }
 }
 
 fun main() {
     win.openColors(
-        col = 8, row = 4, wCols = 23, hRows = 14, title = a"Hello",
+        col = 4, row = 3, wCols = 30, hRows = 21, title = a"Hello",
         lead = GuiColor.PURPLE, bg = GuiColor.WHITE,
         chromeLead = GuiColor.WHITE, chromeBg = GuiColor.PURPLE
     )
     win.menuBar {
         menu(a"File") {
-            item(1, a"Reset")
-            item(2, a"Close")
+            item(1, a"Close")
         }
     }
     redraw()
 
     win.eventLoop {
-        if (btnClick.clicked(this)) {
-            if (clicks < 99) clicks++ else clicks = 0
-            redraw()
-        } else if (chkFast.onEvent(this)) {
-            redraw()
-        } else if (isMenu(1)) {
-            clicks = 0
-            redraw()
-        } else if (isMenu(2) || isClose()) {
+        if (isMenu(1) || isClose() || (isKeyDown() && keyChar() == GuiKey.ESC)) {
             win.close()
         }
     }

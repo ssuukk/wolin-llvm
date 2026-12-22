@@ -223,8 +223,32 @@ private fun loadToReu(bank: ubyte, dstOff: uword, nameAddr: uword, nameLen: ubyt
     return true
 }
 
+private const val WPROC_STAGE_BASE: uword = 0x2000
+private var wprocStageHdr: ubyte[16]^0x2000
+
+// Load a `.wproc` binary (resident image + optional REU ext at bank:$C000)
+// via KERNAL LOAD into free RAM starting at $2000 ($2000-$CFFF = 44 KiB max,
+// safely below $D000 I/O) and DMA both regions into REU [bank].
 private fun loadToReuBank(bank: ubyte, nameAddr: uword, nameLen: ubyte): bool {
-    return loadToReu(bank, LOAD_BASE, nameAddr, nameLen)
+    kSetlfs(1, bootDev, 0)
+    kSetnam(nameLen, nameAddr)
+    var endAddr: uword = 0
+    if (kLoad(0, WPROC_STAGE_BASE, endAddr)) return false
+    if (endAddr <= WPROC_STAGE_BASE + 16) return false
+    val total: uword = endAddr - WPROC_STAGE_BASE
+    val flags: ubyte = wprocStageHdr[3]
+    val loadEnd: uword = uword(wprocStageHdr[7], wprocStageHdr[6])
+    val resLen: uword = if (loadEnd > LOAD_BASE && loadEnd <= 0xc000) loadEnd - LOAD_BASE else total
+    if (resLen > total) return false
+    swapOut(WPROC_STAGE_BASE, udword(bank.toUword(), LOAD_BASE), resLen)
+    if ((flags & 0x10) != 0) {
+        val extLen: uword = uword(wprocStageHdr[15], wprocStageHdr[14])
+        if (extLen > 0) {
+            if (resLen + extLen > total || extLen > 0x3f80) return false
+            swapOut(WPROC_STAGE_BASE + resLen, udword(bank.toUword(), 0xc000), extLen)
+        }
+    }
+    return true
 }
 
 // Relocated at $C000 by main() after KERNEL has been loaded to $6000.

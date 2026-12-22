@@ -41,10 +41,10 @@ class TextDocRunTest {
                 tdocInsertString(a"Hello world from Wolin", 0, TDOC_ALIGN_LEFT)
                 outMeta[0] = tdocLen.lo
                 outMeta[1] = tdocLineCount
-                outMeta[2] = tdocLineStart[0].lo
-                outMeta[3] = tdocLineLen[0]
-                outMeta[4] = tdocLineStart[1].lo
-                outMeta[5] = tdocLineLen[1]
+                outMeta[2] = tdocLineStartAt(0).lo
+                outMeta[3] = tdocLineLenAt(0)
+                outMeta[4] = tdocLineStartAt(1).lo
+                outMeta[5] = tdocLineLenAt(1)
                 outMeta[6] = tdocWordCount().lo
 
                 // 2. Case-insensitive Find ("wolin" -> matches "Wolin" at end)

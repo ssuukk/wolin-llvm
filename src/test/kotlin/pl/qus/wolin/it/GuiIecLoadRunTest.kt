@@ -62,6 +62,7 @@ class GuiIecLoadRunTest {
                 stdlib.resolve("wolin/os/syscalls.kt").toString(),
                 stdlib.resolve("wolin/gui/vic_bank3.kt").toString(),
                 stdlib.resolve("wolin/gui/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/client/overlay.kt").toString(),
                 stdlib.resolve("wolin/gui/font_reu.kt").toString(),
                 stdlib.resolve("wolin/gui/font_render.kt").toString(),
                 stdlib.resolve("wolin/gui/surface.kt").toString(),
@@ -78,6 +79,21 @@ class GuiIecLoadRunTest {
         return bytes.copyOfRange(2, bytes.size)
     }
 
+    private fun packWprocPayload(payload: ByteArray, reuImage: ByteArray, bank: Int) {
+        val flags = payload[3].toInt() and 0xff
+        val loadEnd = (payload[6].toInt() and 0xff) or ((payload[7].toInt() and 0xff) shl 8)
+        val resLen = loadEnd - 0x6000
+        val extLen = if ((flags and 0x10) != 0) {
+            (payload[14].toInt() and 0xff) or ((payload[15].toInt() and 0xff) shl 8)
+        } else {
+            0
+        }
+        payload.copyInto(reuImage, destinationOffset = (bank shl 16) + 0x6000, startIndex = 0, endIndex = resLen)
+        if (extLen > 0) {
+            payload.copyInto(reuImage, destinationOffset = (bank shl 16) + 0xC000, startIndex = resLen, endIndex = resLen + extLen)
+        }
+    }
+
     @Test fun `no-KERNAL IEC reads file and loads wproc from real D64 disk in VICE`() {
         val archive = Path.of("tools/c64-iec-bridge/libc64_iec_bridge.a").toAbsolutePath()
         val rustMap = Path.of("tools/c64-iec-bridge/c64-iec.map").toAbsolutePath()
@@ -92,7 +108,7 @@ class GuiIecLoadRunTest {
         val srvPayload = buildGuiServer(dir, stdlib)
         val reuImage = ByteArray(1024 * 1024)
         Path.of("examples/gui_os/sysfont.bin").readBytes().copyInto(reuImage, destinationOffset = 0x8000)
-        srvPayload.copyInto(reuImage, destinationOffset = (5 shl 16) + 0x6000)
+        packWprocPayload(srvPayload, reuImage, 5)
         val reuFile = dir.resolve("gui_p4_reu.bin")
         reuFile.writeBytes(reuImage)
 
@@ -617,7 +633,7 @@ class GuiIecLoadRunTest {
         // 5. Pack REU image: Bank 0 = sysfont, Bank 5 = gui_server, Bank 6 = browser_client.
         val reuImage = ByteArray(1024 * 1024)
         Path.of("examples/gui_os/sysfont.bin").readBytes().copyInto(reuImage, destinationOffset = 0x8000)
-        srvPayload.copyInto(reuImage, destinationOffset = (5 shl 16) + 0x6000)
+        packWprocPayload(srvPayload, reuImage, 5)
         val browserRaw = browserPrg.readBytes()
         browserRaw.copyOfRange(2, browserRaw.size).copyInto(reuImage, destinationOffset = (6 shl 16) + 0x6000)
         val reuFile = dir.resolve("browser_reu.bin")

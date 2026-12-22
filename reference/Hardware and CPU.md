@@ -86,7 +86,7 @@ fun main() {
 
 File-scope declarations (`var`, `val`, and `const val` arrays) accept
 linker placement annotations to control zero-page usage, alignment, and
-custom sections:
+custom sections; functions and `impl` methods also accept `@section("name")`:
 
 ```kotlin
 @zeropage var irqFlag: bool          // .zp.bss (zero-initialised)
@@ -96,6 +96,9 @@ custom sections:
 @align(64) var sprite0: ubyte[64]    // 64-byte aligned VIC-II sprite block
 @align(256) const val sineTable: ubyte[256] = { i -> i } // page-aligned LUT
 @section(".myram") var custom: ubyte[16] // custom ELF/linker section
+
+@section(".reu_rodata") const val MENU_BLOB: ubyte[64] = [ /* in REU Bank:$C000+ */ ]
+@section(".ovl0") private fun coldRoutine() { /* paged into $B000 on demand */ }
 ```
 
 - **`@zeropage`.** Places the variable in LLVM-MOS zero-page (`$0022..$008F`,
@@ -107,11 +110,16 @@ custom sections:
   `1..65536`. On the 6502 this prevents hardware misalignments (such as 64-byte
   VIC sprites or 2048-byte charsets) and eliminates `+1` cycle page-cross
   penalties on hot indexed table reads (`@align(256)`).
-- **`@section("name")`.** Emits `, section "name"` verbatim in raw ASCII (not
-  PETSCII-converted), for custom memory maps via `--linker-script`.
-- **Restrictions.** Rejected on locals, struct fields, `^0xADDR`
-  fixed-address variables, and scalar `const` declarations. `@zeropage` takes
-  no arguments and cannot be combined with `@section`.
+- **`@section("name")`.** Emits `section "name"` verbatim in raw ASCII (not
+  PETSCII-converted), for custom memory maps (`--linker-script`) and per-process
+  REU `.reu_rodata` / `.ovl0`–`.ovl7` overlays (`--os-gui-proc`). Functions
+  annotated with `@section` automatically receive LLVM `noinline` so LTO never
+  inlines overlay code across section boundaries.
+- **Restrictions.** On variables, placement attributes are rejected on locals,
+  struct fields, `^0xADDR` fixed-address variables, and scalar `const`
+  declarations; `@zeropage` takes no arguments and cannot be combined with
+  `@section`. On functions, `@section` cannot be combined with `inline`,
+  `external`, or `^0xADDR` fixed-address declarations.
 
 ### Inline assembly, `nop()`, and `brk()`
 
@@ -314,7 +322,9 @@ open up the rest of the 64 KiB address space:
   `$C000/$E000`. Enables `--stack-interp`.
 - `--os-gui-proc`: selects `../stdlib/link/c64-gui-proc.ld` for a standalone
   GUI `.wproc` process image: ZP `$0080-$00F9` (`-mlto-zp=122`), 16-byte header
-  at `$6000` (flags bit 3), code at `$6010`, window `$6000-$BFFF`. Enables
+  at `$6000` (flags bit 3 = GUI, bit 4 = REU extension), code at `$6010`,
+  window `$6000-$BFFF`, plus optional REU-backed `.reu_rodata` and `.ovl0`–`.ovl7`
+  4 KiB code overlays at `$B000-$BFFF` stored in `procBank:$C000-$FF7F`. Enables
   `--stack-interp`.
 - `--os-gui-drv`: selects `../stdlib/link/c64-gui-drv.ld` for a 768-byte
   loadable resident mouse driver (`WMD1`) at `$5D00-$5FFF` with zero private ZP

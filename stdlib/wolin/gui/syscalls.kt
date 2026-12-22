@@ -79,7 +79,8 @@ enum GuiDrawOp {
     DRAW_BOX = 4,       // [op, xLo, xHi, y, wLo, wHi, h, style]
     DRAW_LINE = 5,      // [op, x0Lo, x0Hi, y0, x1Lo, x1Hi, y1, mode]
     DRAW_TEXT = 6,      // [op, xLo, xHi, y, style, len, bytes...]
-    BLIT_CELLS = 7      // [op, col, row, wCols, hRows, rawBytes...]
+    BLIT_CELLS = 7,     // [op, col, row, wCols, hRows, rawBytes...]
+    DRAW_SCROLLBAR = 8  // [op, xLo, xHi, y, h, total, visible, scrollPos]
 }
 
 enum GuiDrawMode {

@@ -14,26 +14,35 @@ loading.
 | `sysfont.bin` / `SYSFONT` | REU Bank 0 (`$8000`) | `WFN1` UTF-8 proportional font (ASCII + Latin-1 + Polish Extended-A + Greek + Cyrillic + UI symbols) + 6 desktop icons (`24×16`) at `$9000` |
 | `keymap_*.prg` (`KEYMAP_US/PL/DE`) | REU Bank 0 (`$9A00`, 528 B) | Pluggable `WKM1` UTF-8 keyboard layouts (4 planes × 64 × UTF-16LE BMP: Normal, Shift, `C=`, `C=+Shift`), hot-swappable via `sysGuiInputCtrl` |
 | `drv_*.prg` (`M1351`, `MJOY2`, `MAMIGA`) | Slot `$5D00–$5FFF` (REU Bank 0 `$9D00`, ≤768 B) | Pluggable GEOS-style `WMD1` resident mouse/pointer drivers built with `--os-gui-drv` (1351+Joy2, Port 2 Joy, Amiga/ST quadrature) |
-| `gui_server.prg` | REU Bank 5 (`$6000–$BFFF`) | Display Server, 32-glyph REU UTF-8 font cache, 2D draw-batch engine, zero-copy REU span compositor, 16px Classic Mac chrome + drop shadows, 16px Top Menu Bar with uptime clock, clickable desktop icons |
-| `app_hello.prg` (`HELLO`) | Disk / REU Bank 6 | Showcase window with `Button`, `CheckBox`, and string interpolation |
+| `gui_server.prg` | REU Bank 5 (`$6000–$BFFF` + `$C000+` overlays) | Display Server, 32-glyph REU UTF-8 font cache, zero-copy REU span compositor, 16px Classic Mac chrome + drop shadows, plus `.ovl0`–`.ovl3` REU code overlays for 2D draw-batch engine, 16px Top Menu Bar, desktop icons, and cell blit |
+| `app_hello.prg` (`HELLO`) | Disk / REU Bank 6 | Welcome & OS info window with multilingual UTF-8 greetings, U64 48 MHz turbo info, and window switcher tips |
 | `app_clock.prg` (`CLOCK`) | Disk / REU Bank 7 | Live uptime clock with timeout-driven `Canvas` progress bar |
 | `app_notes.prg` (`NOTES`) | Disk / REU Bank 8 | Quick notepad with live `TextBox` keyboard input, cursor keys, and Backspace |
 | `app_calc.prg` (`CALC`) | Disk / REU Bank 9 | Classic Mac desk-accessory pocket calculator |
 | `app_files.prg` (`FILES`) | Disk / REU Bank 10 | Primary `"Volumes"` IEC/Meatloaf directory browser opened on boot (interactive Path/URL bar, `reu_buf.kt`-backed 240-entry scrollable list with 55-byte filenames, `NFO` skipping, `CD:`/`CD←`, IEC + REU app launcher) |
 | `app_tasks.prg` (`TASKS`) | Disk / REU Bank 11 | Standalone Task Manager & REU memory monitor (launched from `Wolin -> Task Info` or the `Tasks` icon) |
-| `app_web.prg` (`WEB`) | Disk / REU Bank 12 | Meatloaf `hq` HTML5 browser in native UTF-8 (`reu_buf.kt`-backed 16 KiB page buffer + 16-entry Back history, 96 clickable underlined links with lazy `hq[N]@href` lookup, relative URL resolution, instant Reader/Full/Links views, GET search forms) |
-| `app_write.prg` (`WRITE`) | Disk / REU Bank 13 | Classic MacWrite-style word processor (`reu_buf.kt`-backed 12 KiB text + 12 KiB attributes + 2 KiB clipboard, full UTF-8 typing/editing, proportional word wrap, Bold/Underline/Mono styles, Left/Center/Right paragraph alignment, selection/Cut/Copy/Paste, Find, and IEC/Meatloaf SEQ file Open & Save) |
+| `app_web.prg` (`WEB`) | Disk / REU Bank 12 | Meatloaf `hq` HTML5 browser in native UTF-8 (`reu_buf.kt`-backed 16 KiB page buffer + 16-entry Back history + 250-line index, `.reu_rodata` menu blob + `.ovl0`–`.ovl3` overlays, 128 clickable underlined links with lazy `hq[N]@href` lookup, relative URL resolution, instant Reader/Full/Links views, GET search forms) |
+| `app_write.prg` (`WRITE`) | Disk / REU Bank 13 | Classic MacWrite-style word processor (`reu_buf.kt`-backed 10 KiB text + 10 KiB attributes + 2 KiB clipboard + 200-line REU index, `.reu_rodata` menu blob + `.ovl0`–`.ovl2` overlays, full UTF-8 typing/editing, proportional word wrap, Bold/Underline/Mono styles, Left/Center/Right paragraph alignment, selection/Cut/Copy/Paste, Find, and IEC/Meatloaf SEQ file Open & Save) |
 | `app_prefs.prg` (`PREFS`) | Disk / REU Bank 14 | Input Preferences app: shows active `WKM1` keyboard layout and `WMD1` mouse driver, hot-swaps layouts (`US`, `PL`, `DE`) and drivers (`1351`, `JOY2`, `AMIGA`) at runtime, plus a live UTF-8 test `TextBox` |
 | `boot.prg` (`BOOT`) | Disk `meatloaf/BOOT` | BASIC V2 / KERNAL `LOAD` bootstrap: loads `SYSFONT`, `KEYMAP_US`, `M1351`, `GUI_SERVER`, and `KERNEL`, then jumps to `$0980` |
 
-## Large Buffers in `.wproc` Apps (`reu_buf.kt`)
+## Large Buffers & Code Overlays in `.wproc` Apps (`reu_buf.kt`, `overlay.kt`)
 
 Every GUI `.wproc` owns a full 64 KiB REU bank (`+$6000–$BFFF` is the swapped
 24 KiB window; `+$0200–$5FFF` and `+$C000–$FF7F` provide **~39.4 KiB** of free,
-private, auto-reclaimed REU RAM per app). `build.sh` links `stdlib/c64/reu.kt`
-and `stdlib/wolin/gui/client/reu_buf.kt` into every app so large buffers
-(documents, web pages, histories, clipboards) should use `ReuByteBuf` /
-`ReuSlotTable` rather than consuming `.bss` inside the 24 KiB C64 window.
+private, auto-reclaimed REU RAM per app):
+
+- **Runtime data (`stdlib/wolin/gui/client/reu_buf.kt`):** Linked into every app
+  so large buffers (documents, web pages, histories, wrapped-line tables,
+  clipboards) use `ReuByteBuf` / `ReuSlotTable` rather than consuming `.bss`
+  inside the 24 KiB C64 window.
+- **Static `.reu_rodata` & `.ovl0`–`.ovl7` code overlays (`stdlib/wolin/gui/client/overlay.kt`):**
+  Large binaries (`gui_server`, `app_web`, `app_write`) place read-only tables
+  in `@section(".reu_rodata")` and cold code modules in `@section(".ovl0")`–`@section(".ovl7")`
+  (loaded into `procBank:$C000+` and paged on demand into `$B000–$BFFF` via
+  `procOvlEnter`/`procOvlLeave`). `reu_buf.kt` automatically reserves
+  `$C000..$C000+reuExtSize` so runtime allocations never overlap static tables
+  or overlays. See [Multitasking OS Reference](../../reference/Multitasking%20OS.md).
 
 ## Character Encoding: UTF-8 Everywhere
 

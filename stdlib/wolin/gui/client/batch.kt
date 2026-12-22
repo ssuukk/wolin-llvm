@@ -118,6 +118,17 @@ impl DrawBatch {
         this.emit8(GuiDrawOp.DRAW_LINE, x0, y0, x1, y1, mode)
     }
 
+    inline fun scrollBar(
+        x: uword,
+        y: ubyte,
+        h: ubyte,
+        total: ubyte,
+        visible: ubyte,
+        scrollPos: ubyte
+    ) {
+        this.emit8(GuiDrawOp.DRAW_SCROLLBAR, x, y, uword(total, h), visible, scrollPos)
+    }
+
     noinline fun text(x: uword, y: ubyte, s: string, style: ubyte = FontStyle.NORMAL) {
         val len: ubyte = guiStrLen(s)
         if (!this.ensureSpace(6 + len.toUword())) return
@@ -227,6 +238,35 @@ impl DrawBatch {
         this.pos = 0
         return sysGuiDraw(this.winId, len)
     }
+}
+
+// Shared click hit-test for the 10px Classic Mac vertical scrollbar drawn by
+// `DrawBatch.scrollBar`. Returns the updated `scrollPos` (unchanged if outside
+// the scrollbar or already at the limit).
+noinline fun guiScrollBarClick(
+    clickX: uword,
+    clickY: ubyte,
+    x: uword,
+    y: ubyte,
+    h: ubyte,
+    total: ubyte,
+    visible: ubyte,
+    scrollPos: ubyte
+): ubyte {
+    if (total <= visible) return scrollPos
+    if (clickX < x || clickX >= x + 10 || clickY < y || clickY >= y + h) return scrollPos
+    val maxScroll: ubyte = total - visible
+    if (clickY < y + 10) {
+        return if (scrollPos > 0) scrollPos - 1 else 0
+    }
+    if (clickY >= y + h - 10) {
+        return if (scrollPos < maxScroll) scrollPos + 1 else maxScroll
+    }
+    val pageStep: ubyte = if (visible > 1) visible - 1 else 1
+    if (clickY < y + (h ushr 1)) {
+        return if (scrollPos > pageStep) scrollPos - pageStep else 0
+    }
+    return if (scrollPos + pageStep < maxScroll) scrollPos + pageStep else maxScroll
 }
 
 // --- Declarative Top Menu Bar DSL ---

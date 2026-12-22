@@ -215,6 +215,29 @@ noinline fun guiRaiseWindow(wid: ubyte) {
     guiMarkWindowShadowDirty(guiWinCol[wid], guiWinRow[wid], guiWinWCols[wid], guiWinHRows[wid])
 }
 
+// Send the current top-most window to the bottom of z-order so the window
+// directly underneath becomes active (reverse Alt-Tab cycle).
+noinline fun guiDemoteTopWindow(): ubyte {
+    if (guiWinZCount < 2) return guiActiveWin
+    val topIdx: ubyte = guiWinZCount - 1
+    val oldTop: ubyte = guiWinZOrder[topIdx]
+    var i: ubyte = topIdx
+    while (i > 0) {
+        guiWinZOrder[i] = guiWinZOrder[i - 1]
+        i--
+    }
+    guiWinZOrder[0] = oldTop
+    val newTop: ubyte = guiWinZOrder[topIdx]
+    guiActiveWin = newTop
+    if (oldTop < GUI_MAX_WINDOWS && guiWinUsed[oldTop]) {
+        guiMarkWindowShadowDirty(guiWinCol[oldTop], guiWinRow[oldTop], guiWinWCols[oldTop], guiWinHRows[oldTop])
+    }
+    if (newTop < GUI_MAX_WINDOWS && guiWinUsed[newTop]) {
+        guiMarkWindowShadowDirty(guiWinCol[newTop], guiWinRow[newTop], guiWinWCols[newTop], guiWinHRows[newTop])
+    }
+    return newTop
+}
+
 // Set or clear pixels [x0..x1] across scanlines [yLo..yHi-1] inside guiRowBuf.
 noinline fun guiRowFillHoriz(rowBytes: uword, x0: uword, x1: uword, yLo: ubyte, yHi: ubyte, setBits: bool) {
     var x: uword = x0

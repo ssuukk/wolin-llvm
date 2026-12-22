@@ -66,7 +66,7 @@ build_drv drv_1351 drv_1351
 build_drv drv_joy2 drv_joy2
 build_drv drv_amiga drv_amiga
 
-echo "Building gui_server.prg (--os-gui-proc, REU Bank 5)..."
+echo "Building gui_server.prg (--os-gui-proc, REU Bank 5, with overlays)..."
 java -cp "$CP" pl.qus.wolin.driver.MainKt \
   --os-gui-proc \
   -o "$OUT_DIR/gui_server.prg" \
@@ -76,6 +76,7 @@ java -cp "$CP" pl.qus.wolin.driver.MainKt \
   "$STD/wolin/os/syscalls.kt" \
   "$STD/wolin/gui/vic_bank3.kt" \
   "$STD/wolin/gui/syscalls.kt" \
+  "$STD/wolin/gui/client/overlay.kt" \
   "$STD/wolin/gui/font_reu.kt" \
   "$STD/wolin/gui/font_render.kt" \
   "$STD/wolin/gui/surface.kt" \
@@ -121,7 +122,7 @@ java -cp "$CP" pl.qus.wolin.driver.MainKt \
   "$OUT_DIR/app_files.kt"
 build_app app_tasks
 build_app app_prefs
-echo "Building app_web.prg (--os-gui-proc + wolin.gui reu_buf + batch + web_url + web_doc)..."
+echo "Building app_web.prg (--os-gui-proc + wolin.gui reu_buf + overlay + batch + web_url + web_doc)..."
 java -cp "$CP" pl.qus.wolin.driver.MainKt \
   --os-gui-proc \
   -o "$OUT_DIR/app_web.prg" \
@@ -129,11 +130,12 @@ java -cp "$CP" pl.qus.wolin.driver.MainKt \
   "$STD/wolin/os/syscalls.kt" \
   "$STD/wolin/gui/syscalls.kt" \
   "$STD/wolin/gui/client/reu_buf.kt" \
+  "$STD/wolin/gui/client/overlay.kt" \
   "$STD/wolin/gui/client/batch.kt" \
   "$STD/wolin/gui/client/web_url.kt" \
   "$STD/wolin/gui/client/web_doc.kt" \
   "$OUT_DIR/app_web.kt"
-echo "Building app_write.prg (--os-gui-proc + wolin.gui reu_buf + batch + text_doc)..."
+echo "Building app_write.prg (--os-gui-proc + wolin.gui reu_buf + overlay + batch + text_doc)..."
 java -cp "$CP" pl.qus.wolin.driver.MainKt \
   --os-gui-proc \
   -o "$OUT_DIR/app_write.prg" \
@@ -141,6 +143,7 @@ java -cp "$CP" pl.qus.wolin.driver.MainKt \
   "$STD/wolin/os/syscalls.kt" \
   "$STD/wolin/gui/syscalls.kt" \
   "$STD/wolin/gui/client/reu_buf.kt" \
+  "$STD/wolin/gui/client/overlay.kt" \
   "$STD/wolin/gui/client/batch.kt" \
   "$STD/wolin/gui/client/text_doc.kt" \
   "$OUT_DIR/app_write.kt"
@@ -171,8 +174,15 @@ for bank, name in [
     (14, "app_prefs.prg"),
 ]:
     data = (out / name).read_bytes()[2:]  # strip 2-byte $6000 PRG load header
+    flags = data[3]
+    load_end = data[6] | (data[7] << 8)
+    res_len = load_end - 0x6000
+    ext_len = (data[14] | (data[15] << 8)) if (flags & 0x10) else 0
     off = (bank << 16) + 0x6000
-    reu[off:off + len(data)] = data
+    reu[off:off + res_len] = data[:res_len]
+    if ext_len > 0:
+        ext_off = (bank << 16) + 0xC000
+        reu[ext_off:ext_off + ext_len] = data[res_len:res_len + ext_len]
 (out / "gui_os.reu").write_bytes(reu)
 print(f"Wrote {out / 'gui_os.reu'} ({len(reu)} bytes)")
 PY

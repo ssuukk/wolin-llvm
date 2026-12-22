@@ -59,10 +59,11 @@ private const val FIND_MAX: ubyte = 30
 
 private const val POW10: uword[5] = [10000, 1000, 100, 10, 1]
 
-// Wire-format menu bar blob (174 B, <= GUI_MENU_MAX_BYTES = 256):
+// Wire-format menu bar blob (174 B, stored in process REU .reu_rodata!):
 //   File   : 1 New, 2 Open..., 3 Save, 4 Save As..., 5 Close
 //   Edit   : 10 Mark, 11 Cut, 12 Copy, 13 Paste, 14 Find..., 15 Select All
 //   Format : 20 Bold, 21 Underline, 22 Mono, 23 Plain, 24 Align Left, 25 Align Center, 26 Align Right
+@section(".reu_rodata")
 private const val WRITE_MENU_BLOB: ubyte[174] = [
     3,
     4, 0x46,0x69,0x6c,0x65, 5,                                          // "File" (5)
@@ -226,15 +227,21 @@ private noinline fun ensureCursorVisible() {
     }
 }
 
-// --- IEC / Meatloaf file I/O (1541-safe UTF-8 probe, SEQ read/write) ---
+// --- IEC / Meatloaf file I/O (1541-safe UTF-8 probe, SEQ read/write — Overlay 0) ---
 
+private const val OVL_IO: ubyte = 0
+private const val OVL_CMD: ubyte = 1
+private const val OVL_DRAW: ubyte = 2
+
+@section(".ovl0")
 private fun asciiToPetscii(c: ubyte): ubyte {
     if (c >= 0x61 && c <= 0x7a) return c - 0x20
     if (c >= 0x41 && c <= 0x5a) return c + 0x80
     return c
 }
 
-private noinline fun iecWriteCh15Str(s: string): ubyte {
+@section(".ovl0")
+private fun iecWriteCh15Str(s: string): ubyte {
     sysGuiBatchLock()
     var i: ubyte = 0
     while (s[i] != 0 && i < 16) {
@@ -246,7 +253,8 @@ private noinline fun iecWriteCh15Str(s: string): ubyte {
     return err
 }
 
-private noinline fun iecReadCh15Status(): ubyte {
+@section(".ovl0")
+private fun iecReadCh15Status(): ubyte {
     sysGuiBatchLock()
     val r: uword = guiIecOpRead(iecDevice, 15, 48)
     val n: ubyte = r.lo
@@ -265,7 +273,8 @@ private noinline fun iecReadCh15Status(): ubyte {
     return i
 }
 
-private noinline fun probeMeatloafUtf8() {
+@section(".ovl0")
+private fun probeMeatloafUtf8() {
     if (iecUtf8Probed) return
     iecUtf8Probed = true
     iecUtf8Mode = false
@@ -279,7 +288,8 @@ private noinline fun probeMeatloafUtf8() {
     }
 }
 
-private noinline fun stageFilename(nameBuf: ubyte[], nameLen: ubyte, suffix: string): ubyte {
+@section(".ovl0")
+private fun stageFilename(nameBuf: ubyte[], nameLen: ubyte, suffix: string): ubyte {
     var p: ubyte = 0
     var i: ubyte = 0
     while (i < nameLen && p < 60) {
@@ -295,7 +305,8 @@ private noinline fun stageFilename(nameBuf: ubyte[], nameLen: ubyte, suffix: str
     return p
 }
 
-private noinline fun doOpenFile(nameBuf: ubyte[], nameLen: ubyte) {
+@section(".ovl0")
+private fun doOpenFileOvl(nameBuf: ubyte[], nameLen: ubyte) {
     if (nameLen == 0) return
     setStatusMsg(a"Opening...")
     redraw()
@@ -354,7 +365,8 @@ private noinline fun doOpenFile(nameBuf: ubyte[], nameLen: ubyte) {
     redraw()
 }
 
-private noinline fun doSaveFile(nameBuf: ubyte[], nameLen: ubyte) {
+@section(".ovl0")
+private fun doSaveFileOvl(nameBuf: ubyte[], nameLen: ubyte) {
     if (nameLen == 0) return
     setStatusMsg(a"Saving...")
     redraw()
@@ -422,9 +434,22 @@ private noinline fun doSaveFile(nameBuf: ubyte[], nameLen: ubyte) {
     redraw()
 }
 
-// --- Rendering ---
+private noinline fun doOpenFile(nameBuf: ubyte[], nameLen: ubyte) {
+    val prev: ubyte = procOvlEnter(OVL_IO)
+    defer { procOvlLeave(prev) }
+    doOpenFileOvl(nameBuf, nameLen)
+}
 
-private noinline fun drawToggleBtn(var b: DrawBatch^, x: uword, label: string, active: bool) {
+private noinline fun doSaveFile(nameBuf: ubyte[], nameLen: ubyte) {
+    val prev: ubyte = procOvlEnter(OVL_IO)
+    defer { procOvlLeave(prev) }
+    doSaveFileOvl(nameBuf, nameLen)
+}
+
+// --- Rendering (Overlay 2: stays cached in $B000 while typing/scrolling!) ---
+
+@section(".ovl2")
+private fun drawToggleBtn(var b: DrawBatch^, x: uword, label: string, active: bool) {
     if (active) {
         b.fillRect(x, 1, BTN_W, 13, GuiDrawMode.SET)
         drawStr(b, x + 5, 4, label, FontStyle.BOLD | FontStyle.INVERT)
@@ -434,7 +459,8 @@ private noinline fun drawToggleBtn(var b: DrawBatch^, x: uword, label: string, a
     }
 }
 
-private noinline fun drawToolbar(var b: DrawBatch^) {
+@section(".ovl2")
+private fun drawToolbar(var b: DrawBatch^) {
     b.line(1, 15, WIN_W_PX - 2, 15, GuiDrawMode.SET)
 
     drawToggleBtn(b, BTN_BOLD_X, a"B", (tdocCurStyle & TDOC_BOLD) != 0)
@@ -480,7 +506,8 @@ private noinline fun drawToolbar(var b: DrawBatch^) {
     }
 }
 
-private noinline fun flushRun(var b: DrawBatch^) {
+@section(".ovl2")
+private fun flushRun(var b: DrawBatch^) {
     if (runLen == 0) return
     var st: ubyte = runStyle
     if (runSel) {
@@ -497,7 +524,8 @@ private noinline fun flushRun(var b: DrawBatch^) {
     runW = 0
 }
 
-private noinline fun drawDocLine(
+@section(".ovl2")
+private fun drawDocLine(
     var b: DrawBatch^,
     idx: ubyte,
     ry: ubyte,
@@ -506,8 +534,8 @@ private noinline fun drawDocLine(
     selS: uword,
     selE: uword
 ) {
-    val start: uword = tdocLineStart[idx]
-    val len: ubyte = tdocLineLen[idx]
+    val start: uword = tdocLineStartAt(idx)
+    val len: ubyte = tdocLineLenAt(idx)
     val end: uword = start + len.toUword()
 
     runX = VIEW_X + tdocLineOffsetX(idx).toUword()
@@ -555,35 +583,14 @@ private noinline fun drawDocLine(
     }
 }
 
-private noinline fun drawScrollBar(var b: DrawBatch^) {
-    b.line(SB_X, SB_Y, SB_X, SB_Y + SB_H - 1, GuiDrawMode.SET)
-    b.line(SB_X, SB_Y + 10, WIN_W_PX - 2, SB_Y + 10, GuiDrawMode.SET)
-    b.line(SB_X, SB_Y + SB_H - 10, WIN_W_PX - 2, SB_Y + SB_H - 10, GuiDrawMode.SET)
-    drawStr(b, SB_X + 2, SB_Y + 3, a"^", FontStyle.NORMAL)
-    drawStr(b, SB_X + 2, SB_Y + SB_H - 9, a"v", FontStyle.NORMAL)
-    if (tdocLineCount > VISIBLE_LINES) {
-        val maxS: ubyte = tdocLineCount - VISIBLE_LINES
-        var sp: ubyte = scrollPos
-        var step: ubyte = 1
-        if (maxS < 24) step = 4
-        else if (maxS < 48) step = 2
-        else if (maxS >= 96) sp = sp ushr 1
-        var ty: ubyte = SB_Y + 12
-        while (sp > 0 && ty < SB_Y + 108) {
-            ty = ty + step
-            sp--
-        }
-        b.fillRect(SB_X + 2, ty, 6, 12, GuiDrawMode.SET)
-    }
-}
-
-private noinline fun drawStatusBar(var b: DrawBatch^, curLine: ubyte) {
+@section(".ovl2")
+private fun drawStatusBar(var b: DrawBatch^, curLine: ubyte) {
     b.line(1, STATUS_Y, WIN_W_PX - 2, STATUS_Y, GuiDrawMode.SET)
     if (showStatusMsg) {
         var visLen: ubyte = if (statusMsgLen > 40) 40 else statusMsgLen
         b.textBytes(6, STATUS_Y + 3, statusMsgBuf, 0, visLen, FontStyle.NORMAL)
     } else {
-        val col: uword = (tdocCursor - tdocLineStart[curLine]) + 1
+        val col: uword = (tdocCursor - tdocLineStartAt(curLine)) + 1
         val words: uword = tdocWordCount()
         var p: ubyte = setBufStr(runBuf, a"Ln ", 46)
         p = appendBufDec(runBuf, p, (curLine + 1).toUword(), 46)
@@ -603,7 +610,8 @@ private noinline fun drawStatusBar(var b: DrawBatch^, curLine: ubyte) {
     b.line(gx - 2, 156, gx, 154, GuiDrawMode.SET)
 }
 
-private noinline fun redraw() {
+@section(".ovl2")
+private fun redrawOvl() {
     val curLine: ubyte = tdocCursorLine()
     val hasSel: bool = tdocHasSelection()
     val selS: uword = tdocSelStart()
@@ -619,14 +627,21 @@ private noinline fun redraw() {
             drawDocLine(this, idx, VIEW_Y + (vis * LINE_H), curLine, hasSel, selS, selE)
             vis++
         }
-        drawScrollBar(this)
+        scrollBar(SB_X, SB_Y, SB_H, tdocLineCount, VISIBLE_LINES, scrollPos)
         drawStatusBar(this, curLine)
     }
 }
 
-// --- Inline Prompt Handling (Open / Save As / Find) ---
+private noinline fun redraw() {
+    val prev: ubyte = procOvlEnter(OVL_DRAW)
+    defer { procOvlLeave(prev) }
+    redrawOvl()
+}
 
-private noinline fun beginPrompt(mode: ubyte) {
+// --- Inline Prompt Handling & Menu/Clipboard Actions (Overlay 1) ---
+
+@section(".ovl1")
+private fun beginPromptOvl(mode: ubyte) {
     promptMode = mode
     var i: ubyte = 0
     if (mode == PROMPT_OPEN || mode == PROMPT_SAVE) {
@@ -649,7 +664,8 @@ private noinline fun beginPrompt(mode: ubyte) {
     redraw()
 }
 
-private noinline fun submitPrompt() {
+@section(".ovl1")
+private fun submitPromptOvl() {
     val mode: ubyte = promptMode
     promptMode = PROMPT_NONE
     if (promptLen == 0) {
@@ -679,7 +695,8 @@ private noinline fun submitPrompt() {
     }
 }
 
-private noinline fun handlePromptKey(cp: uword): bool {
+@section(".ovl1")
+private fun handlePromptKeyOvl(cp: uword): bool {
     val ch: ubyte = if (cp.hi == 0) cp.lo else 0
     if (ch == GuiKey.ESC) {
         promptMode = PROMPT_NONE
@@ -687,7 +704,7 @@ private noinline fun handlePromptKey(cp: uword): bool {
         return true
     }
     if (ch == GuiKey.RETURN) {
-        submitPrompt()
+        submitPromptOvl()
         return false
     }
     if (ch == GuiKey.LEFT && promptPos > 0) {
@@ -729,9 +746,8 @@ private noinline fun handlePromptKey(cp: uword): bool {
     return false
 }
 
-// --- High-level Actions ---
-
-private noinline fun actionNew() {
+@section(".ovl1")
+private fun actionNewOvl() {
     promptMode = PROMPT_NONE
     tdocClear(VIEW_W)
     fnameLen = setBufStr(fnameBuf, a"untitled.txt", FNAME_MAX)
@@ -742,20 +758,23 @@ private noinline fun actionNew() {
     redraw()
 }
 
-private noinline fun actionSave() {
+@section(".ovl1")
+private fun actionSaveOvl() {
     if (hasSavedName && fnameLen > 0) {
         doSaveFile(fnameBuf, fnameLen)
     } else {
-        beginPrompt(PROMPT_SAVE)
+        beginPromptOvl(PROMPT_SAVE)
     }
 }
 
-private noinline fun actionCopy() {
+@section(".ovl1")
+private fun actionCopyOvl() {
     setStatusCount(a"Copied ", tdocCopy(), a" chars")
     redraw()
 }
 
-private noinline fun actionCut() {
+@section(".ovl1")
+private fun actionCutOvl() {
     val n: uword = tdocCut()
     ensureCursorVisible()
     hasDesiredPx = false
@@ -763,7 +782,8 @@ private noinline fun actionCut() {
     redraw()
 }
 
-private noinline fun actionPaste() {
+@section(".ovl1")
+private fun actionPasteOvl() {
     val n: uword = tdocPaste()
     ensureCursorVisible()
     hasDesiredPx = false
@@ -772,9 +792,10 @@ private noinline fun actionPaste() {
     redraw()
 }
 
-private noinline fun actionFindNext() {
+@section(".ovl1")
+private fun actionFindNextOvl() {
     if (findLen == 0) {
-        beginPrompt(PROMPT_FIND)
+        beginPromptOvl(PROMPT_FIND)
         return
     }
     if (tdocFindNext(findBuf, findLen)) {
@@ -786,19 +807,18 @@ private noinline fun actionFindNext() {
     redraw()
 }
 
-// --- Event Handler ---
-
-private noinline fun handleMenu(id: ubyte) {
+@section(".ovl1")
+private fun handleMenuOvl(id: ubyte) {
     clearStatusMsg()
-    if (id == 1) { actionNew(); return }
-    if (id == 2) { beginPrompt(PROMPT_OPEN); return }
-    if (id == 3) { actionSave(); return }
-    if (id == 4) { beginPrompt(PROMPT_SAVE); return }
+    if (id == 1) { actionNewOvl(); return }
+    if (id == 2) { beginPromptOvl(PROMPT_OPEN); return }
+    if (id == 3) { actionSaveOvl(); return }
+    if (id == 4) { beginPromptOvl(PROMPT_SAVE); return }
     if (id == 5) { win.close(); return }
-    if (id == 11) { actionCut(); return }
-    if (id == 12) { actionCopy(); return }
-    if (id == 13) { actionPaste(); return }
-    if (id == 14) { beginPrompt(PROMPT_FIND); return }
+    if (id == 11) { actionCutOvl(); return }
+    if (id == 12) { actionCopyOvl(); return }
+    if (id == 13) { actionPasteOvl(); return }
+    if (id == 14) { beginPromptOvl(PROMPT_FIND); return }
 
     if (id == 10) {
         tdocToggleMark()
@@ -824,6 +844,30 @@ private noinline fun handleMenu(id: ubyte) {
         return
     }
     redraw()
+}
+
+private noinline fun beginPrompt(mode: ubyte) {
+    val prev: ubyte = procOvlEnter(OVL_CMD)
+    defer { procOvlLeave(prev) }
+    beginPromptOvl(mode)
+}
+
+private noinline fun handlePromptKey(cp: uword): bool {
+    val prev: ubyte = procOvlEnter(OVL_CMD)
+    defer { procOvlLeave(prev) }
+    return handlePromptKeyOvl(cp)
+}
+
+private noinline fun actionFindNext() {
+    val prev: ubyte = procOvlEnter(OVL_CMD)
+    defer { procOvlLeave(prev) }
+    actionFindNextOvl()
+}
+
+private noinline fun handleMenu(id: ubyte) {
+    val prev: ubyte = procOvlEnter(OVL_CMD)
+    defer { procOvlLeave(prev) }
+    handleMenuOvl(id)
 }
 
 private noinline fun handleKey(cp: uword, mods: ubyte) {
@@ -924,18 +968,13 @@ private noinline fun handleMouse(mx: uword, my: ubyte, mods: ubyte) {
 
     // Right-hand scrollbar
     if (mx >= SB_X && my >= SB_Y && my < SB_Y + SB_H) {
-        if (tdocLineCount <= VISIBLE_LINES) return
-        val maxS: ubyte = tdocLineCount - VISIBLE_LINES
-        if (my < SB_Y + 11) {
-            if (scrollPos > 0) scrollPos--
-        } else if (my >= SB_Y + SB_H - 11) {
-            if (scrollPos < maxS) scrollPos++
-        } else if (my < SB_Y + (SB_H ushr 1)) {
-            scrollPos = if (scrollPos > 6) scrollPos - 6 else 0
-        } else {
-            scrollPos = if (scrollPos + 6 < maxS) scrollPos + 6 else maxS
+        val next: ubyte = guiScrollBarClick(
+            mx, my, SB_X, SB_Y, SB_H, tdocLineCount, VISIBLE_LINES, scrollPos
+        )
+        if (next != scrollPos) {
+            scrollPos = next
+            redraw()
         }
-        redraw()
         return
     }
 
@@ -967,7 +1006,8 @@ private noinline fun handleMouse(mx: uword, my: ubyte, mods: ubyte) {
     }
 }
 
-private noinline fun loadStarterDoc() {
+@section(".ovl0")
+private fun loadStarterDocOvl() {
     tdocClear(VIEW_W)
     tdocInsertString(a"Wolin Write\n", TDOC_BOLD, TDOC_ALIGN_CENTER)
     tdocInsertString(a"\n", 0, TDOC_ALIGN_LEFT)
@@ -984,13 +1024,15 @@ private noinline fun loadStarterDoc() {
     tdocRelayout()
 }
 
+private noinline fun loadStarterDoc() {
+    val prev: ubyte = procOvlEnter(OVL_IO)
+    defer { procOvlLeave(prev) }
+    loadStarterDocOvl()
+}
+
 private noinline fun registerMenu() {
     sysGuiBatchLock()
-    var i: ubyte = 0
-    while (i < 174) {
-        guiSysBatchBuf[i.toUword()] = WRITE_MENU_BLOB[i]
-        i++
-    }
+    procReuRead(addrOf(WRITE_MENU_BLOB), addrOf(guiSysBatchBuf), 174)
     sysGuiSetMenu(win.id, 174)
     sysGuiBatchUnlock()
 }

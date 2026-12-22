@@ -152,14 +152,21 @@ class GuiClientCompileTest {
                 stdlib.resolve("wolin/os/syscalls.kt").toString(),
                 stdlib.resolve("wolin/gui/syscalls.kt").toString(),
                 stdlib.resolve("wolin/gui/client/reu_buf.kt").toString(),
+                stdlib.resolve("wolin/gui/client/overlay.kt").toString(),
                 stdlib.resolve("wolin/gui/client/batch.kt").toString(),
                 stdlib.resolve("wolin/gui/client/text_doc.kt").toString(),
                 Path.of("examples/gui_os/app_write.kt").toString(),
             ),
         )
         assertEquals(0, rc, "app_write.wproc should compile cleanly")
-        val size = outPrg.readBytes().size
-        assertTrue(size in 100 until 24576, "app_write.wproc should fit in 24 KiB window, got $size bytes")
+        val bytes = outPrg.readBytes()
+        val flags = bytes[5].toInt() and 0xff
+        val loadEnd = (bytes[8].toInt() and 0xff) or ((bytes[9].toInt() and 0xff) shl 8)
+        val extSize = (bytes[16].toInt() and 0xff) or ((bytes[17].toInt() and 0xff) shl 8)
+        assertEquals(0x18, flags, "app_write.wproc should set GUI | REU_EXT flags")
+        assertTrue(loadEnd in 0x6010..0xB000, "app_write resident loadEnd=$loadEnd should sit below 0xB000")
+        assertTrue(extSize in 1..0x3F80, "app_write REU extSize=$extSize should fit in Region B")
+        assertEquals(2 + (loadEnd - 0x6000) + extSize, bytes.size, "app_write PRG length mismatch")
     }
 
     @Test fun `Web browser with REU-backed 16 KiB document and 16-slot history compiles cleanly`() {
@@ -174,6 +181,7 @@ class GuiClientCompileTest {
                 stdlib.resolve("wolin/os/syscalls.kt").toString(),
                 stdlib.resolve("wolin/gui/syscalls.kt").toString(),
                 stdlib.resolve("wolin/gui/client/reu_buf.kt").toString(),
+                stdlib.resolve("wolin/gui/client/overlay.kt").toString(),
                 stdlib.resolve("wolin/gui/client/batch.kt").toString(),
                 stdlib.resolve("wolin/gui/client/web_url.kt").toString(),
                 stdlib.resolve("wolin/gui/client/web_doc.kt").toString(),
@@ -181,8 +189,14 @@ class GuiClientCompileTest {
             ),
         )
         assertEquals(0, rc, "app_web.wproc should compile cleanly")
-        val size = outPrg.readBytes().size
-        assertTrue(size in 100 until 24576, "app_web.wproc should fit in 24 KiB window, got $size bytes")
+        val bytes = outPrg.readBytes()
+        val flags = bytes[5].toInt() and 0xff
+        val loadEnd = (bytes[8].toInt() and 0xff) or ((bytes[9].toInt() and 0xff) shl 8)
+        val extSize = (bytes[16].toInt() and 0xff) or ((bytes[17].toInt() and 0xff) shl 8)
+        assertEquals(0x18, flags, "app_web.wproc should set GUI | REU_EXT flags")
+        assertTrue(loadEnd in 0x6010..0xB000, "app_web resident loadEnd=$loadEnd should sit below 0xB000")
+        assertTrue(extSize in 1..0x3F80, "app_web REU extSize=$extSize should fit in Region B")
+        assertEquals(2 + (loadEnd - 0x6000) + extSize, bytes.size, "app_web PRG length mismatch")
     }
 
     @Test fun `Input Prefs app with WKM1 keymap and WMD1 mouse driver hot-swap compiles cleanly`() {

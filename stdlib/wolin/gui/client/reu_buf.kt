@@ -42,6 +42,9 @@ private fun procReuSysTaskInfo^0x0954(tid: ubyte^CPU.A): uword^CPU.AX
 
 private var wprocHdr0: ubyte^0x6000
 private var wprocHdr1: ubyte^0x6001
+private var wprocHdrFlags: ubyte^0x6003
+private var wprocHdrExtLo: ubyte^0x600e
+private var wprocHdrExtHi: ubyte^0x600f
 private var sysVecCurTask: ubyte^0x090c
 private var sysVecTaskInfo: ubyte^0x0954
 private var procReuIrqMask: bool^CPU.I
@@ -85,12 +88,24 @@ private noinline fun clearCacheMeta() {
     cacheVictim = 0
 }
 
+// Start of free Region B ($C000..$FF7F) after any static .reu_rodata / code
+// overlays advertised by the .wproc header (flags bit 4 + $600E..$600F).
+private fun procReuHiBase(): uword {
+    if (wprocHdr0 == 0x57 && wprocHdr1 == 0x50 && (wprocHdrFlags & 0x10) != 0) {
+        val ext: uword = uword(wprocHdrExtHi, wprocHdrExtLo)
+        if (ext <= PROC_REU_HI_END - PROC_REU_HI_START) {
+            return PROC_REU_HI_START + ext
+        }
+    }
+    return PROC_REU_HI_START
+}
+
 // Explicitly bind the library to a specific REU [bank] and reset the arena
 // (useful in standalone non-OS VICE unit tests).
 noinline fun procReuInitBank(bank: ubyte) {
     procReuBank = bank
     arenaLoNext = PROC_REU_LO_START
-    arenaHiNext = PROC_REU_HI_START
+    arenaHiNext = procReuHiBase()
     clearCacheMeta()
 }
 
@@ -112,7 +127,7 @@ noinline fun procReuEnsureInit() {
 noinline fun procReuResetArena() {
     procReuEnsureInit()
     arenaLoNext = PROC_REU_LO_START
-    arenaHiNext = PROC_REU_HI_START
+    arenaHiNext = procReuHiBase()
     clearCacheMeta()
 }
 

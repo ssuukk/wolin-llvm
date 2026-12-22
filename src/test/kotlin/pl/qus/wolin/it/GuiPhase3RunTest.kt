@@ -44,6 +44,7 @@ class GuiPhase3RunTest {
                 stdlib.resolve("wolin/os/syscalls.kt").toString(),
                 stdlib.resolve("wolin/gui/vic_bank3.kt").toString(),
                 stdlib.resolve("wolin/gui/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/client/overlay.kt").toString(),
                 stdlib.resolve("wolin/gui/font_reu.kt").toString(),
                 stdlib.resolve("wolin/gui/font_render.kt").toString(),
                 stdlib.resolve("wolin/gui/surface.kt").toString(),
@@ -58,6 +59,21 @@ class GuiPhase3RunTest {
         assertEquals(0, rc, "failed to compile gui_server.wproc")
         val bytes = srvPrg.readBytes()
         return bytes.copyOfRange(2, bytes.size)
+    }
+
+    private fun packWprocPayload(payload: ByteArray, reuImage: ByteArray, bank: Int) {
+        val flags = payload[3].toInt() and 0xff
+        val loadEnd = (payload[6].toInt() and 0xff) or ((payload[7].toInt() and 0xff) shl 8)
+        val resLen = loadEnd - 0x6000
+        val extLen = if ((flags and 0x10) != 0) {
+            (payload[14].toInt() and 0xff) or ((payload[15].toInt() and 0xff) shl 8)
+        } else {
+            0
+        }
+        payload.copyInto(reuImage, destinationOffset = (bank shl 16) + 0x6000, startIndex = 0, endIndex = resLen)
+        if (extLen > 0) {
+            payload.copyInto(reuImage, destinationOffset = (bank shl 16) + 0xC000, startIndex = resLen, endIndex = resLen + extLen)
+        }
     }
 
     @Test fun `gui_server wproc handles live drag, client clicks, top menu bar dropdowns, and close box in VICE`() {
@@ -165,7 +181,7 @@ class GuiPhase3RunTest {
 
         val reuImage = ByteArray(1024 * 1024)
         Path.of("examples/gui_os/sysfont.bin").readBytes().copyInto(reuImage, destinationOffset = 0x8000)
-        srvPayload.copyInto(reuImage, destinationOffset = (5 shl 16) + 0x6000)
+        packWprocPayload(srvPayload, reuImage, 5)
         procPayload.copyInto(reuImage, destinationOffset = (6 shl 16) + 0x6000)
         tasksPayload.copyInto(reuImage, destinationOffset = (11 shl 16) + 0x6000)
         val reuFile = dir.resolve("gui_p3_reu.bin")
@@ -427,7 +443,7 @@ class GuiPhase3RunTest {
 
         val reuImage = ByteArray(1024 * 1024)
         Path.of("examples/gui_os/sysfont.bin").readBytes().copyInto(reuImage, destinationOffset = 0x8000)
-        srvPayload.copyInto(reuImage, destinationOffset = (5 shl 16) + 0x6000)
+        packWprocPayload(srvPayload, reuImage, 5)
         procPayload.copyInto(reuImage, destinationOffset = (6 shl 16) + 0x6000)
         tasksPayload.copyInto(reuImage, destinationOffset = (11 shl 16) + 0x6000)
         val reuFile = dir.resolve("gui_del_storm_reu.bin")
@@ -655,7 +671,7 @@ class GuiPhase3RunTest {
 
         val reuImage = ByteArray(1024 * 1024)
         Path.of("examples/gui_os/sysfont.bin").readBytes().copyInto(reuImage, destinationOffset = 0x8000)
-        srvPayload.copyInto(reuImage, destinationOffset = (5 shl 16) + 0x6000)
+        packWprocPayload(srvPayload, reuImage, 5)
         procPayload.copyInto(reuImage, destinationOffset = (6 shl 16) + 0x6000)
         tasksPayload.copyInto(reuImage, destinationOffset = (11 shl 16) + 0x6000)
         val reuFile = dir.resolve("gui_tasks_reu.bin")
@@ -700,7 +716,12 @@ class GuiPhase3RunTest {
                     // Launches standalone app_tasks.wproc from REU Bank 11!
                     inject(GuiEventType.MOUSE_DOWN, 16, 6, uword(0, GuiMod.LMB))
                     inject(GuiEventType.MOUSE_DOWN, 16, 34, uword(0, GuiMod.LMB))
-                    osSleep(20)
+                    var waited: ubyte = 0
+                    while (waited < 80 && guiScreen[guiCellOffset(5, 6)] != 0x30) {
+                        osSleep(1)
+                        waited++
+                    }
+                    kout[12] = waited
 
                     // Popup at col=5,row=4: 2-row Classic Mac chrome 0x01, client at row 6 (0x01), text at x=10,y=6 -> col=6,row=6,y=6.
                     kout[5] = guiScreen[guiCellOffset(5, 4)]
@@ -720,8 +741,12 @@ class GuiPhase3RunTest {
                     kout[10] = guiBitmap[guiBitmapCellOffset(36, 7) + 1]
                     inject(GuiEventType.MOUSE_DOWN, 292, 68, uword(0, GuiMod.LMB))
                     inject(GuiEventType.MOUSE_DOWN, 292, 68, uword(0, GuiMod.LMB))
-                    osSleep(20)
-                    kout[11] = guiScreen[guiCellOffset(5, 4)] // 0x01 Task Manager reopened by desktop icon!
+                    waited = 0
+                    while (waited < 60 && guiScreen[guiCellOffset(5, 4)] != 0xd0) {
+                        osSleep(1)
+                        waited++
+                    }
+                    kout[11] = guiScreen[guiCellOffset(5, 4)] // 0xd0 Task Manager reopened by desktop icon!
                     kout[15] = 0xcc
                 }
                 osTaskExit()
@@ -797,7 +822,7 @@ class GuiPhase3RunTest {
             assertTrue((dump[3] and 0x0f) != 0, "app task active")
             assertEquals(6, dump[4], "app task proc bank == 6")
             assertEquals(0xd0, dump[5], "Task Info popup terminal title chrome color == 0xd0 (LIGHT_GREEN on BLACK)")
-            assertEquals(0x30, dump[6], "Task Info popup summary header color == 0x30 (CYAN on BLACK)")
+            assertEquals(0x30, dump[6], "Task Info popup summary header color == 0x30 (CYAN on BLACK); dump=$dump")
             assertTrue(dump[7] != 0, "Task Info popup rendered text pixels")
             assertEquals(0x16, dump[8], "popup close restores app client cell at (5,4)")
             assertEquals(0x16, dump[9], "popup close restores app client cell at (5,6)")
@@ -905,7 +930,7 @@ class GuiPhase3RunTest {
 
         val reuImage = ByteArray(1024 * 1024)
         Path.of("examples/gui_os/sysfont.bin").readBytes().copyInto(reuImage, destinationOffset = 0x8000)
-        srvPayload.copyInto(reuImage, destinationOffset = (5 shl 16) + 0x6000)
+        packWprocPayload(srvPayload, reuImage, 5)
         appA.copyInto(reuImage, destinationOffset = (6 shl 16) + 0x6000)
         appB.copyInto(reuImage, destinationOffset = (7 shl 16) + 0x6000)
         val reuFile = dir.resolve("batch_reu.bin")
@@ -1083,7 +1108,7 @@ class GuiPhase3RunTest {
 
         val reuImage = ByteArray(1024 * 1024)
         Path.of("examples/gui_os/sysfont.bin").readBytes().copyInto(reuImage, destinationOffset = 0x8000)
-        srvPayload.copyInto(reuImage, destinationOffset = (5 shl 16) + 0x6000)
+        packWprocPayload(srvPayload, reuImage, 5)
         appPayload.copyInto(reuImage, destinationOffset = (6 shl 16) + 0x6000)
         val reuFile = dir.resolve("autoflush_reu.bin")
         reuFile.writeBytes(reuImage)
@@ -1188,6 +1213,213 @@ class GuiPhase3RunTest {
             assertEquals(0x07, dump[2], "Chunk 2 cellColor (0x07) after auto-flush preserved; dump=$dump")
             assertEquals(0xff, dump[3], "Chunk 2 fillRect pixels (0xFF) after auto-flush preserved; dump=$dump")
             assertTrue(dump[4] != 0, "REU-stored window title rendered pixels; dump=$dump")
+        } finally {
+            workDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test fun `window switcher hotkey and Win menu raise completely buried windows`() {
+        val dir = Files.createTempDirectory("wolinc-gui-switcher-it")
+        val stdlib = Path.of("stdlib")
+        val srvPayload = buildGuiServer(dir, stdlib)
+
+        // App opens 3 identical-footprint stacked windows (WinA=0x12, WinB=0x15, WinC=0x16)
+        // so WinA and WinB are 100% buried under WinC, and counts any leaked Space KEY_DOWN.
+        val appSrc = dir.resolve("app_switcher.kt")
+        appSrc.writeText(
+            """
+            package demo.app_switcher
+            import wolin.gui.*
+            import wolin.os.*
+
+            var aout: ubyte[16]^0x0210
+
+            fun main() {
+                var wA = GuiWindow()
+                var wB = GuiWindow()
+                var wC = GuiWindow()
+                wA.open(4, 3, 14, 8, a"WinA", 0x12, 0x01)
+                wB.open(4, 3, 14, 8, a"WinB", 0x15, 0x01)
+                wC.open(4, 3, 14, 8, a"WinC", 0x16, 0x01)
+                aout[0] = 0 // leaked Space count
+                aout[1] = 1 // ready
+                sysSend(5, 1)
+                var ev: GuiEvent
+                while (true) {
+                    if (guiWaitEvent(ev, 50)) {
+                        if (ev.type == GuiEventType.KEY_DOWN && ev.param == 0x0020) {
+                            aout[0] = aout[0] + 1
+                        }
+                    }
+                }
+            }
+            """.trimIndent(),
+        )
+        val appPrg = dir.resolve("app_switcher.prg")
+        val appRc = runCli(
+            listOf(
+                "--os-gui-proc",
+                "-o", appPrg.toString(),
+                stdlib.resolve("wolin/os/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/client/batch.kt").toString(),
+                stdlib.resolve("wolin/gui/client/widget.kt").toString(),
+                appSrc.toString(),
+            ),
+        )
+        assertEquals(0, appRc, "failed to compile app_switcher.wproc")
+        val appBytes = appPrg.readBytes()
+        val appPayload = appBytes.copyOfRange(2, appBytes.size)
+
+        val reuImage = ByteArray(1024 * 1024)
+        Path.of("examples/gui_os/sysfont.bin").readBytes().copyInto(reuImage, destinationOffset = 0x8000)
+        packWprocPayload(srvPayload, reuImage, 5)
+        packWprocPayload(appPayload, reuImage, 6)
+        val reuFile = dir.resolve("switcher_reu.bin")
+        reuFile.writeBytes(reuImage)
+
+        val kernelSrc = dir.resolve("kernel.kt")
+        kernelSrc.writeText(
+            """
+            package demo.switcher_kernel
+            import wolin.gui.*
+            import wolin.os.*
+
+            var kout: ubyte[16]^0x0200
+            var aout: ubyte[16]^0x0210
+
+            fun injectKey(type: ubyte, mods: ubyte, ch: uword) {
+                var ev: GuiEvent
+                ev.type = type
+                ev.winId = 0
+                ev.x = 0
+                ev.y = 0
+                ev.mods = mods
+                ev.param = ch
+                guiInputInjectEvent(ev)
+                osSleep(3)
+            }
+
+            fun injectClick(x: uword, y: ubyte) {
+                var ev: GuiEvent
+                ev.type = GuiEventType.MOUSE_DOWN
+                ev.winId = 0
+                ev.x = x
+                ev.y = y
+                ev.mods = GuiMod.LMB
+                ev.param = uword(0, GuiMod.LMB)
+                guiInputInjectEvent(ev)
+                osSleep(4)
+            }
+
+            fun driver(arg: uword) {
+                var msg: uword = 0
+                if (sysRecv(5, msg)) {
+                    osSleep(6)
+                    // 0: initially WinC (0x16) is on top
+                    kout[0] = guiScreen[guiCellOffset(6, 6)]
+
+                    // 1: C=+Space cycles forward: WinA (0x12) raised from bottom to top
+                    injectKey(GuiEventType.KEY_DOWN, GuiMod.CBM, 0x0020)
+                    injectKey(GuiEventType.KEY_UP, 0, 0x0020)
+                    osSleep(4)
+                    kout[1] = guiScreen[guiCellOffset(6, 6)]
+
+                    // 2: Ctrl+Space cycles forward: WinB (0x15) raised to top
+                    injectKey(GuiEventType.KEY_DOWN, GuiMod.CTRL, 0x0020)
+                    injectKey(GuiEventType.KEY_UP, GuiMod.CTRL, 0x0020)
+                    osSleep(4)
+                    kout[2] = guiScreen[guiCellOffset(6, 6)]
+
+                    // 3: Shift+C=+Space cycles backward: WinB demoted, WinA (0x12) back on top
+                    injectKey(GuiEventType.KEY_DOWN, GuiMod.CBM | GuiMod.SHIFT, 0x0020)
+                    injectKey(GuiEventType.KEY_UP, GuiMod.CBM | GuiMod.SHIFT, 0x0020)
+                    osSleep(4)
+                    kout[3] = guiScreen[guiCellOffset(6, 6)]
+
+                    // 4: Open right-aligned "Win" menu (x=258, y=6); z-order top-down is [WinA, WinC, WinB].
+                    //    Item 2 (WinB) is at padTop=2 + 24..35 -> y=16+26..37 -> click (x=290, y=46).
+                    injectClick(258, 6)
+                    injectClick(290, 46)
+                    osSleep(4)
+                    kout[4] = guiScreen[guiCellOffset(6, 6)]
+
+                    // 5: Confirm Space hotkeys were swallowed (not leaked to app)
+                    kout[5] = aout[0]
+                    kout[15] = 0x55
+                }
+                osTaskExit()
+                while (true) {}
+            }
+
+            fun main() {
+                guiInitVideo()
+                if (osInit(useKernalIrq = false)) {
+                    guiEventsInit()
+                    val srvBank: ubyte = osAllocProcBank() // Bank 5
+                    if (srvBank == 5) osLoadProcessFromReu(srvBank, 5)
+                    val appBank: ubyte = osAllocProcBank() // Bank 6
+                    if (appBank == 6) osLoadProcessFromReu(appBank, 2)
+                    osSpawn(driver, 0, 3)
+                    osStart()
+                }
+                while (true) {}
+            }
+            """.trimIndent(),
+        )
+
+        val kernelPrg = dir.resolve("switcher_kernel.prg").toAbsolutePath()
+        val sdk = SdkLocator.locate(
+            explicit = null,
+            env = System.getenv(),
+            globRoots = listOf(Path.of(System.getProperty("user.home"), ".local/share/rust-mos")),
+        )
+        val workDir = Files.createTempDirectory("wolinc-gui-switcher-ir")
+        try {
+            val inputs = listOf(
+                stdlib.resolve("c64/cia.kt"),
+                stdlib.resolve("c64/vic.kt"),
+                stdlib.resolve("c64/sid.kt"),
+                stdlib.resolve("c64/reu.kt"),
+                stdlib.resolve("c64/ultimate.kt"),
+                stdlib.resolve("wolin/os/kernel.kt"),
+                stdlib.resolve("wolin/os/sync.kt"),
+                stdlib.resolve("wolin/os/mailbox.kt"),
+                stdlib.resolve("wolin/os/loader.kt"),
+                stdlib.resolve("wolin/os/syscall_impl.kt"),
+                stdlib.resolve("wolin/os/syscalls.kt"),
+                stdlib.resolve("wolin/gui/vic_bank3.kt"),
+                stdlib.resolve("wolin/gui/cursor_sprites.kt"),
+                stdlib.resolve("wolin/gui/syscalls.kt"),
+                stdlib.resolve("wolin/gui/events.kt"),
+                stdlib.resolve("wolin/gui/input_driver.kt"),
+                stdlib.resolve("wolin/gui/syscall_impl.kt"),
+                kernelSrc,
+            )
+            val linked = compileToPrgFile(
+                inputs = inputs,
+                output = kernelPrg,
+                sdk = sdk,
+                workDir = workDir,
+                osGuiKernel = true,
+            ) ?: error("wolinc failed to compile switcher test kernel")
+            assertTrue(linked.isNotEmpty())
+
+            val mem = ViceRunner().run(
+                kernelPrg,
+                0x0200,
+                0x020F,
+                5_000L,
+                listOf("-autostartprgmode", "1", "-reu", "-reusize", "1024", "-reuimage", reuFile.toString()),
+            )
+            val dump = mem.map { it.toInt() and 0xff }
+            assertEquals(0x55, dump[15], "kernel sentinel missing; dump=$dump")
+            assertEquals(0x16, dump[0], "WinC initially on top; dump=$dump")
+            assertEquals(0x12, dump[1], "C=+Space raised buried WinA; dump=$dump")
+            assertEquals(0x15, dump[2], "Ctrl+Space raised buried WinB; dump=$dump")
+            assertEquals(0x12, dump[3], "Shift+C=+Space cycled back to WinA; dump=$dump")
+            assertEquals(0x15, dump[4], "Win menu raised buried WinB directly; dump=$dump")
+            assertEquals(0, dump[5], "Space hotkey was swallowed and not leaked to app; dump=$dump")
         } finally {
             workDir.toFile().deleteRecursively()
         }

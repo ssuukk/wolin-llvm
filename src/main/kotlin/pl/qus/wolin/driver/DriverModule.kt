@@ -115,6 +115,40 @@ class DriverModule(private val b: IrBuilder) {
             if ("wolin.os.kernel.__osProcMinBank" in externals) {
                 add(linkerSymGetter("wolin.os.kernel.__osProcMinBank", "__os_proc_min_bank"))
             }
+            if ("wolin.gui.overlay.__ovlWinBase" in externals) {
+                add(linkerSymGetter("wolin.gui.overlay.__ovlWinBase", "__ovl_win_base"))
+            }
+            if ("wolin.gui.overlay.__ovlReuOff" in externals || "wolin.gui.overlay.__ovlSize" in externals) {
+                val offWords = (0..7).joinToString(", ") { "__ovl${it}_reu_off" }
+                val szWords = (0..7).joinToString(", ") { "__ovl${it}_size" }
+                add(
+                    """
+                    module asm ".section .rodata.__wolin_ovl_tbl,\22a\22,@progbits"
+                    module asm ".globl __wolin_ovl_off_tbl"
+                    module asm "__wolin_ovl_off_tbl:"
+                    module asm "  .word $offWords"
+                    module asm ".globl __wolin_ovl_size_tbl"
+                    module asm "__wolin_ovl_size_tbl:"
+                    module asm "  .word $szWords"
+                    @__wolin_ovl_off_tbl = external constant [8 x i16]
+                    @__wolin_ovl_size_tbl = external constant [8 x i16]
+                    define i16 @"wolin.gui.overlay.__ovlReuOff"(i8 %id) {
+                    entry:
+                      %idx = zext i8 %id to i16
+                      %p = getelementptr [8 x i16], ptr @__wolin_ovl_off_tbl, i16 0, i16 %idx
+                      %v = load i16, ptr %p
+                      ret i16 %v
+                    }
+                    define i16 @"wolin.gui.overlay.__ovlSize"(i8 %id) {
+                    entry:
+                      %idx = zext i8 %id to i16
+                      %p = getelementptr [8 x i16], ptr @__wolin_ovl_size_tbl, i16 0, i16 %idx
+                      %v = load i16, ptr %p
+                      ret i16 %v
+                    }
+                    """.trimIndent(),
+                )
+            }
         }.joinToString("\n\n")
         val hasOsSwitch = OsSwitchRuntime.TRIGGER_SYMBOL in externals
         val hasOsSyscalls = OsSyscallRuntime.TRIGGER_SYMBOL in externals

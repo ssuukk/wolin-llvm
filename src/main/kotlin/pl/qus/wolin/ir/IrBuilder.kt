@@ -33,6 +33,8 @@ class IrBuilder(private val defaultFunctionAttrs: List<String> = emptyList()) {
         val linkage: String?,
         /** The function's attribute group, e.g. `["interrupt"]`. */
         val attributes: List<String>,
+        /** Optional linker section (`section "..."`). */
+        val section: String? = null,
     ) {
         val blocks = mutableListOf<Block>()
         val usedLabels = mutableSetOf<String>()
@@ -72,6 +74,7 @@ class IrBuilder(private val defaultFunctionAttrs: List<String> = emptyList()) {
         params: List<IrValue> = emptyList(),
         linkage: String? = null,
         attributes: List<String> = emptyList(),
+        section: String? = null,
     ) {
         check(open == null) { "function ${open?.name} is still open" }
         val mergedAttrs = if (defaultFunctionAttrs.isEmpty() || "alwaysinline" in attributes) {
@@ -79,7 +82,7 @@ class IrBuilder(private val defaultFunctionAttrs: List<String> = emptyList()) {
         } else {
             (attributes + defaultFunctionAttrs).distinct()
         }
-        val fn = Function(name, retType, params, linkage, mergedAttrs)
+        val fn = Function(name, retType, params, linkage, mergedAttrs, section)
         fn.blocks += Block("entry")
         fn.usedLabels += "entry"
         params.forEach { fn.usedLabels += it.name.removePrefix("%") }
@@ -273,6 +276,9 @@ class IrBuilder(private val defaultFunctionAttrs: List<String> = emptyList()) {
                     newGroupId = it
                 }
                 out.append(" #").append(groupId)
+            }
+            if (fn.section != null) {
+                out.append(" section \"").append(fn.section).append('"')
             }
             out.append(" {\n")
             for (block in fn.blocks) {

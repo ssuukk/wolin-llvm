@@ -372,6 +372,28 @@ class AstBuilder(private val baseDir: Path? = null) {
         }
         val name = ctx.identifier()?.let { qualifiedName(it) } ?: unsupported("anonymous function")
         val modifiers = ctx.modifierList()?.modifier().orEmpty()
+        var fnSection: String? = null
+        for (annGroup in ctx.modifierList()?.annotations().orEmpty()) {
+            val ann = annGroup.annotation() ?: unsupported("annotation")
+            val labelRef = ann.LabelReference() ?: unsupported("annotation")
+            val annName = labelRef.text.removePrefix("@")
+            val valueArgs = ann.valueArguments()?.valueArgument().orEmpty()
+            val annLine = ann.start.line
+            when (annName) {
+                "section" -> {
+                    if (ann.typeArguments() != null || valueArgs.size != 1) {
+                        throw SemaException("@section requires 1 ASCII string literal argument", annLine)
+                    }
+                    val sec = unwrapStringLiteral(valueArgs[0].expression())?.let(::rawAsciiString)
+                        ?: throw SemaException("@section requires a constant ASCII string literal", annLine)
+                    if (sec.isEmpty()) {
+                        throw SemaException("@section name cannot be empty", annLine)
+                    }
+                    fnSection = sec
+                }
+                else -> unsupported("annotation '@$annName' on function")
+            }
+        }
         var visibility = Visibility.PUBLIC
         var seenVisibility: Visibility? = null
         for (m in modifiers) {
@@ -457,6 +479,12 @@ class AstBuilder(private val baseDir: Path? = null) {
                     ctx.start.line,
                 )
             }
+            if (fnSection != null && (isInline || isExternal || fixedAddress != null)) {
+                throw SemaException(
+                    "@section cannot be combined with inline, external, or fixed-address functions: $name",
+                    ctx.start.line,
+                )
+            }
 
             FunDecl(
                 name, params, retType, body, isInterrupt, fixedAddress, returnAt,
@@ -469,6 +497,7 @@ class AstBuilder(private val baseDir: Path? = null) {
                 typeBounds = typeBounds,
                 visibility = visibility,
                 receiverType = receiverInfo?.type,
+                section = fnSection,
             )
         } finally {
             activeTypeParams.clear()

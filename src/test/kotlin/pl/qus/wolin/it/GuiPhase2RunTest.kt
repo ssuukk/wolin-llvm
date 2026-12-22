@@ -45,6 +45,7 @@ class GuiPhase2RunTest {
                 stdlib.resolve("wolin/os/syscalls.kt").toString(),
                 stdlib.resolve("wolin/gui/vic_bank3.kt").toString(),
                 stdlib.resolve("wolin/gui/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/client/overlay.kt").toString(),
                 stdlib.resolve("wolin/gui/font_reu.kt").toString(),
                 stdlib.resolve("wolin/gui/font_render.kt").toString(),
                 stdlib.resolve("wolin/gui/surface.kt").toString(),
@@ -59,6 +60,21 @@ class GuiPhase2RunTest {
         assertEquals(0, rc, "failed to compile gui_server.wproc")
         val bytes = srvPrg.readBytes()
         return bytes.copyOfRange(2, bytes.size)
+    }
+
+    private fun packWprocPayload(payload: ByteArray, reuImage: ByteArray, bank: Int) {
+        val flags = payload[3].toInt() and 0xff
+        val loadEnd = (payload[6].toInt() and 0xff) or ((payload[7].toInt() and 0xff) shl 8)
+        val resLen = loadEnd - 0x6000
+        val extLen = if ((flags and 0x10) != 0) {
+            (payload[14].toInt() and 0xff) or ((payload[15].toInt() and 0xff) shl 8)
+        } else {
+            0
+        }
+        payload.copyInto(reuImage, destinationOffset = (bank shl 16) + 0x6000, startIndex = 0, endIndex = resLen)
+        if (extLen > 0) {
+            payload.copyInto(reuImage, destinationOffset = (bank shl 16) + 0xC000, startIndex = resLen, endIndex = resLen + extLen)
+        }
     }
 
     @Test fun `microkernel + gui_server wproc renders proportional font, overlapping colored windows, and REU re-reveal in VICE`() {
@@ -175,7 +191,7 @@ class GuiPhase2RunTest {
         val reuImage = ByteArray(1024 * 1024)
         val sysfont = Path.of("examples/gui_os/sysfont.bin").readBytes()
         sysfont.copyInto(reuImage, destinationOffset = 0x8000)
-        srvPayload.copyInto(reuImage, destinationOffset = (5 shl 16) + 0x6000)
+        packWprocPayload(srvPayload, reuImage, 5)
         procPayload.copyInto(reuImage, destinationOffset = (6 shl 16) + 0x6000)
         val reuFile = dir.resolve("gui_p2_reu.bin")
         reuFile.writeBytes(reuImage)

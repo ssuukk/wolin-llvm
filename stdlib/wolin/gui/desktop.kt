@@ -23,18 +23,26 @@ const val GUI_ICON_H: ubyte = 3
 const val GUI_ICON_REU_BASE: uword = 0x9800
 const val GUI_DBLCLICK_TICKS: uword = 32 // ~0.64 s at 50 Hz
 
-// Icon tables indexed by 0..2 (0 = Files, 1 = Tasks, 2 = Web).
+private const val GUI_OVL_DESKTOP: ubyte = 2
+
+// Icon tables indexed by 0..2 (0 = Files, 1 = Tasks, 2 = Web; stored in .ovl2).
+@section(".ovl2")
 private const val ICON_COL: ubyte[3] = [35, 35, 35]
+@section(".ovl2")
 private const val ICON_ROW: ubyte[3] = [3, 7, 11]
+@section(".ovl2")
 private const val ICON_GLYPH: ubyte[3] = [0, 5, 6]
 
 // Packed ASCII labels + start offsets + lengths ("FilesTasksWeb")
+@section(".ovl2")
 private const val ICON_LABELS: ubyte[13] = [
     0x46, 0x69, 0x6c, 0x65, 0x73,             // "Files" (0, 5)
     0x54, 0x61, 0x73, 0x6b, 0x73,             // "Tasks" (5, 5)
     0x57, 0x65, 0x62                          // "Web"   (10, 3)
 ]
+@section(".ovl2")
 private const val ICON_LBL_OFF: ubyte[3] = [0, 5, 10]
+@section(".ovl2")
 private const val ICON_LBL_LEN: ubyte[3] = [5, 5, 3]
 
 // 24-byte REU fetch buffer in free VIC Bank 3 gap ($FF80-$FF97; $FF40-$FF7F is font ranges).
@@ -48,8 +56,9 @@ fun guiDesktopInit() {
     guiLastIconClickTick = 0
 }
 
-// Return icon index (0..5) covering cell ([col], [row]), or GUI_ICON_NONE.
-noinline fun guiDesktopIconAt(col: ubyte, row: ubyte): ubyte {
+// Return icon index (0..2) covering cell ([col], [row]), or GUI_ICON_NONE.
+@section(".ovl2")
+private fun guiDesktopIconAtOvl(col: ubyte, row: ubyte): ubyte {
     var i: ubyte = 0
     while (i < GUI_ICON_COUNT) {
         val c0: ubyte = ICON_COL[i]
@@ -64,7 +73,8 @@ noinline fun guiDesktopIconAt(col: ubyte, row: ubyte): ubyte {
     return GUI_ICON_NONE
 }
 
-private noinline fun markIconDirty(idx: ubyte) {
+@section(".ovl2")
+private fun markIconDirty(idx: ubyte) {
     if (idx < GUI_ICON_COUNT) {
         guiMarkDirtyRect(ICON_COL[idx], ICON_ROW[idx], GUI_ICON_W, GUI_ICON_H)
     }
@@ -72,8 +82,9 @@ private noinline fun markIconDirty(idx: ubyte) {
 
 // Render desktop icon pixels (if any) into live VIC Bank 3 bitmap cell at
 // [bmpOff] for desktop cell ([col], [row]). Called before drop shadow overlay.
-noinline fun guiDesktopCompositeCell(col: ubyte, row: ubyte, bmpOff: uword) {
-    val idx: ubyte = guiDesktopIconAt(col, row)
+@section(".ovl2")
+private fun guiDesktopCompositeCellOvl(col: ubyte, row: ubyte, bmpOff: uword) {
+    val idx: ubyte = guiDesktopIconAtOvl(col, row)
     if (idx == GUI_ICON_NONE) return
     val lCol: ubyte = col - ICON_COL[idx]
     val lRow: ubyte = row - ICON_ROW[idx]
@@ -118,10 +129,19 @@ noinline fun guiDesktopCompositeCell(col: ubyte, row: ubyte, bmpOff: uword) {
     }
 }
 
+noinline fun guiDesktopCompositeCell(col: ubyte, row: ubyte, bmpOff: uword) {
+    // Fast resident reject: all desktop icons live in cols 35..38, rows 3..13.
+    if (col < 35 || col > 38 || row < 3 || row > 13) return
+    val prev: ubyte = procOvlEnter(GUI_OVL_DESKTOP)
+    defer { procOvlLeave(prev) }
+    guiDesktopCompositeCellOvl(col, row, bmpOff)
+}
+
 // Handle a left-click on an uncovered desktop cell ([col], [row]).
 // Single-click selects the icon; double-click launches/focuses its app.
-noinline fun guiDesktopHandleClick(col: ubyte, row: ubyte) {
-    val idx: ubyte = guiDesktopIconAt(col, row)
+@section(".ovl2")
+private fun guiDesktopHandleClickOvl(col: ubyte, row: ubyte) {
+    val idx: ubyte = guiDesktopIconAtOvl(col, row)
     val now: uword = sysTicks()
     if (idx == GUI_ICON_NONE) {
         if (guiSelectedIcon != GUI_ICON_NONE) {
@@ -144,4 +164,10 @@ noinline fun guiDesktopHandleClick(col: ubyte, row: ubyte) {
         markIconDirty(prev)
     }
     markIconDirty(idx)
+}
+
+noinline fun guiDesktopHandleClick(col: ubyte, row: ubyte) {
+    val prev: ubyte = procOvlEnter(GUI_OVL_DESKTOP)
+    defer { procOvlLeave(prev) }
+    guiDesktopHandleClickOvl(col, row)
 }

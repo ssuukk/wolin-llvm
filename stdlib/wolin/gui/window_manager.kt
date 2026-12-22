@@ -18,20 +18,28 @@ const val TM_MAX_TASKS: ubyte = 16
 @section(".bss") internal var guiDragOffCol: ubyte = 0
 @section(".bss") internal var guiDragOffRow: ubyte = 0
 @section(".bss") internal var guiServerReady: bool = false
+@section(".bss") private var guiSwallowSpaceUp: bool = false
 @section(".bss") private var guiSysAppTid: ubyte[3]
 
+private const val GUI_OVL_SYSAPP: ubyte = 2
+
+@section(".ovl2")
 private const val SYS_APP_NAMES: ubyte[13] = [
     0x46, 0x49, 0x4c, 0x45, 0x53, // "FILES" (slot 0, off 0, len 5)
     0x54, 0x41, 0x53, 0x4b, 0x53, // "TASKS" (slot 1, off 5, len 5)
     0x57, 0x45, 0x42              // "WEB"   (slot 2, off 10, len 3)
 ]
+@section(".ovl2")
 private const val SYS_APP_OFF: ubyte[3] = [0, 5, 10]
+@section(".ovl2")
 private const val SYS_APP_LEN: ubyte[3] = [5, 5, 3]
+@section(".ovl2")
 private const val SYS_APP_BANK: ubyte[3] = [GUI_FILES_APP_BANK, GUI_TASKS_APP_BANK, GUI_WEB_APP_BANK]
 
-// --- App activation helpers (used by Desktop Icons and Wolin -> Task Info) --
+// --- App activation helpers (used by Desktop Icons and Wolin -> Task Info; Overlay 2) --
 
-private noinline fun guiFindAppTask(bank: ubyte): ubyte {
+@section(".ovl2")
+private fun guiFindAppTask(bank: ubyte): ubyte {
     var t: ubyte = 0
     while (t < TM_MAX_TASKS) {
         val info: uword = sysGuiTaskInfo(t)
@@ -43,7 +51,8 @@ private noinline fun guiFindAppTask(bank: ubyte): ubyte {
     return GUI_TASK_NONE
 }
 
-private noinline fun guiFindAppWindow(tid: ubyte): ubyte {
+@section(".ovl2")
+private fun guiFindAppWindow(tid: ubyte): ubyte {
     var w: ubyte = 0
     while (w < GUI_MAX_WINDOWS) {
         if (guiWinUsed[w] && guiWinOwner[w] == tid) return w
@@ -55,7 +64,8 @@ private noinline fun guiFindAppWindow(tid: ubyte): ubyte {
 // Focus an already-running core system app (slot 0 = Files, slot 1 = Tasks,
 // slot 2 = Web), or launch it from its pre-packed REU bank (REU-only mode) or
 // on demand from `guiBootDevice` via the deadlock-free $0640 IEC EXEC path.
-noinline fun guiActivateSystemApp(slot: ubyte) {
+@section(".ovl2")
+private fun guiActivateSystemAppOvl(slot: ubyte) {
     if (slot >= 3) return
     val bank: ubyte = SYS_APP_BANK[slot]
     var tid: ubyte = guiSysAppTid[slot]
@@ -101,6 +111,12 @@ noinline fun guiActivateSystemApp(slot: ubyte) {
     }
 }
 
+noinline fun guiActivateSystemApp(slot: ubyte) {
+    val prev: ubyte = procOvlEnter(GUI_OVL_SYSAPP)
+    defer { procOvlLeave(prev) }
+    guiActivateSystemAppOvl(slot)
+}
+
 fun guiTaskManagerOpen() {
     guiActivateSystemApp(1)
 }
@@ -115,6 +131,7 @@ fun guiServerInit() {
     guiDragWin = GUI_WIN_NONE
     guiDragOffCol = 0
     guiDragOffRow = 0
+    guiSwallowSpaceUp = false
     guiSysAppTid[0] = GUI_TASK_NONE
     guiSysAppTid[1] = GUI_TASK_NONE
     guiSysAppTid[2] = GUI_TASK_NONE
@@ -146,6 +163,26 @@ noinline fun guiFocusWindow(wid: ubyte) {
     guiRaiseWindow(wid)
     guiMenuLoadForActive()
     postSimpleWinEvent(wid, GuiEventType.FOCUS)
+}
+
+// Cycle open windows (Alt-Tab equivalent: C=+Space / Ctrl+Space forward,
+// Shift+C=+Space / Shift+Ctrl+Space backward).
+noinline fun guiCycleWindow(reverse: bool) {
+    guiDragWin = GUI_WIN_NONE
+    guiMenuCloseDropdown()
+    if (guiWinZCount < 2) return
+    if (!reverse) {
+        val nextWid: ubyte = guiWinZOrder[0]
+        guiFocusWindow(nextWid)
+    } else {
+        val prev: ubyte = guiActiveWin
+        if (prev < GUI_MAX_WINDOWS && guiWinUsed[prev]) {
+            postSimpleWinEvent(prev, GuiEventType.BLUR)
+        }
+        val nextWid: ubyte = guiDemoteTopWindow()
+        guiMenuLoadForActive()
+        postSimpleWinEvent(nextWid, GuiEventType.FOCUS)
+    }
 }
 
 private noinline fun forwardClientMouse(wid: ubyte, raw: GuiEvent^) {
@@ -242,6 +279,18 @@ noinline fun guiServerProcessEvent(ev: GuiEvent^) {
             forwardClientMouse(guiActiveWin, ev)
         }
     } else if (ev.type == GuiEventType.KEY_DOWN || ev.type == GuiEventType.KEY_UP) {
+        // Global window-cycle hotkey: C=+Space or Ctrl+Space (+ Shift for reverse).
+        if (ev.param == 0x0020) {
+            if (ev.type == GuiEventType.KEY_DOWN && (ev.mods & (GuiMod.CBM | GuiMod.CTRL)) != 0) {
+                guiSwallowSpaceUp = true
+                guiCycleWindow((ev.mods & GuiMod.SHIFT) != 0)
+                return
+            }
+            if (ev.type == GuiEventType.KEY_UP && guiSwallowSpaceUp) {
+                guiSwallowSpaceUp = false
+                return
+            }
+        }
         val act: ubyte = guiActiveWin
         if (act < GUI_MAX_WINDOWS && guiWinUsed[act] && guiWinOwner[act] != GUI_OWNER_SYSTEM) {
             var keyEv: GuiEvent
