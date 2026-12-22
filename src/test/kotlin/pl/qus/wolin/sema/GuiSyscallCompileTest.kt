@@ -68,6 +68,7 @@ class GuiSyscallCompileTest {
         assertTrue(map.contains("wolin.gui.syscall_impl.sysGuiWaitEventImpl"), map)
         assertTrue(map.contains("wolin.gui.syscall_impl.sysGuiPollEventImpl"), map)
         assertTrue(map.contains("wolin.gui.syscall_impl.sysGuiPostUserEventImpl"), map)
+        assertTrue(map.contains("wolin.gui.syscall_impl.sysGuiInputCtrlImpl"), map)
     }
 
     @Test fun `standalone --os-gui-proc compiles with guiWaitEvent and guiPollEvent`() {

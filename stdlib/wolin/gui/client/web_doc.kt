@@ -1,15 +1,16 @@
 package wolin.gui
 
 // Streaming UTF-8 document & clickable link-span builder for Meatloaf `hq`
-// responses (`examples/gui_os/app_web.kt`).
+// responses (`examples/gui_os/app_web.kt`), backed by the process's private
+// REU arena (`reu_buf.kt`).
 //
 // Operates strictly in native UTF-8 end-to-end (Meatloaf `UTF8:1`, Wolin OS
 // `WFN1` system font — zero PETSCII conversion).
 
-const val WEB_DOC_CAP: uword = 2048
+const val WEB_DOC_CAP: uword = 16384
 const val WEB_TITLE_CAP: ubyte = 47
-const val WEB_MAX_BLOCKS: ubyte = 96
-const val WEB_MAX_LINKS: ubyte = 48
+const val WEB_MAX_BLOCKS: ubyte = 250
+const val WEB_MAX_LINKS: ubyte = 128
 const val WEB_LINK_NONE: ubyte = 0xff
 
 // Inline formatting tokens stored inside `webDocBuf` (< 0x20):
@@ -35,20 +36,19 @@ private const val LM_TAGS: ubyte = 0
 private const val LM_LINKS: ubyte = 1
 private const val LM_LINKS_ONLY: ubyte = 2
 
-// --- Output document & link-span storage (.bss) ---
+// --- Output document (REU-backed 16 KiB) & link-span storage (.bss) ---
 
-@section(".bss") var webDocBuf: ubyte[uword, 2048]
+@section(".bss") var webDocBuf: ReuByteBuf
 @section(".bss") var webDocLen: uword = 0
 @section(".bss") var webDocTruncated: bool = false
 @section(".bss") var webTitleBuf: ubyte[48]
 @section(".bss") var webTitleLen: ubyte = 0
 
-@section(".bss") var webBlockTags: ubyte[96]
+@section(".bss") var webTagsBuf: ReuByteBuf
 @section(".bss") var webBlockTagCount: ubyte = 0
 
-@section(".bss") var webLinkStart: uword[48]
-@section(".bss") var webLinkEnd: uword[48]
-@section(".bss") var webLinkDomIdx: uword[48]
+@section(".bss") var webLinkTable: ReuSlotTable
+@section(".bss") private var linkRec: ubyte[6]
 @section(".bss") var webLinkCount: ubyte = 0
 
 // --- Streaming pass state (.bss) ---
@@ -69,7 +69,36 @@ private const val LM_LINKS_ONLY: ubyte = 2
 @section(".bss") private var linkDomIdx: uword = 0
 @section(".bss") private var linkMatchCursor: uword = 0
 
+noinline fun webDocByteAt(pos: uword): ubyte {
+    return webDocBuf.get(pos)
+}
+
+private noinline fun storeLinkRec(idx: ubyte, start: uword, end: uword, domIdx: uword) {
+    webLinkTable.ensureAlloc(WEB_MAX_LINKS, 6)
+    linkRec[0] = start.lo; linkRec[1] = start.hi
+    linkRec[2] = end.lo; linkRec[3] = end.hi
+    linkRec[4] = domIdx.lo; linkRec[5] = domIdx.hi
+    webLinkTable.writeSlot(idx, linkRec, 6)
+}
+
+noinline fun webLinkGetStart(idx: ubyte): uword {
+    webLinkTable.readSlot(idx, linkRec, 6)
+    return uword(linkRec[1], linkRec[0])
+}
+
+noinline fun webLinkGetEnd(idx: ubyte): uword {
+    webLinkTable.readSlot(idx, linkRec, 6)
+    return uword(linkRec[3], linkRec[2])
+}
+
+noinline fun webLinkGetDomIdx(idx: ubyte): uword {
+    webLinkTable.readSlot(idx, linkRec, 6)
+    return uword(linkRec[5], linkRec[4])
+}
+
 noinline fun webDocReset() {
+    webDocBuf.ensureAlloc(WEB_DOC_CAP)
+    webLinkTable.ensureAlloc(WEB_MAX_LINKS, 6)
     webDocLen = 0
     webDocTruncated = false
     webTitleLen = 0
@@ -88,12 +117,11 @@ noinline fun webDocReset() {
 }
 
 private noinline fun emitRaw(b: ubyte) {
-    if (webDocLen >= WEB_DOC_CAP) {
+    if (!webDocBuf.append(b)) {
         webDocTruncated = true
         return
     }
-    webDocBuf[webDocLen] = b
-    webDocLen++
+    webDocLen = webDocBuf.len
 }
 
 private noinline fun emitBullet() {
@@ -116,12 +144,13 @@ private noinline fun emitBlank() {
 private noinline fun trimUtf8Tail() {
     if (webDocTruncated && webDocLen > 0) {
         // Drop any trailing UTF-8 continuation bytes & orphan lead byte safely
-        while (webDocLen > 0 && (webDocBuf[webDocLen - 1] & 0xc0) == 0x80) webDocLen--
-        if (webDocLen > 0 && (webDocBuf[webDocLen - 1] & 0x80) != 0) webDocLen--
+        while (webDocLen > 0 && (webDocByteAt(webDocLen - 1) & 0xc0) == 0x80) webDocLen--
+        if (webDocLen > 0 && (webDocByteAt(webDocLen - 1) & 0x80) != 0) webDocLen--
     }
-    while (webDocLen > 0 && webDocBuf[webDocLen - 1] == WEB_TOK_NL) {
+    while (webDocLen > 0 && webDocByteAt(webDocLen - 1) == WEB_TOK_NL) {
         webDocLen--
     }
+    webDocBuf.len = webDocLen
 }
 
 private noinline fun asciiLower(c: ubyte): ubyte {
@@ -171,18 +200,16 @@ private noinline fun matchLinkLabelInDoc(len: ubyte) {
     val first: ubyte = lineBuf[0]
     var p: uword = linkMatchCursor
     while (p <= limit) {
-        if (webDocBuf[p] == first) {
-            var ok: bool = !needBound || p == 0 || isWordBoundary(webDocBuf[p - 1])
+        if (webDocByteAt(p) == first) {
+            var ok: bool = !needBound || p == 0 || isWordBoundary(webDocByteAt(p - 1))
             var q: uword = p + 1
             var j: ubyte = 1
             while (ok && j < len) {
-                if (webDocBuf[q] != lineBuf[j]) ok = false
+                if (webDocByteAt(q) != lineBuf[j]) ok = false
                 q++; j++
             }
-            if (ok && (!needBound || q >= webDocLen || isWordBoundary(webDocBuf[q]))) {
-                webLinkStart[webLinkCount] = p
-                webLinkEnd[webLinkCount] = q
-                webLinkDomIdx[webLinkCount] = linkDomIdx
+            if (ok && (!needBound || q >= webDocLen || isWordBoundary(webDocByteAt(q)))) {
+                storeLinkRec(webLinkCount, p, q, linkDomIdx)
                 webLinkCount++
                 linkMatchCursor = q
                 return
@@ -207,7 +234,7 @@ private noinline fun commitLine(mode: ubyte) {
             } else if (lineLen == 3 && c0 == a'p' && asciiLower(lineBuf[1]) == a'r' && asciiLower(lineBuf[2]) == a'e') {
                 k = WEB_BLK_PRE
             }
-            webBlockTags[webBlockTagCount] = k
+            webTagsBuf.set(webBlockTagCount.toUword(), k)
             webBlockTagCount++
         }
     } else if (mode == LM_LINKS) {
@@ -224,9 +251,7 @@ private noinline fun commitLine(mode: ubyte) {
                 i++
             }
             if (webDocLen > start) {
-                webLinkStart[webLinkCount] = start
-                webLinkEnd[webLinkCount] = webDocLen
-                webLinkDomIdx[webLinkCount] = linkDomIdx
+                storeLinkRec(webLinkCount, start, webDocLen, linkDomIdx)
                 webLinkCount++
             }
         }
@@ -262,6 +287,7 @@ private noinline fun feedLineChunk(mode: ubyte, buf: ubyte[], len: ubyte): bool 
 // --- Public Pass 1 (Tags) ---
 
 noinline fun webDocBeginTags() {
+    webTagsBuf.ensureAlloc(256)
     webBlockTagCount = 0
     lineLen = 0
     lastWasCr = false
@@ -278,7 +304,7 @@ fun webDocFinishTags() {
 // --- Public Pass 2 (Blocks) ---
 
 private noinline fun currentBlockTag(): ubyte {
-    return if (curBlockIdx < webBlockTagCount) webBlockTags[curBlockIdx] else WEB_BLK_P
+    return if (curBlockIdx < webBlockTagCount) webTagsBuf.get(curBlockIdx.toUword()) else WEB_BLK_P
 }
 
 private noinline fun endCurrentBlock() {
@@ -295,7 +321,8 @@ private noinline fun endCurrentBlock() {
         return
     }
     if (blockStarted) {
-        while (webDocLen > curTextStart && webDocBuf[webDocLen - 1] == a' ') webDocLen--
+        while (webDocLen > curTextStart && webDocByteAt(webDocLen - 1) == a' ') webDocLen--
+        webDocBuf.len = webDocLen
         val curLen: uword = webDocLen - curTextStart
         var dup: bool = curLen == 0
         if (!dup && curLen == prevTextLen) {
@@ -303,7 +330,7 @@ private noinline fun endCurrentBlock() {
             var a: uword = curTextStart
             var b: uword = prevTextStart
             while (a < webDocLen) {
-                if (webDocBuf[a] != webDocBuf[b]) {
+                if (webDocByteAt(a) != webDocByteAt(b)) {
                     dup = false
                     break
                 }
@@ -312,6 +339,7 @@ private noinline fun endCurrentBlock() {
         }
         if (dup) {
             webDocLen = blockEntryDocLen
+            webDocBuf.len = webDocLen
             nlCount = blockEntryNlCount
         } else {
             prevTextStart = curTextStart
@@ -326,6 +354,7 @@ private noinline fun endCurrentBlock() {
 }
 
 noinline fun webDocBeginBlocks() {
+    webDocBuf.ensureAlloc(WEB_DOC_CAP)
     webDocLen = 0
     webDocTruncated = false
     curBlockIdx = 0
@@ -397,6 +426,7 @@ fun webDocFinishLinks() {
 }
 
 noinline fun webDocBeginLinksOnly() {
+    webDocBuf.ensureAlloc(WEB_DOC_CAP)
     webDocLen = 0
     webDocTruncated = false
     webLinkCount = 0
@@ -417,6 +447,7 @@ noinline fun webDocFinishLinksOnly() {
 // --- Plain-text mode (`r-b`) ---
 
 noinline fun webDocBeginPlain() {
+    webDocBuf.ensureAlloc(WEB_DOC_CAP)
     webDocLen = 0
     webDocTruncated = false
     webLinkCount = 0
@@ -455,17 +486,17 @@ noinline fun webDocAppendStr(s: string) {
 
 noinline fun webDocAddLink(start: uword, end: uword, domIdx: uword) {
     if (webLinkCount >= WEB_MAX_LINKS || end <= start) return
-    webLinkStart[webLinkCount] = start
-    webLinkEnd[webLinkCount] = end
-    webLinkDomIdx[webLinkCount] = domIdx
+    storeLinkRec(webLinkCount, start, end, domIdx)
     webLinkCount++
 }
 
 noinline fun webLinkAtOffset(pos: uword): ubyte {
     var k: ubyte = 0
     while (k < webLinkCount) {
-        if (pos < webLinkStart[k]) return WEB_LINK_NONE
-        if (pos < webLinkEnd[k]) return k
+        webLinkTable.readSlot(k, linkRec, 6)
+        val s: uword = uword(linkRec[1], linkRec[0])
+        if (pos < s) return WEB_LINK_NONE
+        if (pos < uword(linkRec[3], linkRec[2])) return k
         k++
     }
     return WEB_LINK_NONE

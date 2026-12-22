@@ -7,11 +7,9 @@ pub struct Config {
     pub linker: Option<PathBuf>,
     pub output: Option<PathBuf>,
     pub os: bool,
-    pub os_kernel: bool,
-    pub os_proc: bool,
-    pub os_proc_hires: bool,
     pub os_gui_kernel: bool,
     pub os_gui_proc: bool,
+    pub os_gui_drv: bool,
     pub stack_interp: bool,
 }
 
@@ -33,11 +31,9 @@ pub fn parse(text: &str) -> Result<Config, String> {
     let mut linker = None;
     let mut output = None;
     let mut os = false;
-    let mut os_kernel = false;
-    let mut os_proc = false;
-    let mut os_proc_hires = false;
     let mut os_gui_kernel = false;
     let mut os_gui_proc = false;
+    let mut os_gui_drv = false;
     let mut stack_interp = false;
     for (key, value) in map {
         let key = key
@@ -57,8 +53,7 @@ pub fn parse(text: &str) -> Result<Config, String> {
                     _ => unreachable!(),
                 }
             }
-            "os" | "os_kernel" | "os_proc" | "os_proc_hires" | "os_gui_kernel"
-            | "os_gui_proc" | "stack_interp" => {
+            "os" | "os_gui_kernel" | "os_gui_proc" | "os_gui_drv" | "stack_interp" => {
                 let b = match value {
                     yaml_rust2::Yaml::Boolean(b) => *b,
                     yaml_rust2::Yaml::Null => false,
@@ -66,11 +61,9 @@ pub fn parse(text: &str) -> Result<Config, String> {
                 };
                 match key {
                     "os" => os = b,
-                    "os_kernel" => os_kernel = b,
-                    "os_proc" => os_proc = b,
-                    "os_proc_hires" => os_proc_hires = b,
                     "os_gui_kernel" => os_gui_kernel = b,
                     "os_gui_proc" => os_gui_proc = b,
+                    "os_gui_drv" => os_gui_drv = b,
                     _ => stack_interp = b,
                 }
             }
@@ -78,21 +71,14 @@ pub fn parse(text: &str) -> Result<Config, String> {
         }
     }
 
-    let profiles = [
-        os,
-        os_kernel,
-        os_proc,
-        os_proc_hires,
-        os_gui_kernel,
-        os_gui_proc,
-    ]
-    .iter()
-    .filter(|&&b| b)
-    .count()
+    let profiles = [os, os_gui_kernel, os_gui_proc, os_gui_drv]
+        .iter()
+        .filter(|&&b| b)
+        .count()
         + usize::from(linker.is_some());
     if profiles > 1 {
         return Err(
-            "`os`, `os_kernel`, `os_proc`, `os_proc_hires`, `os_gui_kernel`, `os_gui_proc`, and `linker` are mutually exclusive"
+            "`os`, `os_gui_kernel`, `os_gui_proc`, `os_gui_drv`, and `linker` are mutually exclusive"
                 .to_string(),
         );
     }
@@ -105,11 +91,9 @@ pub fn parse(text: &str) -> Result<Config, String> {
         linker: linker.map(PathBuf::from),
         output: output.map(PathBuf::from),
         os,
-        os_kernel,
-        os_proc,
-        os_proc_hires,
         os_gui_kernel,
         os_gui_proc,
+        os_gui_drv,
         stack_interp,
     })
 }

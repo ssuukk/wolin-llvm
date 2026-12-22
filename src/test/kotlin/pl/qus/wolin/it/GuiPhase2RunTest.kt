@@ -376,15 +376,16 @@ class GuiPhase2RunTest {
             var seen: ubyte[96]
 
             fun main() {
+                guiInputProbeKeymap()
                 // 1. Verify specific C64 -> ASCII mappings (left-arrow = '_', braces, tilde, backtick).
-                out[0] = guiKbdDecode(57, 0)              // left-arrow -> '_' (0x5F)
-                out[1] = guiKbdDecode(57, GuiMod.SHIFT)   // Shift+left-arrow -> '~' (0x7E)
-                out[2] = guiKbdDecode(57, GuiMod.CBM)     // C=+left-arrow -> '`' (0x60)
-                out[3] = guiKbdDecode(45, GuiMod.CBM)     // C=+: -> '{' (0x7B)
-                out[4] = guiKbdDecode(50, GuiMod.CBM)     // C=+; -> '}' (0x7D)
-                out[5] = guiKbdDecode(46, GuiMod.SHIFT)   // Shift+@ -> '{' (0x7B)
-                out[6] = guiKbdDecode(49, GuiMod.SHIFT)   // Shift+* -> '}' (0x7D)
-                out[7] = guiKbdDecode(43, GuiMod.SHIFT)   // Shift+- -> '_' (0x5F)
+                out[0] = guiKbdDecode(57, 0).lo              // left-arrow -> '_' (0x5F)
+                out[1] = guiKbdDecode(57, GuiMod.SHIFT).lo   // Shift+left-arrow -> '~' (0x7E)
+                out[2] = guiKbdDecode(57, GuiMod.CBM).lo     // C=+left-arrow -> '`' (0x60)
+                out[3] = guiKbdDecode(45, GuiMod.CBM).lo     // C=+: -> '{' (0x7B)
+                out[4] = guiKbdDecode(50, GuiMod.CBM).lo     // C=+; -> '}' (0x7D)
+                out[5] = guiKbdDecode(46, GuiMod.SHIFT).lo   // Shift+@ -> '{' (0x7B)
+                out[6] = guiKbdDecode(49, GuiMod.SHIFT).lo   // Shift+* -> '}' (0x7D)
+                out[7] = guiKbdDecode(43, GuiMod.SHIFT).lo   // Shift+- -> '_' (0x5F)
 
                 // 2. Verify all 95 printable ASCII chars (0x20..0x7E) are reachable from CIA1 matrix.
                 var m: ubyte = 0
@@ -394,12 +395,12 @@ class GuiPhase2RunTest {
                 }
                 var idx: ubyte = 0
                 while (idx < 64) {
-                    val c0: ubyte = guiKbdDecode(idx, 0)
-                    if (c0 >= 0x20 && c0 <= 0x7e) seen[c0 - 0x20] = 1
-                    val c1: ubyte = guiKbdDecode(idx, GuiMod.SHIFT)
-                    if (c1 >= 0x20 && c1 <= 0x7e) seen[c1 - 0x20] = 1
-                    val c2: ubyte = guiKbdDecode(idx, GuiMod.CBM)
-                    if (c2 >= 0x20 && c2 <= 0x7e) seen[c2 - 0x20] = 1
+                    val c0: uword = guiKbdDecode(idx, 0)
+                    if (c0.hi == 0 && c0.lo >= 0x20 && c0.lo <= 0x7e) seen[c0.lo - 0x20] = 1
+                    val c1: uword = guiKbdDecode(idx, GuiMod.SHIFT)
+                    if (c1.hi == 0 && c1.lo >= 0x20 && c1.lo <= 0x7e) seen[c1.lo - 0x20] = 1
+                    val c2: uword = guiKbdDecode(idx, GuiMod.CBM)
+                    if (c2.hi == 0 && c2.lo >= 0x20 && c2.lo <= 0x7e) seen[c2.lo - 0x20] = 1
                     idx++
                 }
                 var reachable: ubyte = 0
@@ -503,7 +504,21 @@ class GuiPhase2RunTest {
             ) ?: error("wolinc failed to compile ASCII font/kbd test")
             assertTrue(linked.isNotEmpty())
 
-            val mem = ViceRunner().run(prg, 0x0200, 0x021F, 3_000L, listOf("-autostartprgmode", "1"))
+            // Generate WKM1 US keymap and pack into REU Bank 0:$9A00.
+            val gen = ProcessBuilder("python3", "tools/gen_keymap.py", "--out-dir", dir.toString(), "--layouts", "us")
+                .redirectErrorStream(true)
+                .start()
+            assertEquals(0, gen.waitFor(), "gen_keymap.py failed")
+            val reu = ByteArray(512 * 1024)
+            val km = Files.readAllBytes(dir.resolve("keymap_us.bin"))
+            System.arraycopy(km, 0, reu, 0x9a00, km.size)
+            val reuFile = dir.resolve("ascii_check.reu").toAbsolutePath()
+            Files.write(reuFile, reu)
+
+            val mem = ViceRunner().run(
+                prg, 0x0200, 0x021F, 3_000L,
+                listOf("-reu", "-reusize", "512", "-reuimage", reuFile.toString(), "-autostartprgmode", "1"),
+            )
             val dump = mem.map { it.toInt() and 0xff }
             assertEquals(0xaa, dump[31], "sentinel missing; dump=$dump")
             assertEquals(0x5f, dump[0], "left-arrow (idx 57) must decode to ASCII '_' (0x5F)")

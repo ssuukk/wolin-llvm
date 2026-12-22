@@ -122,12 +122,85 @@ class OsGuiLinkerTest {
         assertTrue(map.contains("__proc_zp_end = 0x00fa") || map.contains("__proc_zp_end = 0x00FA"), map)
     }
 
-    @Test fun `GUI profiles are mutually exclusive with each other and legacy profiles`() {
+    @Test fun `--os-gui-drv emits WMD1 header at 0x5D00, zero ZP, and enforces 768-byte cap`() {
+        val (dir, src) = tempSource(
+            "wolinc-gui-drv",
+            """
+            package wolin.gui.drv
+            import wolin.gui.*
+
+            @section(".wmd_meta")
+            const val drvMeta: ubyte[10] = [
+                0x4d, 0x44, 0x01, 0x00,
+                a'T', a'E', a'S', a'T', a' ', a' '
+            ]
+
+            private var count: ubyte = 0
+
+            fun drvInit() {
+                count = 1
+            }
+
+            fun drvPoll() {
+                count++
+                guiDrvOutDx = 2
+                guiDrvOutDy = -1
+                guiDrvOutButtons = GuiMod.LMB
+            }
+            """,
+        )
+        val prg = dir.resolve("test_drv.prg")
+        val rc = runCli(
+            listOf(
+                "--os-gui-drv", "-o", prg.toString(),
+                "stdlib/wolin/gui/syscalls.kt",
+                src.toString(),
+            ),
+        )
+        assertEquals(0, rc)
+        assertTrue(prg.exists())
+        val bytes = prg.readBytes()
+        assertTrue(bytes.size <= 2 + 768, "driver PRG exceeds 768-byte slot: ${bytes.size}")
+        // 2-byte PRG load address $5D00
+        assertEquals(0x00, bytes[0].toInt() and 0xff)
+        assertEquals(0x5d, bytes[1].toInt() and 0xff)
+        // JMP drvInit at $5D00, JMP drvPoll at $5D03
+        assertEquals(0x4c, bytes[2].toInt() and 0xff)
+        assertEquals(0x4c, bytes[5].toInt() and 0xff)
+        val initTarget = uwordAt(bytes, 3)
+        val pollTarget = uwordAt(bytes, 6)
+        assertTrue(initTarget in 0x5d10 until 0x6000, "initTarget=$initTarget")
+        assertTrue(pollTarget in 0x5d10 until 0x6000, "pollTarget=$pollTarget")
+        // 'M','D', abi=1, flags=0, "TEST  " at $5D06..$5D0F
+        assertEquals(0x4d, bytes[8].toInt() and 0xff)
+        assertEquals(0x44, bytes[9].toInt() and 0xff)
+        assertEquals(0x01, bytes[10].toInt() and 0xff)
+        assertEquals('T'.code, bytes[12].toInt() and 0xff)
+
+        // Overflow past 768 bytes must fail at link time
+        val bigSrc = dir.resolve("big_drv.kt")
+        bigSrc.writeText(
+            """
+            package wolin.gui.drv
+            @section(".wmd_meta")
+            const val drvMeta: ubyte[10] = [0x4d, 0x44, 1, 0, a'B', a'I', a'G', a' ', a' ', a' ']
+            volatile var pad: ubyte[800]
+            fun drvInit() { pad[0] = 1 }
+            fun drvPoll() { pad[1] = pad[0] }
+            """.trimIndent(),
+        )
+        val bigPrg = dir.resolve("big_drv.prg")
+        assertNotEquals(0, runCli(listOf("--os-gui-drv", "-o", bigPrg.toString(), bigSrc.toString())))
+    }
+
+    @Test fun `GUI profiles are mutually exclusive with each other and other profiles`() {
         val (dir, src) = tempSource("wolinc-gui-cli", "fun main() { }")
         val out = dir.resolve("t.prg")
         assertNotEquals(0, runCli(listOf("--os-gui-kernel", "--os-gui-proc", "-o", out.toString(), src.toString())))
-        assertNotEquals(0, runCli(listOf("--os-gui-kernel", "--os-kernel", "-o", out.toString(), src.toString())))
-        assertNotEquals(0, runCli(listOf("--os-gui-proc", "--os-proc", "-o", out.toString(), src.toString())))
+        assertNotEquals(0, runCli(listOf("--os-gui-kernel", "--os-gui-drv", "-o", out.toString(), src.toString())))
+        assertNotEquals(0, runCli(listOf("--os-gui-proc", "--os-gui-drv", "-o", out.toString(), src.toString())))
+        assertNotEquals(0, runCli(listOf("--os-gui-kernel", "--os", "-o", out.toString(), src.toString())))
         assertNotEquals(0, runCli(listOf("--os-gui-proc", "--os", "-o", out.toString(), src.toString())))
+        assertNotEquals(0, runCli(listOf("--os-gui-kernel", "--hires", "-o", out.toString(), src.toString())))
     }
 }

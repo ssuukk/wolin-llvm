@@ -35,12 +35,9 @@ object OsSyscallRuntime {
         Entry(0x0915, "recv", "sysRecvImpl", Result.AX_BOOL),
         Entry(0x0918, "semWait", "sysSemWaitImpl", Result.BOOL),
         Entry(0x091b, "semSignal", "sysSemSignalImpl", Result.VOID),
-        Entry(0x091e, "printCh", "sysPrintChImpl", Result.VOID),
+        // $091E reserved (former legacy KERNAL sysPrintCh) — keeps $0921/$0924 ABI fixed
         Entry(0x0921, "growMem", "sysGrowMemImpl", Result.BOOL),
         Entry(0x0924, "execReu", "sysExecReuImpl", Result.UBYTE),
-        Entry(0x0927, "allocHires", "sysAllocHiresImpl", Result.BOOL),
-        Entry(0x092a, "acquireDisplay", "sysAcquireDisplayImpl", Result.BOOL),
-        Entry(0x092d, "releaseDisplay", "sysReleaseDisplayImpl", Result.VOID),
     )
 
     private fun helperSymbol(name: String): String = "wolin.os.syscall_impl.$name\$"
@@ -54,8 +51,16 @@ object OsSyscallRuntime {
             ".globl __wolin_os_syscalls",
             "__wolin_os_syscalls:",
         )
+        var curAddr = 0x0900
         for (e in ENTRIES) {
+            while (curAddr < e.vector) {
+                asmLines += "  rts"
+                asmLines += "  nop"
+                asmLines += "  nop"
+                curAddr += 3
+            }
             asmLines += "  jmp .Los_sys_${e.name}"
+            curAddr += 3
         }
         asmLines += ""
         asmLines += ".section .text.__wolin_os_syscalls,\"ax\",@progbits"

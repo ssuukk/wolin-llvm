@@ -22,6 +22,8 @@ private const val KERNEL_COPY_BYTES: uword = 0x5800
 private const val BOOT_PATH_REU_OFF: uword = 0x9980
 
 private var fnFont: ubyte[8] = a"SYSFONT"
+private var fnKeymap: ubyte[10] = a"KEYMAP_US"
+private var fnMouseDrv: ubyte[6] = a"M1351"
 private var fnServer: ubyte[11] = a"GUI_SERVER"
 private var fnKernel: ubyte[7] = a"KERNEL"
 private var cmdProbeX: ubyte[3] = a"X?"
@@ -277,11 +279,11 @@ fun main() {
 
     enableUtf8Mode()
 
-    // Clear stale "WP" headers in dynamic app banks 6..13 from prior runs so
+    // Clear stale "WP" headers in dynamic app banks 6..14 from prior runs so
     // non-core apps are always loaded fresh on demand from the boot device.
     fillProbe(0)
     var clrBank: ubyte = 6
-    while (clrBank <= 13) {
+    while (clrBank <= 14) {
         swapOut(PROBE_ADDR, udword(clrBank.toUword(), LOAD_BASE), 2)
         clrBank++
     }
@@ -289,6 +291,11 @@ fun main() {
     loading(fnFont)
     if (!loadToReu(0, 0x8000, addrOf(fnFont), 7)) fail()
     loadedOk()
+    // Optional default WKM1 keymap & WMD1 mouse driver into REU Bank 0 ($9A00/$9D00).
+    loading(fnKeymap)
+    if (loadToReu(0, 0x9a00, addrOf(fnKeymap), 9)) loadedOk() else chrout(13)
+    loading(fnMouseDrv)
+    if (loadToReu(0, 0x9d00, addrOf(fnMouseDrv), 5)) loadedOk() else chrout(13)
     loading(msgServer)
     if (!loadToReuBank(5, addrOf(fnServer), 10)) fail()
     loadedOk()

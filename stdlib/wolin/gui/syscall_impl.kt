@@ -220,3 +220,22 @@ internal fun sysGuiIecImpl() {
     guiRetX = r.hi
     guiRetC = 0
 }
+
+// Optional pluggable input control handler installed by `guiInputInit()` in
+// `input_driver.kt`. Kept decoupled so minimal GUI test kernels link without it.
+@section(".bss") internal var guiInputCtrlReady: bool = false
+@section(".bss") internal var guiInputCtrlHandler: (ubyte, uword) -> bool
+
+internal fun sysGuiInputCtrlImpl() {
+    val len: uword = uword(guiArgX, guiArgA)
+    val op: ubyte = guiArgY
+    osIrqEnable()
+    var ok: bool = false
+    if (guiInputCtrlReady) {
+        ok = guiInputCtrlHandler(op, len)
+    }
+    osIrqDisable()
+    guiRetA = 0
+    guiRetX = 0
+    guiRetC = if (ok) 1 else 0
+}

@@ -128,7 +128,7 @@ class WebDocRunTest {
                 }
                 var d: uword = 0
                 while (d < webDocLen && d < 256) {
-                    outDoc[d] = webDocBuf[d]
+                    outDoc[d] = webDocByteAt(d)
                     d++
                 }
 
@@ -136,20 +136,23 @@ class WebDocRunTest {
                 var k: ubyte = 0
                 while (k < webLinkCount && k < 4) {
                     val base: ubyte = k * 6
-                    outLinks[base] = webLinkStart[k].lo
-                    outLinks[base + 1] = webLinkStart[k].hi
-                    outLinks[base + 2] = webLinkEnd[k].lo
-                    outLinks[base + 3] = webLinkEnd[k].hi
-                    outLinks[base + 4] = webLinkDomIdx[k].lo
-                    outLinks[base + 5] = webLinkDomIdx[k].hi
+                    val ls: uword = webLinkGetStart(k)
+                    val le: uword = webLinkGetEnd(k)
+                    val ld: uword = webLinkGetDomIdx(k)
+                    outLinks[base] = ls.lo
+                    outLinks[base + 1] = ls.hi
+                    outLinks[base + 2] = le.lo
+                    outLinks[base + 3] = le.hi
+                    outLinks[base + 4] = ld.lo
+                    outLinks[base + 5] = ld.hi
                     k++
                 }
 
                 // Test webLinkAtOffset hit and miss
-                outMeta[5] = webLinkAtOffset(webLinkStart[0])
-                outMeta[6] = webLinkAtOffset(webLinkEnd[0])
-                outMeta[7] = webLinkAtOffset(webLinkStart[1])
-                outMeta[8] = webLinkAtOffset(webLinkStart[2])
+                outMeta[5] = webLinkAtOffset(webLinkGetStart(0))
+                outMeta[6] = webLinkAtOffset(webLinkGetEnd(0))
+                outMeta[7] = webLinkAtOffset(webLinkGetStart(1))
+                outMeta[8] = webLinkAtOffset(webLinkGetStart(2))
 
                 // Now test Links-Only mode (should preserve domIdx 1 and 2!)
                 webDocBeginLinksOnly()
@@ -158,11 +161,11 @@ class WebDocRunTest {
 
                 outMeta[9] = webDocLen.lo
                 outMeta[10] = webLinkCount
-                outMeta[11] = webLinkDomIdx[0].lo
-                outMeta[12] = webLinkDomIdx[1].lo
+                outMeta[11] = webLinkGetDomIdx(0).lo
+                outMeta[12] = webLinkGetDomIdx(1).lo
                 var j: ubyte = 0
                 while (j < webDocLen.lo && j < 128) {
-                    outLinksOnly[j] = webDocBuf[j.toUword()]
+                    outLinksOnly[j] = webDocByteAt(j.toUword())
                     j++
                 }
 
@@ -176,13 +179,15 @@ class WebDocRunTest {
         val rc = runCli(
             listOf(
                 "-o", prg.toString(),
+                stdlib.resolve("c64/reu.kt").toString(),
+                stdlib.resolve("wolin/gui/client/reu_buf.kt").toString(),
                 stdlib.resolve("wolin/gui/client/web_doc.kt").toString(),
                 src.toString(),
             ),
         )
         assertEquals(0, rc, "failed to compile web_doc VICE test")
 
-        val mem = ViceRunner().run(prg, 0xc000, 0xc1ff, 2_500L)
+        val mem = ViceRunner().run(prg, 0xc000, 0xc1ff, 4_000L, listOf("-reu", "-reusize", "512"))
         assertEquals(0x77, mem[31].toInt() and 0xff, "done sentinel not reached")
 
         val titleLen = mem[0].toInt() and 0xff

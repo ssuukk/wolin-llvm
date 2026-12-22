@@ -110,10 +110,10 @@ struct TextBox {
     var y: ubyte = 0
     var w: uword = 128
     var h: ubyte = 16
-    var maxLen: ubyte = 20
+    var maxLen: ubyte = 24
     var len: ubyte = 0
     var pos: ubyte = 0
-    var buf: ubyte[24]
+    var buf: ubyte[28]
 }
 
 impl TextBox : Widget {
@@ -124,35 +124,58 @@ impl TextBox : Widget {
 
     fun onEvent(ev: GuiEvent^): bool {
         if (ev.type != GuiEventType.KEY_DOWN) return false
-        val ch: ubyte = ev.param.lo
-        if (ch == GuiKey.LEFT && this.pos > 0) {
-            this.pos--
+        val ch: ubyte = guiEventKeyCode(ev)
+        var p: ubyte = this.pos
+        var l: ubyte = this.len
+        if (ch == GuiKey.LEFT && p > 0) {
+            p--
+            while (p > 0 && (this.buf[p] & 0xc0) == 0x80) p--
+            this.pos = p
             return true
         }
-        if (ch == GuiKey.RIGHT && this.pos < this.len) {
-            this.pos++
+        if (ch == GuiKey.RIGHT && p < l) {
+            p++
+            while (p < l && (this.buf[p] & 0xc0) == 0x80) p++
+            this.pos = p
             return true
         }
-        if (ch == GuiKey.BACKSPACE && this.pos > 0) {
-            var i: ubyte = this.pos - 1
-            while (i + 1 < this.len) {
-                this.buf[i] = this.buf[i + 1]
-                i++
+        if (ch == GuiKey.BACKSPACE && p > 0) {
+            while (p > 0) {
+                val lead: bool = (this.buf[p - 1] & 0xc0) != 0x80
+                var i: ubyte = p - 1
+                while (i + 1 < l) {
+                    this.buf[i] = this.buf[i + 1]
+                    i++
+                }
+                l--
+                p--
+                if (lead) break
             }
-            this.len--
-            this.pos--
+            this.len = l
+            this.pos = p
             return true
         }
-        if (ch >= 0x20 && ch <= 0x7e && this.len < this.maxLen) {
-            var i: ubyte = this.len
-            while (i > this.pos) {
-                this.buf[i] = this.buf[i - 1]
-                i--
+        val cp: uword = guiEventKeyChar(ev)
+        if (cp != 0) {
+            var enc: ubyte[3]
+            val n: ubyte = guiUtf8Encode(cp, enc)
+            if (l + n <= this.maxLen) {
+                var k: ubyte = 0
+                while (k < n) {
+                    var i: ubyte = l
+                    while (i > p) {
+                        this.buf[i] = this.buf[i - 1]
+                        i--
+                    }
+                    this.buf[p] = enc[k]
+                    l++
+                    p++
+                    k++
+                }
+                this.len = l
+                this.pos = p
+                return true
             }
-            this.buf[this.pos] = ch
-            this.len++
-            this.pos++
-            return true
         }
         return false
     }
@@ -246,6 +269,23 @@ impl ScrollBar : Widget {
         if (guiHitRect(ev, this.x, this.y + this.h - 10, 10, 10) && this.scrollPos < maxScroll) {
             this.scrollPos++
             return true
+        }
+        if (guiHitRect(ev, this.x, this.y + 10, 10, this.h - 20)) {
+            val midY: ubyte = this.y + (this.h ushr 1)
+            val pageStep: ubyte = if (this.visible > 1) this.visible - 1 else 1
+            if (ev.y < midY) {
+                val next: ubyte = if (this.scrollPos > pageStep) this.scrollPos - pageStep else 0
+                if (next != this.scrollPos) {
+                    this.scrollPos = next
+                    return true
+                }
+            } else {
+                val next: ubyte = if (this.scrollPos + pageStep < maxScroll) this.scrollPos + pageStep else maxScroll
+                if (next != this.scrollPos) {
+                    this.scrollPos = next
+                    return true
+                }
+            }
         }
         return false
     }
@@ -370,7 +410,7 @@ impl ListView : Widget {
                 }
             }
         } else if (ev.type == GuiEventType.KEY_DOWN) {
-            val ch: ubyte = ev.param.lo
+            val ch: ubyte = guiEventKeyCode(ev)
             if (ch == GuiKey.UP && this.selected > 0) {
                 this.selected--
                 return true

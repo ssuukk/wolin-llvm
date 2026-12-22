@@ -113,7 +113,7 @@ class GuiClientCompileTest {
         )
         assertEquals(0, rc, "widget_demo.wproc should compile cleanly")
         val size = outPrg.readBytes().size
-        assertTrue(size in 100 until 8192, "multi-widget .wproc should be compact (< 8 KiB), got $size bytes")
+        assertTrue(size in 100 until 8704, "multi-widget .wproc should be compact (< 8.5 KiB), got $size bytes")
     }
 
     @Test fun `Volumes browser with PathBar, ScrollBar, StatusBar, and 12px ListView compiles cleanly`() {
@@ -124,8 +124,10 @@ class GuiClientCompileTest {
             listOf(
                 "--os-gui-proc",
                 "-o", outPrg.toString(),
+                stdlib.resolve("c64/reu.kt").toString(),
                 stdlib.resolve("wolin/os/syscalls.kt").toString(),
                 stdlib.resolve("wolin/gui/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/client/reu_buf.kt").toString(),
                 stdlib.resolve("wolin/gui/client/batch.kt").toString(),
                 stdlib.resolve("wolin/gui/client/widget.kt").toString(),
                 stdlib.resolve("wolin/gui/client/controls.kt").toString(),
@@ -146,8 +148,10 @@ class GuiClientCompileTest {
             listOf(
                 "--os-gui-proc",
                 "-o", outPrg.toString(),
+                stdlib.resolve("c64/reu.kt").toString(),
                 stdlib.resolve("wolin/os/syscalls.kt").toString(),
                 stdlib.resolve("wolin/gui/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/client/reu_buf.kt").toString(),
                 stdlib.resolve("wolin/gui/client/batch.kt").toString(),
                 stdlib.resolve("wolin/gui/client/text_doc.kt").toString(),
                 Path.of("examples/gui_os/app_write.kt").toString(),
@@ -155,6 +159,52 @@ class GuiClientCompileTest {
         )
         assertEquals(0, rc, "app_write.wproc should compile cleanly")
         val size = outPrg.readBytes().size
-        assertTrue(size in 100 until 20480, "app_write.wproc should fit comfortably (< 20 KiB), got $size bytes")
+        assertTrue(size in 100 until 24576, "app_write.wproc should fit in 24 KiB window, got $size bytes")
+    }
+
+    @Test fun `Web browser with REU-backed 16 KiB document and 16-slot history compiles cleanly`() {
+        val dir = Files.createTempDirectory("wolinc-gui-web-test")
+        val stdlib = Path.of("stdlib")
+        val outPrg = dir.resolve("app_web.prg")
+        val rc = runCli(
+            listOf(
+                "--os-gui-proc",
+                "-o", outPrg.toString(),
+                stdlib.resolve("c64/reu.kt").toString(),
+                stdlib.resolve("wolin/os/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/client/reu_buf.kt").toString(),
+                stdlib.resolve("wolin/gui/client/batch.kt").toString(),
+                stdlib.resolve("wolin/gui/client/web_url.kt").toString(),
+                stdlib.resolve("wolin/gui/client/web_doc.kt").toString(),
+                Path.of("examples/gui_os/app_web.kt").toString(),
+            ),
+        )
+        assertEquals(0, rc, "app_web.wproc should compile cleanly")
+        val size = outPrg.readBytes().size
+        assertTrue(size in 100 until 24576, "app_web.wproc should fit in 24 KiB window, got $size bytes")
+    }
+
+    @Test fun `Input Prefs app with WKM1 keymap and WMD1 mouse driver hot-swap compiles cleanly`() {
+        val dir = Files.createTempDirectory("wolinc-gui-prefs-test")
+        val stdlib = Path.of("stdlib")
+        val outPrg = dir.resolve("app_prefs.prg")
+        val rc = runCli(
+            listOf(
+                "--os-gui-proc",
+                "-o", outPrg.toString(),
+                stdlib.resolve("c64/reu.kt").toString(),
+                stdlib.resolve("wolin/os/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/client/reu_buf.kt").toString(),
+                stdlib.resolve("wolin/gui/client/batch.kt").toString(),
+                stdlib.resolve("wolin/gui/client/widget.kt").toString(),
+                stdlib.resolve("wolin/gui/client/controls.kt").toString(),
+                Path.of("examples/gui_os/app_prefs.kt").toString(),
+            ),
+        )
+        assertEquals(0, rc, "app_prefs.wproc should compile cleanly")
+        val size = outPrg.readBytes().size
+        assertTrue(size in 100 until 24576, "app_prefs.wproc should fit in 24 KiB window, got $size bytes")
     }
 }

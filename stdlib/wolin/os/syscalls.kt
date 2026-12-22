@@ -1,6 +1,6 @@
 package wolin.os
 
-// Fixed-address resident syscall ABI (`$0900-$092D`). Import this file to call
+// Fixed-address resident syscall ABI (`$0900-$0924`). Import this file to call
 // the kernel from a `.wproc` process image. Each declaration emits `jsr` to
 // its vector; the kernel preserves the hardware stack contract.
 
@@ -24,14 +24,8 @@ fun sysSemWait^0x0918(semId: ubyte^CPU.A): bool
 
 fun sysSemSignal^0x091b(semId: ubyte^CPU.A)
 
-fun sysPrintCh^0x091e(ch: ubyte^CPU.A)
+// $091E reserved
 
 fun sysGrowMem^0x0921(newPages: ubyte^CPU.A): bool
 
 fun sysExecReu^0x0924(bank: ubyte^CPU.A, prio: ubyte^CPU.X): ubyte^CPU.A
-
-fun sysAllocHires^0x0927(): bool
-
-fun sysAcquireDisplay^0x092a(): bool
-
-fun sysReleaseDisplay^0x092d()

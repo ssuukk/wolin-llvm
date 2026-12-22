@@ -1,27 +1,27 @@
 package wolin.gui
 
 import c64.cia.*
+import c64.reu.*
 import c64.sid.*
 import wolin.os.*
 
 // 50 Hz resident Input Driver for no-KERNAL Wolin GUI OS.
 //
-// Scans:
-//   1. Commodore 1351 proportional mouse on Control Port 1 (SID $D419/$D41A
-//      POTX/POTY + CIA1 Port B buttons), with Control Port 2 joystick fallback.
-//   2. CIA1 8x8 keyboard matrix ($DC00/$DC01) with Port 1 button masking,
-//      Shift/Ctrl/C= modifier decoding, debounce, and key-repeat.
-//
-// Updates the hardware sprite cursor immediately at 50 Hz (zero lag even when
-// a .wproc app is busy or swapping) and posts raw GuiEvents into
-// `guiServerInputQueue`.
+// Pluggable architecture (zero kernel bloat):
+//   1. Mouse / pointer driver (WMD1): loaded into the fixed 768-byte resident
+//      slot at `$5D00-$5FFF` (mirrored in REU Bank 0:$9D00). Polled at 50 Hz
+//      with zero REU process-swap cost; hot-swappable via `sysGuiInputCtrl`.
+//   2. UTF-8 keyboard map (WKM1): 528-byte table in REU Bank 0:$9A00
+//      (16 B header + 4 planes x 64 x u16 Unicode BMP codepoints for Normal,
+//      Shift, C=, and C=+Shift), with a compact 64-byte unshifted ASCII
+//      fallback in `.rodata` if no WKM1 is loaded in REU.
 
 const val INPUT_REPEAT_DELAY: ubyte = 20   // ~400 ms at 50 Hz
 const val INPUT_REPEAT_RATE: ubyte = 4     // ~80 ms repeat interval
 
-// CIA1 8x8 keyboard matrix tables indexed by (col * 8 + row).
-// Modifier positions (LShift=15, RShift=52, Ctrl=58, C==61) store 0.
-private const val KBD_UNSHIFTED: ubyte[64] = [
+// Compact 64-byte unshifted ASCII fallback table indexed by (col * 8 + row),
+// used only when REU Bank 0:$9A00 does not hold a valid WKM1 header.
+private const val KBD_FALLBACK: ubyte[64] = [
     // col 0: DEL, RET, CRSR-R, F7, F1, F3, F5, CRSR-D
     0x08, 0x0d, 0x83, 0x88, 0x85, 0x86, 0x87, 0x81,
     // col 1: 3, w, a, 4, z, s, e, LSHIFT
@@ -36,66 +36,159 @@ private const val KBD_UNSHIFTED: ubyte[64] = [
     0x2b, 0x70, 0x6c, 0x2d, 0x2e, 0x3a, 0x40, 0x2c,
     // col 6: \, *, ;, HOME, RSHIFT, =, ^, /
     0x5c, 0x2a, 0x3b, 0x84, 0x00, 0x3d, 0x5e, 0x2f,
-    // col 7: 1, _(left-arrow, PETSCII/ASCII 0x5F), CTRL, 2, SPACE, C=, q, ESC(RUN/STOP)
+    // col 7: 1, _, CTRL, 2, SPACE, C=, q, ESC
     0x31, 0x5f, 0x00, 0x32, 0x20, 0x00, 0x71, 0x1b
 ]
-
-private const val KBD_SHIFTED: ubyte[64] = [
-    // col 0: DEL, RET, CRSR-L, F7, F1, F3, F5, CRSR-U
-    0x08, 0x0d, 0x82, 0x88, 0x85, 0x86, 0x87, 0x80,
-    // col 1: #, W, A, $, Z, S, E, LSHIFT
-    0x23, 0x57, 0x41, 0x24, 0x5a, 0x53, 0x45, 0x00,
-    // col 2: %, R, D, &, C, F, T, X
-    0x25, 0x52, 0x44, 0x26, 0x43, 0x46, 0x54, 0x58,
-    // col 3: ', Y, G, (, B, H, U, V
-    0x27, 0x59, 0x47, 0x28, 0x42, 0x48, 0x55, 0x56,
-    // col 4: ), I, J, 0, M, K, O, N
-    0x29, 0x49, 0x4a, 0x30, 0x4d, 0x4b, 0x4f, 0x4e,
-    // col 5: +, P, L, _, >, [, {, <
-    0x2b, 0x50, 0x4c, 0x5f, 0x3e, 0x5b, 0x7b, 0x3c,
-    // col 6: |, }, ], HOME, RSHIFT, =, ~, ?
-    0x7c, 0x7d, 0x5d, 0x84, 0x00, 0x3d, 0x7e, 0x3f,
-    // col 7: !, ~, CTRL, ", SPACE, C=, Q, ESC
-    0x21, 0x7e, 0x00, 0x22, 0x20, 0x00, 0x51, 0x1b
-]
-
-// Compact C= (Commodore) override table for CIA1 matrix indices 43..57 (15 B):
-//   43 '-' -> '_', 45 ':' -> '{', 46 '@' -> '`', 48 '£' -> '|',
-//   49 '*' -> '}', 50 ';' -> '}', 54 '↑' -> '~', 57 '←' -> '`'.
-// Index 24 ('7'/'\'') also maps to '`' with C=.
-private const val KBD_CBM_PUNCT: ubyte[15] = [
-    0x5f, 0x00, 0x7b, 0x60, 0x00, 0x7c, 0x7d, 0x7d,
-    0x00, 0x00, 0x00, 0x7e, 0x00, 0x00, 0x60
-]
-
-// Decode a CIA1 matrix index (0..63) with modifier bits (GuiMod.SHIFT / GuiMod.CBM)
-// into a full printable ASCII character (0x20..0x7E) or GuiKey control code.
-fun guiKbdDecode(idx: ubyte, mods: ubyte): ubyte {
-    if ((mods & GuiMod.CBM) != 0) {
-        if (idx == 24) return 0x60
-        if (idx >= 43 && idx <= 57) {
-            val c: ubyte = KBD_CBM_PUNCT[idx - 43]
-            if (c != 0) return c
-        }
-    }
-    if ((mods & GuiMod.SHIFT) != 0) return KBD_SHIFTED[idx]
-    return KBD_UNSHIFTED[idx]
-}
 
 private const val COL_MASK: ubyte[8] = [0xfe, 0xfd, 0xfb, 0xf7, 0xef, 0xdf, 0xbf, 0x7f]
 private const val ROW_BIT: ubyte[8] = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80]
 
+private const val FALLBACK_KM_HDR: ubyte[16] = [
+    0x57, 0x4b, 1, 0, a'F', a'A', a'L', a'L', a'B', a'A', a'C', a'K', 0, 0, 0, 0
+]
+private const val NONE_DRV_HDR: ubyte[10] = [
+    0x4d, 0x44, 1, 0, a'N', a'O', a'N', a'E', a' ', a' '
+]
+
+// Fixed WMD1 resident mouse driver slot ($5D00-$5FFF).
+private fun drvSlotInit^0x5d00()
+private fun drvSlotPoll^0x5d03()
+private var drvSlotHdr: ubyte[16]^0x5d00
+
 // --- Driver state ---
 
-@section(".bss") internal var inPrevPotX: ubyte = 0
-@section(".bss") internal var inPrevPotY: ubyte = 0
-@section(".bss") internal var inMouseDetected: bool = false
+@section(".bss") internal var inKeymapReady: bool = false
+@section(".bss") internal var inMouseDrvReady: bool = false
+@section(".bss") internal var inKeyFetchBuf: ubyte[4]
 @section(".bss") internal var inPrevButtons: ubyte = 0
-@section(".bss") internal var inJoyHoldTicks: ubyte = 0
 @section(".bss") internal var inLastKeyCode: ubyte = 0
-@section(".bss") internal var inLastKeyChar: ubyte = 0
+@section(".bss") internal var inLastKeyChar: uword = 0
 @section(".bss") internal var inRepeatTimer: ubyte = 0
 @section(".bss") internal var inCurrentMods: ubyte = 0
+
+// Minimal register-only Bank-0 REU DMA helper (caller sets reuC64Base & reuAddressControl).
+private noinline fun inReuGo(reuOff: uword, len: uword, cmd: ubyte) {
+    reuBaseLow = reuOff.lo
+    reuBaseHigh = reuOff.hi
+    reuBaseBank = 0
+    reuTransferLength = len
+    reuCommand = cmd
+}
+
+private noinline fun inBatchReu(reuOff: uword, len: uword, cmd: ubyte) {
+    osLock()
+    reuC64Base = 0x0300
+    reuAddressControl = 0
+    inReuGo(reuOff, len, cmd)
+    osUnlock()
+}
+
+private noinline fun reuFetchKey(plane: ubyte, idx: ubyte): uword {
+    osLock()
+    reuC64Base = addrOf(inKeyFetchBuf)
+    reuAddressControl = 0
+    inReuGo(GUI_KEYMAP_REU_OFF + 16 + (plane.toUword() shl 7) + (idx.toUword() shl 1), 2, ReuCommand.FETCH)
+    val cp: uword = uword(inKeyFetchBuf[1], inKeyFetchBuf[0])
+    osUnlock()
+    return cp
+}
+
+// Probe REU Bank 0:$9A00 for a valid WKM1 header ('W','K', version 1).
+noinline fun guiInputProbeKeymap(): bool {
+    osLock()
+    reuC64Base = addrOf(inKeyFetchBuf)
+    reuAddressControl = 0
+    inReuGo(GUI_KEYMAP_REU_OFF, 3, ReuCommand.FETCH)
+    inKeymapReady = (inKeyFetchBuf[0] == 0x57 && inKeyFetchBuf[1] == 0x4b && inKeyFetchBuf[2] == 1)
+    osUnlock()
+    return inKeymapReady
+}
+
+// Decode a CIA1 matrix index (0..63) with modifier bits (GuiMod.SHIFT / GuiMod.CBM)
+// into a 16-bit Unicode BMP codepoint or GuiKey control code.
+noinline fun guiKbdDecode(idx: ubyte, mods: ubyte): uword {
+    if (idx >= 64) return 0
+    if (inKeymapReady) {
+        var plane: ubyte = ((mods & GuiMod.CBM) ushr 3) | ((mods & GuiMod.SHIFT) ushr 2)
+        while (true) {
+            val cp: uword = reuFetchKey(plane, idx)
+            if (cp != 0 || plane == 0) return cp
+            plane = if (plane == 3) 1 else 0
+        }
+    }
+
+    var c: ubyte = KBD_FALLBACK[idx]
+    if ((mods & GuiMod.SHIFT) != 0) {
+        if (c >= 0x61 && c <= 0x7a) c = c - 32
+        else if (c == GuiKey.DOWN) c = GuiKey.UP
+        else if (c == GuiKey.RIGHT) c = GuiKey.LEFT
+    }
+    return uword(0, c)
+}
+
+private noinline fun isValidMouseHdr(addr: uword): bool {
+    var b: ubyte[9]^addr
+    return b[0] == 0x4c && b[3] == 0x4c && b[6] == 0x4d && b[7] == 0x44 && b[8] == 1
+}
+
+// Fetch the active WMD1 mouse driver from REU Bank 0:$9D00 into `$5D00-$5FFF`
+// and run its init routine. Returns false if no valid driver is present.
+noinline fun guiInputLoadMouseFromReu(): bool {
+    osLock()
+    reuC64Base = GUI_MOUSE_SLOT_ADDR
+    reuAddressControl = 0
+    inReuGo(GUI_MOUSE_REU_OFF, GUI_MOUSE_SLOT_SIZE, ReuCommand.FETCH)
+    val ok: bool = isValidMouseHdr(GUI_MOUSE_SLOT_ADDR)
+    inMouseDrvReady = ok
+    if (ok) drvSlotInit()
+    osUnlock()
+    return ok
+}
+
+private noinline fun copyToBatch(src: ubyte[], n: ubyte) {
+    var i: ubyte = 0
+    while (i < n) {
+        guiSysBatchBuf[i.toUword()] = src[i]
+        i++
+    }
+}
+
+private noinline fun guiInputCtrlDispatch(op: ubyte, len: uword): bool {
+    if (op == GuiInputOp.LOAD_KEYMAP) {
+        if (len != GUI_KEYMAP_SIZE || guiSysBatchBuf[0] != 0x57 || guiSysBatchBuf[1] != 0x4b || guiSysBatchBuf[2] != 1) {
+            return false
+        }
+        inBatchReu(GUI_KEYMAP_REU_OFF, GUI_KEYMAP_SIZE, ReuCommand.STASH)
+        inKeymapReady = true
+        return true
+    }
+    if (op == GuiInputOp.GET_KEYMAP_INFO) {
+        if (inKeymapReady) inBatchReu(GUI_KEYMAP_REU_OFF, 16, ReuCommand.FETCH)
+        else copyToBatch(FALLBACK_KM_HDR, 16)
+        return true
+    }
+    if (op == GuiInputOp.LOAD_MOUSE) {
+        if (len < 16 || len > GUI_MOUSE_SLOT_SIZE || !isValidMouseHdr(0x0300)) return false
+        osLock()
+        inKeyFetchBuf[0] = 0
+        reuC64Base = addrOf(inKeyFetchBuf)
+        reuAddressControl = ReuAddressControl.FIX_C64
+        inReuGo(GUI_MOUSE_REU_OFF, GUI_MOUSE_SLOT_SIZE, ReuCommand.STASH)
+        inBatchReu(GUI_MOUSE_REU_OFF, len, ReuCommand.STASH)
+        val ok: bool = guiInputLoadMouseFromReu()
+        osUnlock()
+        return ok
+    }
+    if (op == GuiInputOp.GET_MOUSE_INFO) {
+        if (inMouseDrvReady) {
+            inBatchReu(GUI_MOUSE_REU_OFF + 6, 10, ReuCommand.FETCH)
+            return true
+        }
+        copyToBatch(NONE_DRV_HDR, 10)
+        return false
+    }
+    return false
+}
 
 fun guiInputInit() {
     guiEnsureEventsInit()
@@ -107,24 +200,28 @@ fun guiInputInit() {
     cia1PortADirection = 0xc0
     cia1PortA = 0x40
 
-    inPrevPotX = paddle1X
-    inPrevPotY = paddle1Y
-    inMouseDetected = (inPrevPotX != 0xff || inPrevPotY != 0xff)
     inPrevButtons = 0
-    inJoyHoldTicks = 0
     inLastKeyCode = 0xff
     inLastKeyChar = 0
     inRepeatTimer = 0
     inCurrentMods = 0
+
+    guiInputProbeKeymap()
+    guiInputLoadMouseFromReu()
+
+    osLock()
+    guiInputCtrlHandler = guiInputCtrlDispatch
+    guiInputCtrlReady = true
+    osUnlock()
 }
 
-private noinline fun postInputEvent(type: ubyte, x: uword, y: ubyte, mods: ubyte, param: uword) {
+private noinline fun postInputEvent(type: ubyte, param: uword) {
     var ev: GuiEvent
     ev.type = type
     ev.winId = 0
-    ev.x = x
-    ev.y = y
-    ev.mods = mods
+    ev.x = guiCursorX
+    ev.y = guiCursorY
+    ev.mods = inCurrentMods
     ev.param = param
     guiPostServerInput(ev)
 }
@@ -137,10 +234,10 @@ fun guiInputInjectEvent(ev: GuiEvent^): bool {
 
 // Clamp and apply pointer delta ([dx], [dy]), updating hardware cursor sprites.
 // Returns true if position changed.
-internal fun guiApplyPointerDelta(dx: word, dy: word): bool {
+internal fun guiApplyPointerDelta(dx: byte, dy: byte): bool {
     if (dx == 0 && dy == 0) return false
-    var nx: word = guiCursorX.toWord() + dx
-    var ny: word = guiCursorY.toWord() + dy
+    var nx: word = guiCursorX.toWord() + dx.toWord()
+    var ny: word = guiCursorY.toWord() + dy.toWord()
     if (nx < 0) nx = 0
     if (nx >= GUI_WIDTH.toWord()) nx = GUI_WIDTH.toWord() - 1
     if (ny < 0) ny = 0
@@ -152,50 +249,14 @@ internal fun guiApplyPointerDelta(dx: word, dy: word): bool {
     return true
 }
 
-// Perform one 50 Hz scan of 1351 mouse, Port 2 joystick fallback, and CIA1 keyboard.
+// Perform one 50 Hz scan of CIA1 keyboard matrix and active WMD1 mouse driver.
 fun guiInputPollOnce() {
-    // 1. Read Port 2 joystick while Port A bits 5..0 are inputs.
+    // 1. Sample Port 2 joystick and settled SID POTX/POTY before touching CIA1 Port A.
     val joy2: ubyte = ~cia1PortA
-
-    // 2. Read SID 1351 proportional mouse POTX/POTY (Port 1 selected via PA7..6=01).
-    //    Apply Commodore 1351 +/-1 LSB deadzone to eliminate analog ADC jitter.
     val potX: ubyte = paddle1X
     val potY: ubyte = paddle1Y
-    var dx: word = 0
-    var dy: word = 0
-    if (!inMouseDetected && (potX != 0xff || potY != 0xff)) {
-        inMouseDetected = true
-        inPrevPotX = potX
-        inPrevPotY = potY
-    } else if (inMouseDetected) {
-        val dx7: ubyte = (potX - inPrevPotX) & 0x7f
-        val dy7: ubyte = (inPrevPotY - potY) & 0x7f // Y axis is inverted on 1351
-        val sdx: word = if (dx7 < 64) dx7.toWord() else (dx7.toWord() - 128)
-        val sdy: word = if (dy7 < 64) dy7.toWord() else (dy7.toWord() - 128)
-        if (sdx > 1 || sdx < -1) {
-            dx = sdx
-            inPrevPotX = potX
-        }
-        if (sdy > 1 || sdy < -1) {
-            dy = sdy
-            inPrevPotY = potY
-        }
-    }
 
-    // 3. Port 2 joystick fallback movement with simple 2-speed acceleration.
-    val joyDir: ubyte = joy2 & 0x0f
-    if (joyDir != 0) {
-        if (inJoyHoldTicks < 255) inJoyHoldTicks++
-        val step: word = if (inJoyHoldTicks > 10) 4 else 2
-        if ((joy2 & JoystickButton.LEFT) != 0) dx = dx - step
-        if ((joy2 & JoystickButton.RIGHT) != 0) dx = dx + step
-        if ((joy2 & JoystickButton.UP) != 0) dy = dy - step
-        if ((joy2 & JoystickButton.DOWN) != 0) dy = dy + step
-    } else {
-        inJoyHoldTicks = 0
-    }
-
-    // 4. Scan CIA1 keyboard matrix + Port 1 mouse buttons atomically.
+    // 2. Scan CIA1 keyboard matrix + Port 1 buttons atomically.
     osLock()
     cia1PortBDirection = 0x00
     cia1PortADirection = 0xff
@@ -231,48 +292,56 @@ fun guiInputPollOnce() {
     // Restore Port 1 paddle select & Port 2 joystick inputs immediately.
     cia1PortADirection = 0xc0
     cia1PortA = 0x40
+
+    // 3. Poll the active resident WMD1 mouse driver atomically.
+    guiDrvInJoy1 = joy1
+    guiDrvInJoy2 = joy2
+    guiDrvInPotX = potX
+    guiDrvInPotY = potY
+    guiDrvOutDx = 0
+    guiDrvOutDy = 0
+    guiDrvOutButtons = 0
+    guiDrvOutWheel = 0
+    if (inMouseDrvReady) {
+        drvSlotPoll()
+    }
+    val dx: byte = guiDrvOutDx
+    val dy: byte = guiDrvOutDy
+    val buttons: ubyte = guiDrvOutButtons
     osUnlock()
 
-    // 5. Merge mouse/joystick button state into modifier byte.
-    var buttons: ubyte = 0
-    if ((joy1 & JoystickButton.FIRE) != 0 || (joy2 & JoystickButton.FIRE) != 0) {
-        buttons = buttons | GuiMod.LMB
-    }
-    if ((joy1 & JoystickButton.UP) != 0) {
-        buttons = buttons | GuiMod.RMB
-    }
     val fullMods: ubyte = mods | buttons
     inCurrentMods = fullMods
 
-    // 6. Update hardware sprite cursor and post pointer / button events.
+    // 4. Update hardware sprite cursor and post pointer / button events.
     if (guiApplyPointerDelta(dx, dy)) {
-        postInputEvent(GuiEventType.MOUSE_MOVE, guiCursorX, guiCursorY, fullMods, 0)
+        postInputEvent(GuiEventType.MOUSE_MOVE, 0)
     }
     val newlyPressed: ubyte = buttons & (~inPrevButtons)
     val newlyReleased: ubyte = inPrevButtons & (~buttons)
     inPrevButtons = buttons
     if (newlyPressed != 0) {
-        postInputEvent(GuiEventType.MOUSE_DOWN, guiCursorX, guiCursorY, fullMods, uword(0, newlyPressed))
+        postInputEvent(GuiEventType.MOUSE_DOWN, uword(0, newlyPressed))
     }
     if (newlyReleased != 0) {
-        postInputEvent(GuiEventType.MOUSE_UP, guiCursorX, guiCursorY, fullMods, uword(0, newlyReleased))
+        postInputEvent(GuiEventType.MOUSE_UP, uword(0, newlyReleased))
     }
 
-    // 7. Debounce and key-repeat state machine.
+    // 5. Debounce and key-repeat state machine (16-bit Unicode BMP codepoints).
     if (pressedIdx == 0xff) {
         if (inLastKeyCode != 0xff && inLastKeyChar != 0) {
-            postInputEvent(GuiEventType.KEY_UP, guiCursorX, guiCursorY, fullMods, uword(0, inLastKeyChar))
+            postInputEvent(GuiEventType.KEY_UP, inLastKeyChar)
         }
         inLastKeyCode = 0xff
         inLastKeyChar = 0
         inRepeatTimer = 0
     } else if (pressedIdx != inLastKeyCode) {
-        val ch: ubyte = guiKbdDecode(pressedIdx, mods)
+        val ch: uword = guiKbdDecode(pressedIdx, mods)
         inLastKeyCode = pressedIdx
         inLastKeyChar = ch
         inRepeatTimer = INPUT_REPEAT_DELAY
         if (ch != 0) {
-            postInputEvent(GuiEventType.KEY_DOWN, guiCursorX, guiCursorY, fullMods, uword(0, ch))
+            postInputEvent(GuiEventType.KEY_DOWN, ch)
         }
     } else {
         if (inRepeatTimer > 0) {
@@ -280,7 +349,7 @@ fun guiInputPollOnce() {
             if (inRepeatTimer == 0) {
                 inRepeatTimer = INPUT_REPEAT_RATE
                 if (inLastKeyChar != 0) {
-                    postInputEvent(GuiEventType.KEY_DOWN, guiCursorX, guiCursorY, fullMods, uword(0, inLastKeyChar))
+                    postInputEvent(GuiEventType.KEY_DOWN, inLastKeyChar)
                 }
             }
         }

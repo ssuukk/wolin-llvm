@@ -49,7 +49,7 @@ class OsSyscallCompileTest {
         )
         val prg = dir.resolve("kernel.prg")
         val rc = runCli(
-            listOf("--os-kernel", "-o", prg.toString()) + kernelInputs(main).map { it.toString() },
+            listOf("--os-gui-kernel", "-o", prg.toString()) + kernelInputs(main).map { it.toString() },
         )
         assertEquals(0, rc)
         assertTrue(prg.exists())
@@ -58,21 +58,24 @@ class OsSyscallCompileTest {
         for (helper in listOf(
             "sysYieldImpl", "sysSleepImpl", "sysExitImpl", "sysTicksImpl",
             "sysCurrentTaskImpl", "sysSpawnThreadImpl", "sysSendImpl", "sysRecvImpl",
-            "sysSemWaitImpl", "sysSemSignalImpl", "sysPrintChImpl", "sysGrowMemImpl",
-            "sysExecReuImpl", "sysAllocHiresImpl", "sysAcquireDisplayImpl",
-            "sysReleaseDisplayImpl",
+            "sysSemWaitImpl", "sysSemSignalImpl", "sysGrowMemImpl", "sysExecReuImpl",
         )) {
             assertTrue(map.contains("wolin.os.syscall_impl.$helper\$"), "missing $helper in map")
         }
         val bytes = prg.readBytes()
         fun at(addr: Int): Int = bytes[2 + (addr - 0x0801)].toInt() and 0xff
-        for (i in 0 until 15) {
-            val vector = 0x0900 + i * 3
+        for (vector in listOf(
+            0x0900, 0x0903, 0x0906, 0x0909, 0x090C,
+            0x090F, 0x0912, 0x0915, 0x0918, 0x091B,
+            0x0921, 0x0924,
+        )) {
             assertEquals(0x4c, at(vector), "vector $vector must be JMP")
             val target = (at(vector + 1) or (at(vector + 2) shl 8))
-            assertTrue(target in 0x0980 until 0x5000, "vector $vector target $target outside kernel text")
+            assertTrue(target in 0x0980 until 0x6000, "vector $vector target $target outside kernel text")
         }
-        for (addr in 0x0930 until 0x0980) {
+        // $091E is a reserved 3-byte RTS+NOP+NOP placeholder preserving $0921/$0924 ABI
+        assertEquals(0x60, at(0x091E), "reserved vector 0x091E must be RTS")
+        for (addr in 0x0927 until 0x0980) {
             assertEquals(0, at(addr), "padding byte at $addr must be zero")
         }
     }
@@ -90,7 +93,7 @@ class OsSyscallCompileTest {
                 val t: uword = sysTicks()
                 out[0] = t.lo
                 out[1] = sysCurrentTask()
-                val tid: ubyte = sysSpawnThread(0x5010, 2)
+                val tid: ubyte = sysSpawnThread(0x6010, 2)
                 out[2] = tid
                 sysSleep(t)
                 if (sysSend(1, 0x1234)) { out[3] = 1 }
@@ -98,13 +101,8 @@ class OsSyscallCompileTest {
                 if (sysRecv(1, msg)) { out[4] = msg.lo }
                 if (sysSemWait(0)) { out[5] = 1 }
                 sysSemSignal(0)
-                sysPrintCh(65)
                 if (sysGrowMem(10)) { out[6] = 1 }
-                out[7] = sysExecReu(2, 1)
-                if (sysAcquireDisplay()) {
-                    if (sysAllocHires()) { out[8] = 1 }
-                    sysReleaseDisplay()
-                }
+                out[7] = sysExecReu(6, 1)
                 sysExit()
                 while (true) {}
             }
@@ -113,7 +111,7 @@ class OsSyscallCompileTest {
         val prg = dir.resolve("app.prg")
         val rc = runCli(
             listOf(
-                "--os-proc", "-o", prg.toString(),
+                "--os-gui-proc", "-o", prg.toString(),
                 "stdlib/wolin/os/syscalls.kt",
                 main.toString(),
             ),
@@ -121,7 +119,7 @@ class OsSyscallCompileTest {
         assertEquals(0, rc)
         assertTrue(prg.exists())
         val map = dir.resolve("app.prg.map").readText()
-        assertTrue(map.contains("__proc_header_start = 0x5000"), map)
+        assertTrue(map.contains("__proc_header_start = 0x6000"), map)
         val bytes = prg.readBytes()
         var foundYield = false
         var foundRecv = false

@@ -8,16 +8,23 @@ package wolin.gui
 //
 // Features:
 //   - Streams BASIC V2 binary `"$"` directory listings across arbitrary chunk sizes.
-//   - Parses filenames strictly between opening and closing quotes (`"..."`),
-//     supporting Meatloaf filenames longer than standard CBM DOS 16 characters
-//     (up to 47 bytes stored verbatim in raw PETSCII for exact CD/EXEC round-trips).
+//   - Stores up to 240 directory entries (64 B/entry = 15 KiB) inside the
+//     calling process's private REU bank via `ReuSlotTable` (`reu_buf.kt`),
+//     keeping `.bss` lean while supporting full 1541 disks (144 files) and large
+//     Meatloaf / SD2IEC directories with long filenames up to 55 bytes.
 //   - Skips Meatloaf non-standard `NFO` header lines automatically.
 //   - Extracts disk/volume header text and `BLOCKS FREE` footer counts.
 //   - Sends CBM DOS / SD2IEC / Meatloaf `CD:<path>` and `CD←` commands via ch 15.
 
-const val IEC_DIR_MAX_ENTRIES: ubyte = 48
-const val IEC_NAME_STRIDE: ubyte = 48  // 47 raw PETSCII chars + NUL
-const val IEC_NAME_MAX: ubyte = 47
+const val IEC_DIR_MAX_ENTRIES: ubyte = 240
+const val IEC_ENTRY_STRIDE: ubyte = 64  // 56 B raw name (55+NUL) + len + kind + blocks(2) + type(4)
+const val IEC_NAME_MAX: ubyte = 55
+
+private const val REC_OFF_NAMELEN: ubyte = 56
+private const val REC_OFF_KIND: ubyte = 57
+private const val REC_OFF_BLK_LO: ubyte = 58
+private const val REC_OFF_BLK_HI: ubyte = 59
+private const val REC_OFF_TYPE: ubyte = 60
 
 enum IecEntryKind {
     PARENT = 0,
@@ -37,7 +44,7 @@ private val IEC_CMD_CD_PARENT: string = "cd←" // PETSCII $43 $44 $5F / UTF-8 "
 private val IEC_CMD_PROBE_X: string = a"X?"
 private val IEC_CMD_UTF8_ON: string = a"UTF8:1"
 
-// --- Directory result tables (.bss: zero .prg disk overhead) ---
+// --- Directory result tables (REU-backed 240 x 64 B = 15 KiB; tiny .bss) ---
 
 @section(".bss") var iecDirUtf8Mode: bool = false
 @section(".bss") var iecUtf8ProbedDev: ubyte = 0
@@ -46,15 +53,42 @@ private val IEC_CMD_UTF8_ON: string = a"UTF8:1"
 @section(".bss") var iecDirFreeBlocks: uword = 0
 @section(".bss") var iecDirHasFreeBlocks: bool = false
 @section(".bss") var iecDirHeaderLen: ubyte = 0
-@section(".bss") var iecDirHeader: ubyte[48]
-@section(".bss") var iecDirRawNames: ubyte[uword, 2304] // 48 x 48 raw PETSCII
-@section(".bss") var iecDirNameLen: ubyte[48]
-@section(".bss") var iecDirType: ubyte[uword, 192]      // 48 x 4 ASCII uppercase + NUL
-@section(".bss") var iecDirKind: ubyte[48]
-@section(".bss") var iecDirBlocks: uword[48]
+@section(".bss") var iecDirHeader: ubyte[56]
+@section(".bss") var iecDirTable: ReuSlotTable
+@section(".bss") private var iecEntryBuf: ubyte[64]
+@section(".bss") private var iecCachedIdx: ubyte = 0
 @section(".bss") var iecDirStatusLen: ubyte = 0
 @section(".bss") var iecDirStatusBuf: ubyte[64]
 @section(".bss") var iecDirLastErr: ubyte = 0
+
+private noinline fun loadEntryCache(idx: ubyte): bool {
+    if (idx >= iecDirCount) return false
+    if (iecCachedIdx != idx) {
+        iecDirTable.readSlot(idx, iecEntryBuf, IEC_ENTRY_STRIDE)
+        iecCachedIdx = idx
+    }
+    return true
+}
+
+noinline fun iecEntryNameLen(idx: ubyte): ubyte {
+    if (!loadEntryCache(idx)) return 0
+    return iecEntryBuf[REC_OFF_NAMELEN]
+}
+
+noinline fun iecEntryKind(idx: ubyte): ubyte {
+    if (!loadEntryCache(idx)) return IecEntryKind.FILE
+    return iecEntryBuf[REC_OFF_KIND]
+}
+
+noinline fun iecEntryBlocks(idx: ubyte): uword {
+    if (!loadEntryCache(idx)) return 0
+    return uword(iecEntryBuf[REC_OFF_BLK_HI], iecEntryBuf[REC_OFF_BLK_LO])
+}
+
+noinline fun iecEntryTypeChar(idx: ubyte, pos: ubyte): ubyte {
+    if (pos >= 3 || !loadEntryCache(idx)) return 0
+    return iecEntryBuf[REC_OFF_TYPE + pos]
+}
 
 // --- Streaming BASIC V2 directory parser state ---
 
@@ -95,23 +129,22 @@ noinline fun iecEntryNameToAscii(
     var dst: ubyte[],
     maxDst: ubyte
 ): ubyte {
-    if (idx >= iecDirCount) {
+    if (!loadEntryCache(idx)) {
         dst[0] = 0
         return 0
     }
-    val srcOff: uword = idx.toUword() * IEC_NAME_STRIDE.toUword()
-    val srcLen: ubyte = iecDirNameLen[idx]
+    val srcLen: ubyte = iecEntryBuf[REC_OFF_NAMELEN]
     if (iecDirUtf8Mode) {
         var outLen: ubyte = if (srcLen < maxDst) srcLen else maxDst
         // Avoid splitting a multi-byte UTF-8 sequence when clamped to maxDst.
         if (outLen < srcLen) {
-            while (outLen > 0 && (iecDirRawNames[srcOff + outLen.toUword()] & 0xc0) == 0x80) {
+            while (outLen > 0 && (iecEntryBuf[outLen] & 0xc0) == 0x80) {
                 outLen--
             }
         }
         var k: ubyte = 0
         while (k < outLen) {
-            dst[k] = iecDirRawNames[srcOff + k.toUword()]
+            dst[k] = iecEntryBuf[k]
             k++
         }
         dst[outLen] = 0
@@ -120,7 +153,7 @@ noinline fun iecEntryNameToAscii(
     var hasShifted: bool = false
     var i: ubyte = 0
     while (i < srcLen) {
-        val b: ubyte = iecDirRawNames[srcOff + i.toUword()]
+        val b: ubyte = iecEntryBuf[i]
         if (b >= 0xc1 && b <= 0xda) {
             hasShifted = true
             break
@@ -130,7 +163,7 @@ noinline fun iecEntryNameToAscii(
     var outLen: ubyte = 0
     i = 0
     while (i < srcLen && outLen < maxDst) {
-        val b: ubyte = iecDirRawNames[srcOff + i.toUword()]
+        val b: ubyte = iecEntryBuf[i]
         var ch: ubyte = a'?'
         if (b >= 0xc1 && b <= 0xda) {
             ch = b - 0x80
@@ -183,6 +216,8 @@ private noinline fun classifyType(tLen: ubyte, t0: ubyte, t1: ubyte, t2: ubyte):
 // --- Streaming BASIC V2 directory parser ---
 
 noinline fun iecDirParserReset() {
+    iecDirTable.ensureAlloc(IEC_DIR_MAX_ENTRIES, IEC_ENTRY_STRIDE)
+    iecCachedIdx = 0xff
     iecDirCount = 0
     iecDirTotalSeen = 0
     iecDirFreeBlocks = 0
@@ -329,22 +364,22 @@ private noinline fun parseCompleteLine() {
 
     val idx: ubyte = iecDirCount
     if (nameLen > IEC_NAME_MAX) nameLen = IEC_NAME_MAX
-    val nameOff: uword = idx.toUword() * IEC_NAME_STRIDE.toUword()
     var k: ubyte = 0
     while (k < nameLen) {
-        iecDirRawNames[nameOff + k.toUword()] = pLineBuf[q1 + 1 + k]
+        iecEntryBuf[k] = pLineBuf[q1 + 1 + k]
         k++
     }
-    iecDirRawNames[nameOff + nameLen.toUword()] = 0
-    iecDirNameLen[idx] = nameLen
-
-    val typeOff: uword = idx.toUword() shl 2
-    iecDirType[typeOff] = t0
-    iecDirType[typeOff + 1] = t1
-    iecDirType[typeOff + 2] = t2
-    iecDirType[typeOff + 3] = 0
-    iecDirKind[idx] = classifyType(tLen, t0, t1, t2)
-    iecDirBlocks[idx] = pBlocks
+    iecEntryBuf[nameLen] = 0
+    iecEntryBuf[REC_OFF_NAMELEN] = nameLen
+    iecEntryBuf[REC_OFF_KIND] = classifyType(tLen, t0, t1, t2)
+    iecEntryBuf[REC_OFF_BLK_LO] = pBlocks.lo
+    iecEntryBuf[REC_OFF_BLK_HI] = pBlocks.hi
+    iecEntryBuf[REC_OFF_TYPE] = t0
+    iecEntryBuf[REC_OFF_TYPE + 1] = t1
+    iecEntryBuf[REC_OFF_TYPE + 2] = t2
+    iecEntryBuf[REC_OFF_TYPE + 3] = 0
+    iecDirTable.writeSlot(idx, iecEntryBuf, IEC_ENTRY_STRIDE)
+    iecCachedIdx = idx
     iecDirCount++
 }
 
@@ -433,9 +468,8 @@ noinline fun iecCdParent(device: ubyte): ubyte {
 
 // Send `CD:<rawEntryName>` on channel 15 using the exact PETSCII bytes parsed from `$`.
 noinline fun iecCdEntry(device: ubyte, idx: ubyte): ubyte {
-    if (idx >= iecDirCount) return 1
-    val argOff: uword = idx.toUword() * IEC_NAME_STRIDE.toUword()
-    val argLen: ubyte = iecDirNameLen[idx]
+    if (!loadEntryCache(idx)) return 1
+    val argLen: ubyte = iecEntryBuf[REC_OFF_NAMELEN]
     sysGuiBatchLock()
     var p: ubyte = 0
     while (IEC_CMD_CD[p] != 0 && p < 16) {
@@ -444,7 +478,7 @@ noinline fun iecCdEntry(device: ubyte, idx: ubyte): ubyte {
     }
     var k: ubyte = 0
     while (k < argLen && p < 250) {
-        guiSysBatchBuf[p.toUword()] = iecDirRawNames[argOff + k.toUword()]
+        guiSysBatchBuf[p.toUword()] = iecEntryBuf[k]
         p++
         k++
     }
@@ -581,13 +615,12 @@ noinline fun iecDirLoad(device: ubyte): ubyte {
 // Load and spawn a standalone `.wproc` app from IEC [device] using entry [idx]'s
 // exact raw PETSCII filename. Returns uword(hi=(iecErr<<4)|loadErr, lo=tid).
 noinline fun iecExecEntry(device: ubyte, idx: ubyte, prio: ubyte = 2): uword {
-    if (idx >= iecDirCount) return uword(0x10, 0xff)
-    val off: uword = idx.toUword() * IEC_NAME_STRIDE.toUword()
-    val len: ubyte = iecDirNameLen[idx]
+    if (!loadEntryCache(idx)) return uword(0x10, 0xff)
+    val len: ubyte = iecEntryBuf[REC_OFF_NAMELEN]
     sysGuiBatchLock()
     var k: ubyte = 0
     while (k < len) {
-        guiSysBatchBuf[k.toUword()] = iecDirRawNames[off + k.toUword()]
+        guiSysBatchBuf[k.toUword()] = iecEntryBuf[k]
         k++
     }
     val res: uword = guiIecOpExec(device, prio, len)

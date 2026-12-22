@@ -10,7 +10,8 @@
  *   $0801-$08FF  BASIC boot header + crt0
  *   $0900-$092F  Fixed OS syscall jump table (.kernel_syscalls, 16 vectors)
  *   $0930-$097F  Fixed GUI/IO syscall jump table (.gui_syscalls, 26 vectors)
- *   $0980-$5FFF  Resident microkernel, Input Driver, Cursor, Event Queues, I/O service
+ *   $0980-$5CFF  Resident microkernel, Input Driver, Cursor, Event Queues, I/O service
+ *   $5D00-$5FFF  Fixed 768-byte resident mouse driver slot (WMD1)
  *   $6000-$BFFF  Contiguous process window (24 KiB: Bank 5 gui_server + Banks 6+ apps)
  *   $C000-$C3FF  VIC Bank 3 hires screen matrix (40x25 colors + sprite ptrs)
  *   $C400-$C7FF  VIC Bank 3 hardware sprite shapes (16 x 64 B)
@@ -38,10 +39,12 @@ __kernel_text_start = 0x0980;
 __gui_screen_start = 0xC000;
 __gui_sprites_start = 0xC400;
 __gui_bitmap_start = 0xE000;
+__gui_mouse_drv_start = 0x5D00;
+__gui_mouse_drv_end = 0x6000;
 
 MEMORY {
     zp       : ORIGIN = __rc31 + 1, LENGTH = __basic_zp_end - (__rc31 + 1)
-    ram (rw) : ORIGIN = 0x0801, LENGTH = 0x57FF
+    ram (rw) : ORIGIN = 0x0801, LENGTH = 0x54FF
 }
 
 INPUT(basic-header.o)

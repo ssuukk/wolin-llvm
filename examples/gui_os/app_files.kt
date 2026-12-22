@@ -7,7 +7,8 @@
 //     long quote-delimited filenames > 16 chars, `NFO` header skipping, block sizes)
 //   - Dynamic `.wproc` launching straight off IEC/Meatloaf (`sysGuiIec` EXEC)
 //     plus instant REU bank launching for built-in `/Apps` and `Tasks`
-//   - Full 48-entry scrollable list wired to `ScrollBar` and bottom `StatusBar`
+//   - Full 240-entry scrollable list (REU-backed via `ReuSlotTable`) wired to
+//     `ScrollBar` (with arrow + track page scrolling) and bottom `StatusBar`
 
 package demo.app_files
 
@@ -59,7 +60,7 @@ var scrollBar = ScrollBar(x = 221, y = 15, h = 98, total = 4, visible = VISIBLE_
 @section(".bss") var statusBuf: ubyte[64]
 @section(".bss") var statusLen: ubyte = 0
 @section(".bss") var customStatus: bool = false
-@section(".bss") var rowDispBuf: ubyte[48]
+@section(".bss") var rowDispBuf: ubyte[56]
 @section(".bss") var rowSubBuf: ubyte[16]
 
 // --- Small ASCII buffer helpers ---
@@ -131,7 +132,7 @@ private noinline fun refreshDefaultStatus() {
         // If a long filename is selected, show its full name in the status bar.
         if (selected > 0) {
             val idx: ubyte = selected - 1
-            if (idx < iecDirCount && iecDirNameLen[idx] > NAME_VIS_CHARS) {
+            if (idx < iecDirCount && iecEntryNameLen(idx) > NAME_VIS_CHARS) {
                 statusLen = iecEntryNameToAscii(idx, statusBuf, 44)
                 return
             }
@@ -185,7 +186,7 @@ private noinline fun loadVirtualView(view: ubyte) {
         totalRows = 3
     } else if (view == VIEW_APPS) {
         setPathStr(a"/Apps")
-        totalRows = 8
+        totalRows = 9
     } else {
         setPathStr(a"/REU")
         totalRows = 4
@@ -322,6 +323,8 @@ private noinline fun drawVirtualRow(var b: DrawBatch^, rowIdx: ubyte, ry: ubyte,
             name = a"Web"; sub = a"-- App"; icon = ListIcon.APP
         } else if (rowIdx == 6) {
             name = a"Write"; sub = a"-- App"; icon = ListIcon.APP
+        } else if (rowIdx == 7) {
+            name = a"Input Prefs"; sub = a"-- System"; icon = ListIcon.APP
         } else {
             name = a"Tasks"; sub = a"-- System"; icon = ListIcon.APP
         }
@@ -353,7 +356,7 @@ private noinline fun drawIecRow(var b: DrawBatch^, rowIdx: ubyte, ry: ubyte, sel
     val idx: ubyte = rowIdx - 1
     if (idx >= iecDirCount) return
 
-    val kind: ubyte = iecDirKind[idx]
+    val kind: ubyte = iecEntryKind(idx)
     var icon: ubyte = ICON_FILE
     if (kind == IecEntryKind.DIR) icon = ListIcon.FOLDER
     else if (kind == IecEntryKind.PRG) icon = ListIcon.APP
@@ -374,17 +377,18 @@ private noinline fun drawIecRow(var b: DrawBatch^, rowIdx: ubyte, ry: ubyte, sel
     b.textBytes(LIST_X + 17, ry + 2, rowDispBuf, 0, dispLen, textSt)
 
     // Build right-hand type + blocks column (e.g. "PRG 18", "DIR", "D64 664").
-    val typeOff: uword = idx.toUword() shl 2
     var sp: ubyte = 0
     var ti: ubyte = 0
-    while (ti < 3 && iecDirType[typeOff + ti.toUword()] != 0) {
-        rowSubBuf[sp] = iecDirType[typeOff + ti.toUword()]
+    while (ti < 3) {
+        val tc: ubyte = iecEntryTypeChar(idx, ti)
+        if (tc == 0) break
+        rowSubBuf[sp] = tc
         sp++
         ti++
     }
     if (kind != IecEntryKind.DIR) {
         rowSubBuf[sp] = a' '; sp++
-        sp = appendBufDec(rowSubBuf, sp, iecDirBlocks[idx], 14)
+        sp = appendBufDec(rowSubBuf, sp, iecEntryBlocks(idx), 14)
     }
     b.textBytes(LIST_X + SUB_COL_X, ry + 2, rowSubBuf, 0, sp, textSt)
 }
@@ -709,6 +713,8 @@ private noinline fun activateSelected() {
         } else if (idx == 6) {
             launchBootApp(a"WRITE", 13)
         } else if (idx == 7) {
+            launchBootApp(a"PREFS", 14)
+        } else if (idx == 8) {
             launchBootApp(a"TASKS", 11)
         }
     } else if (currentView == VIEW_REU) {
@@ -724,7 +730,7 @@ private noinline fun activateSelected() {
         }
         val dIdx: ubyte = idx - 1
         if (dIdx >= iecDirCount) return
-        val kind: ubyte = iecDirKind[dIdx]
+        val kind: ubyte = iecEntryKind(dIdx)
         if (kind == IecEntryKind.DIR) {
             val dispLen: ubyte = iecEntryNameToAscii(dIdx, rowDispBuf, 32)
             val err: ubyte = iecCdEntry(iecDevice, dIdx)

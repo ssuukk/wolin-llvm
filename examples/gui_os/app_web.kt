@@ -40,14 +40,14 @@ private const val URL_VIS_CHARS: ubyte = 38
 private const val GO_BTN_X: uword = 244
 
 private const val URL_MAX: ubyte = 127
-private const val HIST_MAX: ubyte = 3
+private const val HIST_MAX: ubyte = 16
 
 private const val VIEW_X: uword = 6
 private const val VIEW_Y: ubyte = 18
 private const val VIEW_W: uword = 248
 private const val LINE_H: ubyte = 10
 private const val VISIBLE_LINES: ubyte = 13
-private const val MAX_LINES: ubyte = 100
+private const val MAX_LINES: ubyte = 250
 private const val STATUS_Y: ubyte = 147
 
 // Scrollbar geometry
@@ -152,15 +152,15 @@ var win = GuiWindow()
 @section(".bss") var editLen: ubyte = 0
 @section(".bss") var editPos: ubyte = 0
 
-// 3-slot circular Back history (384 B)
-@section(".bss") var histBuf: ubyte[uword, 384]
-@section(".bss") var histLens: ubyte[3]
+// 16-slot circular Back history in the process's REU bank (2 KiB REU, 0 B .bss!)
+@section(".bss") var histTable: ReuSlotTable
+@section(".bss") var histLens: ubyte[16]
 @section(".bss") var histHead: ubyte = 0
 @section(".bss") var histCount: ubyte = 0
 
 // Detected GET search form on current page
 @section(".bss") var hasSearchForm: bool = false
-@section(".bss") var formActionBuf: ubyte[64]
+@section(".bss") var formActionBuf: ubyte[48]
 @section(".bss") var formActionLen: ubyte = 0
 @section(".bss") var formParamBuf: ubyte[20]
 @section(".bss") var formParamLen: ubyte = 0
@@ -170,17 +170,16 @@ var win = GuiWindow()
 @section(".bss") var redirLen: ubyte = 0
 @section(".bss") var hrefBuf: ubyte[128]
 @section(".bss") var hrefLen: ubyte = 0
-@section(".bss") var cmdBuf: ubyte[96]
+@section(".bss") var cmdBuf: ubyte[80]
 @section(".bss") var chunkBuf: ubyte[64]
 @section(".bss") var runBuf: ubyte[64]
 @section(".bss") var statusBuf: ubyte[48]
 @section(".bss") var statusLen: ubyte = 0
 @section(".bss") var lastHttpStatus: word = 0
 
-// Wrapped visual line index (O(1) scrolling)
-@section(".bss") var lineStart: uword[100]
-@section(".bss") var lineLen: ubyte[100]
-@section(".bss") var lineFlags: ubyte[100]
+// Wrapped visual line index in REU: 250 x 4 B ([startLo, startHi, len, flags]) = 1 KiB REU, 0 B .bss!
+@section(".bss") var lineTable: ReuSlotTable
+@section(".bss") var lineRec: ubyte[4]
 @section(".bss") var lineCount: ubyte = 0
 
 // On-screen visible link hitboxes populated during `redraw()` (zero hit-test re-walk!)
@@ -283,6 +282,7 @@ private noinline fun histSlot(idx: ubyte): ubyte {
 
 private noinline fun pushHistory() {
     if (urlLen == 0) return
+    histTable.ensureAlloc(HIST_MAX, 128)
     var slot: ubyte = 0
     if (histCount < HIST_MAX) {
         slot = histSlot(histCount)
@@ -292,28 +292,22 @@ private noinline fun pushHistory() {
         histHead++
         if (histHead >= HIST_MAX) histHead = 0
     }
-    val base: uword = slot.toUword() shl 7
-    var i: ubyte = 0
-    while (i < urlLen && i < URL_MAX) {
-        histBuf[base + i.toUword()] = urlBuf[i]
-        i++
-    }
-    histLens[slot] = i
+    val n: ubyte = if (urlLen < URL_MAX) urlLen else URL_MAX
+    histTable.writeSlot(slot, urlBuf, n)
+    histLens[slot] = n
 }
 
 private noinline fun popHistoryToUrl(): bool {
     if (histCount == 0) return false
     histCount--
     val slot: ubyte = histSlot(histCount)
-    val base: uword = slot.toUword() shl 7
     val len: ubyte = histLens[slot]
-    var i: ubyte = 0
-    while (i < len && i < URL_MAX) {
-        urlBuf[i] = histBuf[base + i.toUword()]
-        i++
+    val n: ubyte = if (len < URL_MAX) len else URL_MAX
+    if (n > 0) {
+        histTable.readSlot(slot, urlBuf, n)
     }
-    urlBuf[i] = 0
-    urlLen = i
+    urlBuf[n] = 0
+    urlLen = n
     return true
 }
 
@@ -351,34 +345,39 @@ private noinline fun applyTokenFlags(flags: ubyte, tok: ubyte): ubyte {
     return flags
 }
 
+private noinline fun writeLineRec(idx: ubyte, start: uword, len: ubyte, flags: ubyte) {
+    lineRec[0] = start.lo
+    lineRec[1] = start.hi
+    lineRec[2] = len
+    lineRec[3] = flags
+    lineTable.writeSlot(idx, lineRec, 4)
+}
+
 private noinline fun layoutDocument() {
+    lineTable.ensureAlloc(MAX_LINES, 4)
     lineCount = 0
     var pos: uword = 0
     var curFlags: ubyte = 0
 
     while (pos < webDocLen && lineCount < MAX_LINES) {
         while (pos < webDocLen) {
-            val b: ubyte = webDocBuf[pos]
+            val b: ubyte = webDocByteAt(pos)
             if (b >= 0x20 || b == WEB_TOK_NL || b == WEB_TOK_HR) break
             curFlags = applyTokenFlags(curFlags, b)
             pos++
         }
         if (pos >= webDocLen) break
 
-        if (webDocBuf[pos] == WEB_TOK_HR) {
-            lineStart[lineCount] = pos
-            lineLen[lineCount] = 0
-            lineFlags[lineCount] = LF_HR
+        if (webDocByteAt(pos) == WEB_TOK_HR) {
+            writeLineRec(lineCount, pos, 0, LF_HR)
             lineCount++
             pos++
-            if (pos < webDocLen && webDocBuf[pos] == WEB_TOK_NL) pos++
+            if (pos < webDocLen && webDocByteAt(pos) == WEB_TOK_NL) pos++
             continue
         }
 
-        if (webDocBuf[pos] == WEB_TOK_NL) {
-            lineStart[lineCount] = pos
-            lineLen[lineCount] = 0
-            lineFlags[lineCount] = 0
+        if (webDocByteAt(pos) == WEB_TOK_NL) {
+            writeLineRec(lineCount, pos, 0, 0)
             lineCount++
             pos++
             curFlags = curFlags & ~(LF_H1 | LF_H2)
@@ -395,7 +394,7 @@ private noinline fun layoutDocument() {
 
         while (pos < webDocLen) {
             if (pos - startPos >= 240) { endPos = pos; wrapped = true; break }
-            val b: ubyte = webDocBuf[pos]
+            val b: ubyte = webDocByteAt(pos)
             if (b == WEB_TOK_NL) {
                 endPos = pos; pos++
                 curFlags = curFlags & ~(LF_H1 | LF_H2)
@@ -423,9 +422,7 @@ private noinline fun layoutDocument() {
             endPos = pos
         }
 
-        lineStart[lineCount] = startPos
-        lineLen[lineCount] = (endPos - startPos).toUbyte()
-        lineFlags[lineCount] = startFlags
+        writeLineRec(lineCount, startPos, (endPos - startPos).toUbyte(), startFlags)
         lineCount++
         if (!wrapped) break
     }
@@ -508,13 +505,14 @@ private noinline fun flushRun(var b: DrawBatch^) {
 }
 
 private noinline fun drawDocLine(var b: DrawBatch^, idx: ubyte, ry: ubyte) {
-    val flags0: ubyte = lineFlags[idx]
+    lineTable.readSlot(idx, lineRec, 4)
+    val start: uword = uword(lineRec[1], lineRec[0])
+    val len: ubyte = lineRec[2]
+    val flags0: ubyte = lineRec[3]
     if ((flags0 & LF_HR) != 0) {
         b.line(VIEW_X, ry + 4, VIEW_X + VIEW_W - 2, ry + 4, GuiDrawMode.SET)
         return
     }
-    val start: uword = lineStart[idx]
-    val len: ubyte = lineLen[idx]
     if (len == 0) return
     val end: uword = start + len.toUword()
 
@@ -528,7 +526,7 @@ private noinline fun drawDocLine(var b: DrawBatch^, idx: ubyte, ry: ubyte) {
     var p: uword = start
 
     while (p < end) {
-        val ch: ubyte = webDocBuf[p]
+        val ch: ubyte = webDocByteAt(p)
         if (ch < 0x20) {
             val nextFlags: ubyte = applyTokenFlags(flags, ch)
             val nextStyle: ubyte = styleFromFlags(nextFlags)
@@ -545,7 +543,7 @@ private noinline fun drawDocLine(var b: DrawBatch^, idx: ubyte, ry: ubyte) {
         val cw: ubyte = charAdvancePx(ch, runStyle)
         var k: ubyte = 0
         while (k < step && p < end) {
-            runBuf[runLen] = webDocBuf[p]
+            runBuf[runLen] = webDocByteAt(p)
             runLen++
             p++
             k++
@@ -567,10 +565,12 @@ private noinline fun drawScrollBar(var b: DrawBatch^) {
     drawStr(b, SB_X + 2, SB_Y + SB_H - 9, a"v", FontStyle.NORMAL)
     if (lineCount > VISIBLE_LINES) {
         val maxS: ubyte = lineCount - VISIBLE_LINES
-        var step: ubyte = 1
-        if (maxS < 24) step = 4 else if (maxS < 48) step = 2
-        var ty: ubyte = SB_Y + 12
         var sp: ubyte = scrollPos
+        var step: ubyte = 1
+        if (maxS < 24) step = 4
+        else if (maxS < 48) step = 2
+        else if (maxS >= 96) sp = sp ushr 1
+        var ty: ubyte = SB_Y + 12
         while (sp > 0 && ty < SB_Y + 108) {
             ty = ty + step
             sp--
@@ -622,11 +622,12 @@ private noinline fun hitTestLink(clickX: uword, clickY: ubyte): ubyte {
 
 private noinline fun scrollToLink(linkIdx: ubyte) {
     if (linkIdx >= webLinkCount || lineCount <= VISIBLE_LINES) return
-    val targetOff: uword = webLinkStart[linkIdx]
+    val targetOff: uword = webLinkGetStart(linkIdx)
     var i: ubyte = 0
     while (i < lineCount) {
-        val s: uword = lineStart[i]
-        if (targetOff >= s && targetOff < s + lineLen[i].toUword()) {
+        lineTable.readSlot(i, lineRec, 4)
+        val s: uword = uword(lineRec[1], lineRec[0])
+        if (targetOff >= s && targetOff < s + lineRec[2].toUword()) {
             if (i < scrollPos) {
                 scrollPos = i
             } else if (i >= scrollPos + VISIBLE_LINES) {
@@ -725,7 +726,7 @@ private noinline fun mlWriteCmdBytes(src: ubyte[], len: ubyte): ubyte {
 }
 
 private noinline fun mlWriteCmd(s: string): ubyte {
-    val len: ubyte = setBufStr(cmdBuf, s, 94)
+    val len: ubyte = setBufStr(cmdBuf, s, 78)
     return mlWriteCmdBytes(cmdBuf, len)
 }
 
@@ -847,22 +848,22 @@ private noinline fun streamCh2IntoDoc(kind: ubyte) {
 }
 
 private noinline fun appendScopePrefix(start: ubyte, scope: ubyte): ubyte {
-    if (scope == SCOPE_ARTICLE) return appendBufStr(cmdBuf, start, a"article ", 94)
-    if (scope == SCOPE_MAIN) return appendBufStr(cmdBuf, start, a"main ", 94)
+    if (scope == SCOPE_ARTICLE) return appendBufStr(cmdBuf, start, a"article ", 78)
+    if (scope == SCOPE_MAIN) return appendBufStr(cmdBuf, start, a"main ", 78)
     return start
 }
 
 // Dynamically build `hq[*]:tag <scope> h1,...` or `hq[*] <scope> h1,...` in `cmdBuf`.
 private noinline fun sendScopedBlockCmd(isTag: bool, scope: ubyte): ubyte {
-    var p: ubyte = setBufStr(cmdBuf, if (isTag) a"hq[*]:tag " else a"hq[*] ", 94)
+    var p: ubyte = setBufStr(cmdBuf, if (isTag) a"hq[*]:tag " else a"hq[*] ", 78)
     var ti: ubyte = 0
     while (BLK_SEL_TAGS[ti] != 0) {
-        if (ti > 0 && p < 94) { cmdBuf[p] = a','; p++ }
+        if (ti > 0 && p < 78) { cmdBuf[p] = a','; p++ }
         p = appendScopePrefix(p, scope)
         val tlen: ubyte = BLK_SEL_TAGS[ti]
         ti++
         var k: ubyte = 0
-        while (k < tlen && p < 94) { cmdBuf[p] = BLK_SEL_TAGS[ti + k]; p++; k++ }
+        while (k < tlen && p < 78) { cmdBuf[p] = BLK_SEL_TAGS[ti + k]; p++; k++ }
         ti = ti + tlen
     }
     return mlWriteCmdBytes(cmdBuf, p)
@@ -901,7 +902,7 @@ private noinline fun probeSearchForm() {
     formParamLen = mlReadShortVal(formParamBuf, 19)
     if (formParamLen == 0) return
     if (mlWriteCmd(a"hq@action form") == 0) {
-        formActionLen = mlReadShortVal(formActionBuf, 63)
+        formActionLen = mlReadShortVal(formActionBuf, 47)
     }
     hasSearchForm = true
 }
@@ -961,9 +962,9 @@ private noinline fun extractHtmlViaHq(probeTitleAndForm: bool) {
 
     activeLinkScope = scope
     webDocBeginLinks()
-    var lp: ubyte = setBufStr(cmdBuf, a"hq[*] ", 94)
+    var lp: ubyte = setBufStr(cmdBuf, a"hq[*] ", 78)
     lp = appendScopePrefix(lp, scope)
-    lp = appendBufStr(cmdBuf, lp, a"a[href]", 94)
+    lp = appendBufStr(cmdBuf, lp, a"a[href]", 78)
     if (mlWriteCmdBytes(cmdBuf, lp) == 0) streamCh2IntoDoc(3)
     webDocFinishLinks()
 
@@ -976,16 +977,16 @@ private noinline fun queryLinkHref(linkIdx: ubyte): bool {
     if (linkIdx >= webLinkCount) return false
 
     if (isWelcomePage) {
-        hrefLen = setPresetUrl(hrefBuf, webLinkDomIdx[linkIdx].lo)
+        hrefLen = setPresetUrl(hrefBuf, webLinkGetDomIdx(linkIdx).lo)
         return hrefLen > 0
     }
 
     if (!chan2Open) return false
-    var p: ubyte = setBufStr(cmdBuf, a"hq[", 94)
-    p = appendBufDec(cmdBuf, p, webLinkDomIdx[linkIdx], 94)
-    p = appendBufStr(cmdBuf, p, a"]@href ", 94)
+    var p: ubyte = setBufStr(cmdBuf, a"hq[", 78)
+    p = appendBufDec(cmdBuf, p, webLinkGetDomIdx(linkIdx), 78)
+    p = appendBufStr(cmdBuf, p, a"]@href ", 78)
     p = appendScopePrefix(p, activeLinkScope)
-    p = appendBufStr(cmdBuf, p, a"a[href]", 94)
+    p = appendBufStr(cmdBuf, p, a"a[href]", 78)
     if (mlWriteCmdBytes(cmdBuf, p) != 0) return false
     hrefLen = mlReadShortVal(hrefBuf, URL_MAX)
     return hrefLen > 0

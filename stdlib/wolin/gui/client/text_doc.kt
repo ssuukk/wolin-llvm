@@ -1,25 +1,30 @@
 package wolin.gui
 
 // Reusable proportional word-wrapping rich-text document engine for Wolin GUI OS
-// (`examples/gui_os/app_write.kt`).
+// (`examples/gui_os/app_write.kt`), backed by the process's private REU arena
+// (`reu_buf.kt`).
 //
-// Operates strictly in native UTF-8/ASCII (matching the REU `WFN1` system font).
-// Parallel `tdocBuf` + `tdocAttr` arrays keep cursor indexing, selection, word
-// wrapping, hit-testing, and editing simple and bug-free with zero invisible
-// control tokens inside the text stream.
+// REU allocation inside the calling `.wproc`'s 64 KiB REU bank (~28 KiB total):
+//   - tdocBuf      : 12,288 B (12 KiB UTF-8/ASCII text)
+//   - tdocAttr     : 12,288 B (12 KiB per-char style + paragraph alignment)
+//   - tdocClipBuf  :  2,048 B (2 KiB clipboard text)
+//   - tdocClipAttr :  2,048 B (2 KiB clipboard attributes)
+//
+// C64 `.bss` holds only the 240-entry wrapped-line index (1,200 B) + small scalars,
+// keeping the swapped `.wproc` window lean and fast to context-switch.
 
-const val TDOC_CAP: uword = 1792
-const val TDOC_MAX_LINES: ubyte = 96
-const val TDOC_CLIP_CAP: uword = 128
+const val TDOC_CAP: uword = 12288
+const val TDOC_MAX_LINES: ubyte = 200
+const val TDOC_CLIP_CAP: uword = 2048
 const val TDOC_NONE: uword = 0xffff
 
-// Per-character attribute bits stored in `tdocAttr[]`:
+// Per-character attribute bits stored in `tdocAttr`:
 const val TDOC_BOLD: ubyte = 0x01
 const val TDOC_UNDERLINE: ubyte = 0x02
 const val TDOC_MONO: ubyte = 0x04
 const val TDOC_STYLE_MASK: ubyte = 0x07
 
-// Paragraph alignment stored in bits 4..5 of `tdocAttr[]`:
+// Paragraph alignment stored in bits 4..5 of `tdocAttr`:
 const val TDOC_ALIGN_LEFT: ubyte = 0x00
 const val TDOC_ALIGN_CENTER: ubyte = 0x10
 const val TDOC_ALIGN_RIGHT: ubyte = 0x20
@@ -35,10 +40,13 @@ const val TDOC_FONT_WIDTHS: ubyte[96] = [
     6, 6, 5, 5, 4, 6, 6, 6, 5, 6, 5, 4, 2, 4, 6, 6
 ]
 
-// --- Document storage & layout tables (.bss: zero .prg disk overhead) ---
+// --- REU-backed document & clipboard handles + C64 layout index (.bss) ---
 
-@section(".bss") var tdocBuf: ubyte[uword, 1792]
-@section(".bss") var tdocAttr: ubyte[uword, 1792]
+@section(".bss") var tdocBuf: ReuByteBuf
+@section(".bss") var tdocAttr: ReuByteBuf
+@section(".bss") var tdocClipBuf: ReuByteBuf
+@section(".bss") var tdocClipAttr: ReuByteBuf
+
 @section(".bss") var tdocLen: uword = 0
 @section(".bss") var tdocCursor: uword = 0
 @section(".bss") var tdocMark: uword = 0
@@ -46,16 +54,16 @@ const val TDOC_FONT_WIDTHS: ubyte[96] = [
 @section(".bss") var tdocCurAlign: ubyte = 0
 @section(".bss") var tdocModified: bool = false
 @section(".bss") var tdocViewW: ubyte = 0
+@section(".bss") var tdocClipLen: uword = 0
 
-@section(".bss") var tdocLineStart: uword[96]
-@section(".bss") var tdocLineLen: ubyte[96]
-@section(".bss") var tdocLinePxW: ubyte[96]
-@section(".bss") var tdocLineAlign: ubyte[96]
+@section(".bss") var tdocLineStart: uword[200]
+@section(".bss") var tdocLineLen: ubyte[200]
+@section(".bss") var tdocLinePxW: ubyte[200]
+@section(".bss") var tdocLineAlign: ubyte[200]
 @section(".bss") var tdocLineCount: ubyte = 0
 
-@section(".bss") var tdocClipBuf: ubyte[uword, 128]
-@section(".bss") var tdocClipAttr: ubyte[uword, 128]
-@section(".bss") var tdocClipLen: uword = 0
+@section(".bss") private var clipRangeS: uword = 0
+@section(".bss") private var clipRangeE: uword = 0
 
 // Streaming save / load state
 @section(".bss") private var saveRich: bool = false
@@ -71,6 +79,25 @@ const val TDOC_FONT_WIDTHS: ubyte[96] = [
 @section(".bss") private var loadRichEsc: bool = false
 @section(".bss") private var loadCurAttr: ubyte = 0
 @section(".bss") private var loadLastCr: bool = false
+
+private noinline fun tdocEnsureBuffers() {
+    tdocBuf.ensureAlloc(TDOC_CAP)
+    tdocAttr.ensureAlloc(TDOC_CAP)
+    tdocClipBuf.ensureAlloc(TDOC_CLIP_CAP)
+    tdocClipAttr.ensureAlloc(TDOC_CLIP_CAP)
+}
+
+noinline fun tdocCharAt(pos: uword): ubyte {
+    return tdocBuf.get(pos)
+}
+
+noinline fun tdocAttrAt(pos: uword): ubyte {
+    return tdocAttr.get(pos)
+}
+
+private noinline fun tdocSetAttrAt(pos: uword, v: ubyte) {
+    tdocAttr.set(pos, v)
+}
 
 // --- Character & UTF-8 metrics ---
 
@@ -139,7 +166,7 @@ fun tdocSelectAll() {
 noinline fun tdocParagraphStart(pos: uword): uword {
     var p: uword = pos
     if (p > tdocLen) p = tdocLen
-    while (p > 0 && tdocBuf[p - 1] != 0x0a) {
+    while (p > 0 && tdocCharAt(p - 1) != 0x0a) {
         p--
     }
     return p
@@ -148,7 +175,7 @@ noinline fun tdocParagraphStart(pos: uword): uword {
 noinline fun tdocParagraphEnd(pos: uword): uword {
     var p: uword = pos
     if (p > tdocLen) p = tdocLen
-    while (p < tdocLen && tdocBuf[p] != 0x0a) {
+    while (p < tdocLen && tdocCharAt(p) != 0x0a) {
         p++
     }
     return p
@@ -158,12 +185,12 @@ noinline fun tdocSyncStyleFromCursor() {
     if (tdocLen == 0) return
     val pStart: uword = tdocParagraphStart(tdocCursor)
     if (pStart < tdocLen) {
-        tdocCurAlign = tdocAttr[pStart] & TDOC_ALIGN_MASK
+        tdocCurAlign = tdocAttrAt(pStart) & TDOC_ALIGN_MASK
     }
     if (tdocCursor > pStart) {
-        tdocCurStyle = tdocAttr[tdocCursor - 1] & TDOC_STYLE_MASK
-    } else if (tdocCursor < tdocLen && tdocBuf[tdocCursor] != 0x0a) {
-        tdocCurStyle = tdocAttr[tdocCursor] & TDOC_STYLE_MASK
+        tdocCurStyle = tdocAttrAt(tdocCursor - 1) & TDOC_STYLE_MASK
+    } else if (tdocCursor < tdocLen && tdocCharAt(tdocCursor) != 0x0a) {
+        tdocCurStyle = tdocAttrAt(tdocCursor) & TDOC_STYLE_MASK
     }
 }
 
@@ -182,7 +209,7 @@ noinline fun tdocRelayout() {
     var pos: uword = 0
     while (pos < tdocLen && tdocLineCount < TDOC_MAX_LINES) {
         val startPos: uword = pos
-        val align: ubyte = tdocAttr[pos] & TDOC_ALIGN_MASK
+        val align: ubyte = tdocAttrAt(pos) & TDOC_ALIGN_MASK
         var curW: uword = 0
         var lastSpaceEnd: uword = TDOC_NONE
         var lastSpaceTrimW: uword = 0
@@ -196,7 +223,7 @@ noinline fun tdocRelayout() {
                 linePx = curW
                 break
             }
-            val b: ubyte = tdocBuf[pos]
+            val b: ubyte = tdocCharAt(pos)
             if (b == 0x0a) {
                 endPos = pos
                 linePx = curW
@@ -205,7 +232,7 @@ noinline fun tdocRelayout() {
                 break
             }
             val step: ubyte = tdocUtf8Step(b)
-            val cw: ubyte = tdocCharAdvance(b, tdocAttr[pos])
+            val cw: ubyte = tdocCharAdvance(b, tdocAttrAt(pos))
             if (curW + cw.toUword() > tdocViewW.toUword() && pos > startPos) {
                 if (lastSpaceEnd != TDOC_NONE) {
                     endPos = lastSpaceEnd
@@ -227,8 +254,7 @@ noinline fun tdocRelayout() {
             linePx = curW
         }
 
-        // Trim trailing space width on soft-wrapped lines for crisp right/center align.
-        if (!endedByNl && endPos > startPos && tdocBuf[endPos - 1] == a' ' && lastSpaceEnd == endPos) {
+        if (!endedByNl && endPos > startPos && tdocCharAt(endPos - 1) == a' ' && lastSpaceEnd == endPos) {
             linePx = lastSpaceTrimW
         }
 
@@ -259,6 +285,9 @@ noinline fun tdocRelayout() {
 }
 
 noinline fun tdocClear(viewW: ubyte = 236) {
+    tdocEnsureBuffers()
+    tdocBuf.clear()
+    tdocAttr.clear()
     tdocLen = 0
     tdocCursor = 0
     tdocMark = TDOC_NONE
@@ -297,15 +326,14 @@ noinline fun tdocCursorPxX(lineIdx: ubyte): ubyte {
     val end: uword = p + tdocLineLen[lineIdx].toUword()
     val stop: uword = if (tdocCursor < end) tdocCursor else end
     while (p < stop) {
-        val b: ubyte = tdocBuf[p]
+        val b: ubyte = tdocCharAt(p)
         val step: ubyte = tdocUtf8Step(b)
-        x = x + tdocCharAdvance(b, tdocAttr[p]).toUword()
+        x = x + tdocCharAdvance(b, tdocAttrAt(p)).toUword()
         p = if (p + step.toUword() <= stop) p + step.toUword() else stop
     }
     return if (x > 255) 255 else x.toUbyte()
 }
 
-// Map a visual line index and document-area-relative pixel X to a character offset.
 noinline fun tdocHitTestLine(lineIdx: ubyte, localPx: ubyte): uword {
     if (lineIdx >= tdocLineCount) return tdocLen
     val start: uword = tdocLineStart[lineIdx]
@@ -315,20 +343,18 @@ noinline fun tdocHitTestLine(lineIdx: ubyte, localPx: ubyte): uword {
 
     var p: uword = start
     while (p < end) {
-        val b: ubyte = tdocBuf[p]
+        val b: ubyte = tdocCharAt(p)
         val step: ubyte = tdocUtf8Step(b)
-        val cw: ubyte = tdocCharAdvance(b, tdocAttr[p])
+        val cw: ubyte = tdocCharAdvance(b, tdocAttrAt(p))
         val mid: uword = x + (cw ushr 1).toUword()
         if (localPx.toUword() < mid) return p
         x = x + cw.toUword()
         p = if (p + step.toUword() <= end) p + step.toUword() else end
     }
 
-    // If this line was soft-wrapped (next line starts right at `end`), clamp
-    // one char back so clicking the right margin stays on the clicked line.
     if (lineIdx + 1 < tdocLineCount && tdocLineStart[lineIdx + 1] == end && end > start) {
         var prev: uword = end - 1
-        while (prev > start && (tdocBuf[prev] & 0xc0) == 0x80) prev--
+        while (prev > start && (tdocCharAt(prev) & 0xc0) == 0x80) prev--
         return prev
     }
     return end
@@ -338,14 +364,9 @@ noinline fun tdocHitTestLine(lineIdx: ubyte, localPx: ubyte): uword {
 
 noinline fun tdocDeleteRange(start: uword, end: uword) {
     if (start >= end || end > tdocLen) return
-    val count: uword = end - start
-    var i: uword = start
-    while (i + count < tdocLen) {
-        tdocBuf[i] = tdocBuf[i + count]
-        tdocAttr[i] = tdocAttr[i + count]
-        i++
-    }
-    tdocLen = tdocLen - count
+    tdocBuf.deleteRange(start, end)
+    tdocAttr.deleteRange(start, end)
+    tdocLen = tdocBuf.len
     tdocCursor = start
     tdocMark = TDOC_NONE
     tdocModified = true
@@ -353,56 +374,68 @@ noinline fun tdocDeleteRange(start: uword, end: uword) {
     tdocSyncStyleFromCursor()
 }
 
-private noinline fun shiftRightAt(pos: uword, n: uword) {
-    var i: uword = tdocLen
-    while (i > pos) {
-        i--
-        tdocBuf[i + n] = tdocBuf[i]
-        tdocAttr[i + n] = tdocAttr[i]
-    }
-}
-
-noinline fun tdocInsertRaw(ch: ubyte, attr: ubyte): bool {
+private noinline fun tdocInsertBytes(src: ubyte[], n: ubyte, attr: ubyte): bool {
     if (tdocHasSelection()) {
         tdocDeleteRange(tdocSelStart(), tdocSelEnd())
     }
-    if (tdocLen >= TDOC_CAP) return false
-    shiftRightAt(tdocCursor, 1)
-    tdocBuf[tdocCursor] = ch
-    tdocAttr[tdocCursor] = attr
-    tdocLen++
-    tdocCursor++
+    val nW: uword = n.toUword()
+    if (!tdocBuf.insertGap(tdocCursor, nW)) return false
+    tdocAttr.insertGap(tdocCursor, nW)
+    tdocAttr.fillRange(tdocCursor, nW, attr)
+    var k: ubyte = 0
+    while (k < n) {
+        tdocBuf.set(tdocCursor + k.toUword(), src[k])
+        k++
+    }
+    tdocLen = tdocBuf.len
+    tdocCursor = tdocCursor + nW
     tdocMark = TDOC_NONE
     tdocModified = true
     tdocRelayout()
     return true
 }
 
-noinline fun tdocInsertChar(ch: ubyte): bool {
+noinline fun tdocInsertRaw(ch: ubyte, attr: ubyte): bool {
+    var one: ubyte[1]
+    one[0] = ch
+    return tdocInsertBytes(one, 1, attr)
+}
+
+private noinline fun tdocResolveAlign(): ubyte {
     var align: ubyte = tdocCurAlign
     if (tdocLen > 0) {
         val pStart: uword = tdocParagraphStart(tdocCursor)
         if (pStart < tdocLen) {
-            align = tdocAttr[pStart] & TDOC_ALIGN_MASK
+            align = tdocAttrAt(pStart) & TDOC_ALIGN_MASK
         }
     }
     tdocCurAlign = align
-    return tdocInsertRaw(ch, (tdocCurStyle & TDOC_STYLE_MASK) | align)
+    return align
+}
+
+noinline fun tdocInsertChar(ch: ubyte): bool {
+    return tdocInsertRaw(ch, (tdocCurStyle & TDOC_STYLE_MASK) | tdocResolveAlign())
+}
+
+noinline fun tdocInsertCodepoint(cp: uword): bool {
+    var enc: ubyte[3]
+    val n: ubyte = guiUtf8Encode(cp, enc)
+    return tdocInsertBytes(enc, n, (tdocCurStyle & TDOC_STYLE_MASK) | tdocResolveAlign())
 }
 
 noinline fun tdocInsertString(s: string, style: ubyte, align: ubyte) {
     val attr: ubyte = (style & TDOC_STYLE_MASK) | (align & TDOC_ALIGN_MASK)
     var slen: uword = 0
     while (s[slen] != 0 && tdocLen + slen < TDOC_CAP) slen++
-    if (slen > 0) {
-        shiftRightAt(tdocCursor, slen)
+    if (slen > 0 && tdocBuf.insertGap(tdocCursor, slen)) {
+        tdocAttr.insertGap(tdocCursor, slen)
+        tdocAttr.fillRange(tdocCursor, slen, attr)
         var i: uword = 0
         while (i < slen) {
-            tdocBuf[tdocCursor + i] = s[i]
-            tdocAttr[tdocCursor + i] = attr
+            tdocBuf.set(tdocCursor + i, s[i])
             i++
         }
-        tdocLen = tdocLen + slen
+        tdocLen = tdocBuf.len
         tdocCursor = tdocCursor + slen
     }
     tdocCurStyle = style & TDOC_STYLE_MASK
@@ -417,7 +450,7 @@ noinline fun tdocBackspace(): bool {
     }
     if (tdocCursor == 0) return false
     var prev: uword = tdocCursor - 1
-    while (prev > 0 && (tdocBuf[prev] & 0xc0) == 0x80) prev--
+    while (prev > 0 && (tdocCharAt(prev) & 0xc0) == 0x80) prev--
     tdocDeleteRange(prev, tdocCursor)
     return true
 }
@@ -431,7 +464,7 @@ noinline fun tdocToggleStyle(mask: ubyte) {
         var allSet: bool = true
         var i: uword = s
         while (i < e) {
-            if (tdocBuf[i] != 0x0a && (tdocAttr[i] & mask) == 0) {
+            if (tdocCharAt(i) != 0x0a && (tdocAttrAt(i) & mask) == 0) {
                 allSet = false
                 break
             }
@@ -439,18 +472,11 @@ noinline fun tdocToggleStyle(mask: ubyte) {
         }
         i = s
         while (i < e) {
-            if (allSet) {
-                tdocAttr[i] = tdocAttr[i] & ~mask
-            } else {
-                tdocAttr[i] = tdocAttr[i] | mask
-            }
+            val cur: ubyte = tdocAttrAt(i)
+            tdocSetAttrAt(i, if (allSet) (cur & ~mask) else (cur | mask))
             i++
         }
-        if (allSet) {
-            tdocCurStyle = tdocCurStyle & ~mask
-        } else {
-            tdocCurStyle = tdocCurStyle | mask
-        }
+        tdocCurStyle = if (allSet) (tdocCurStyle & ~mask) else (tdocCurStyle | mask)
         tdocModified = true
         tdocRelayout()
     } else {
@@ -464,7 +490,7 @@ noinline fun tdocClearStyle() {
         val e: uword = tdocSelEnd()
         var i: uword = s
         while (i < e) {
-            tdocAttr[i] = tdocAttr[i] & ~TDOC_STYLE_MASK
+            tdocSetAttrAt(i, tdocAttrAt(i) & ~TDOC_STYLE_MASK)
             i++
         }
         tdocModified = true
@@ -481,10 +507,10 @@ noinline fun tdocSetAlign(align: ubyte) {
         val rangeEnd: uword = if (tdocHasSelection()) tdocSelEnd() else tdocCursor
         val pStart: uword = tdocParagraphStart(rangeStart)
         var pEnd: uword = tdocParagraphEnd(rangeEnd)
-        if (pEnd < tdocLen && tdocBuf[pEnd] == 0x0a) pEnd++
+        if (pEnd < tdocLen && tdocCharAt(pEnd) == 0x0a) pEnd++
         var i: uword = pStart
         while (i < pEnd) {
-            tdocAttr[i] = (tdocAttr[i] & ~TDOC_ALIGN_MASK) | clean
+            tdocSetAttrAt(i, (tdocAttrAt(i) & ~TDOC_ALIGN_MASK) | clean)
             i++
         }
         tdocModified = true
@@ -497,53 +523,38 @@ noinline fun tdocSetAlign(align: ubyte) {
 noinline fun tdocMoveLeft() {
     if (tdocCursor == 0) return
     var p: uword = tdocCursor - 1
-    while (p > 0 && (tdocBuf[p] & 0xc0) == 0x80) p--
+    while (p > 0 && (tdocCharAt(p) & 0xc0) == 0x80) p--
     tdocCursor = p
     tdocSyncStyleFromCursor()
 }
 
 noinline fun tdocMoveRight() {
     if (tdocCursor >= tdocLen) return
-    val step: ubyte = tdocUtf8Step(tdocBuf[tdocCursor])
+    val step: ubyte = tdocUtf8Step(tdocCharAt(tdocCursor))
     tdocCursor = if (tdocCursor + step.toUword() <= tdocLen) tdocCursor + step.toUword() else tdocLen
     tdocSyncStyleFromCursor()
 }
 
 noinline fun tdocMoveUp(desiredPx: ubyte) {
     val line: ubyte = tdocCursorLine()
-    if (line == 0) {
-        tdocCursor = 0
-    } else {
-        tdocCursor = tdocHitTestLine(line - 1, desiredPx)
-    }
+    tdocCursor = if (line == 0) 0 else tdocHitTestLine(line - 1, desiredPx)
     tdocSyncStyleFromCursor()
 }
 
 noinline fun tdocMoveDown(desiredPx: ubyte) {
     val line: ubyte = tdocCursorLine()
-    if (line + 1 >= tdocLineCount) {
-        tdocCursor = tdocLen
-    } else {
-        tdocCursor = tdocHitTestLine(line + 1, desiredPx)
-    }
+    tdocCursor = if (line + 1 >= tdocLineCount) tdocLen else tdocHitTestLine(line + 1, desiredPx)
     tdocSyncStyleFromCursor()
 }
 
 noinline fun tdocMoveHome() {
     val line: ubyte = tdocCursorLine()
     val start: uword = tdocLineStart[line]
-    if (tdocCursor == start) {
-        tdocCursor = 0
-    } else {
-        tdocCursor = start
-    }
+    tdocCursor = if (tdocCursor == start) 0 else start
     tdocSyncStyleFromCursor()
 }
 
-// --- Clipboard (Copy / Cut / Paste) ---
-
-@section(".bss") private var clipRangeS: uword = 0
-@section(".bss") private var clipRangeE: uword = 0
+// --- Fast REU-DMA Clipboard (Copy / Cut / Paste, up to 2 KiB) ---
 
 private noinline fun computeClipRange() {
     if (tdocHasSelection()) {
@@ -553,7 +564,7 @@ private noinline fun computeClipRange() {
         val line: ubyte = tdocCursorLine()
         clipRangeS = tdocLineStart[line]
         var e: uword = clipRangeS + tdocLineLen[line].toUword()
-        if (e < tdocLen && tdocBuf[e] == 0x0a) e++
+        if (e < tdocLen && tdocCharAt(e) == 0x0a) e++
         clipRangeE = e
     }
 }
@@ -562,12 +573,12 @@ noinline fun tdocCopy(): uword {
     computeClipRange()
     var n: uword = clipRangeE - clipRangeS
     if (n > TDOC_CLIP_CAP) n = TDOC_CLIP_CAP
-    var i: uword = 0
-    while (i < n) {
-        tdocClipBuf[i] = tdocBuf[clipRangeS + i]
-        tdocClipAttr[i] = tdocAttr[clipRangeS + i]
-        i++
+    if (n > 0) {
+        procReuMove(tdocClipBuf.base, tdocBuf.base + clipRangeS, n)
+        procReuMove(tdocClipAttr.base, tdocAttr.base + clipRangeS, n)
     }
+    tdocClipBuf.len = n
+    tdocClipAttr.len = n
     tdocClipLen = n
     return n
 }
@@ -588,14 +599,11 @@ noinline fun tdocPaste(): uword {
     val n: uword = if (tdocClipLen < avail) tdocClipLen else avail
     if (n == 0) return 0
 
-    shiftRightAt(tdocCursor, n)
-    var k: uword = 0
-    while (k < n) {
-        tdocBuf[tdocCursor + k] = tdocClipBuf[k]
-        tdocAttr[tdocCursor + k] = tdocClipAttr[k]
-        k++
-    }
-    tdocLen = tdocLen + n
+    if (!tdocBuf.insertGap(tdocCursor, n)) return 0
+    tdocAttr.insertGap(tdocCursor, n)
+    procReuMove(tdocBuf.base + tdocCursor, tdocClipBuf.base, n)
+    procReuMove(tdocAttr.base + tdocCursor, tdocClipAttr.base, n)
+    tdocLen = tdocBuf.len
     tdocCursor = tdocCursor + n
     tdocMark = TDOC_NONE
     tdocModified = true
@@ -614,7 +622,7 @@ private noinline fun matchAt(pos: uword, needle: ubyte[], needleLen: ubyte): boo
     if (pos + needleLen.toUword() > tdocLen) return false
     var i: ubyte = 0
     while (i < needleLen) {
-        if (toLowerAscii(tdocBuf[pos + i.toUword()]) != toLowerAscii(needle[i])) return false
+        if (toLowerAscii(tdocCharAt(pos + i.toUword())) != toLowerAscii(needle[i])) return false
         i++
     }
     return true
@@ -634,7 +642,6 @@ noinline fun tdocFindNext(needle: ubyte[], needleLen: ubyte): bool {
         }
         p++
     }
-    // Wrap around from start of document.
     p = 0
     while (p < startFrom && p <= maxStart) {
         if (matchAt(p, needle, needleLen)) {
@@ -655,7 +662,7 @@ noinline fun tdocWordCount(): uword {
     var inWord: bool = false
     var i: uword = 0
     while (i < tdocLen) {
-        val c: ubyte = tdocBuf[i]
+        val c: ubyte = tdocCharAt(i)
         val isWs: bool = (c == a' ' || c == 0x0a || c == 0x0d || c == 0x09)
         if (isWs) {
             inWord = false
@@ -671,20 +678,13 @@ noinline fun tdocWordCount(): uword {
 noinline fun tdocHasFormatting(): bool {
     var i: uword = 0
     while (i < tdocLen) {
-        if (tdocAttr[i] != 0) return true
+        if (tdocAttrAt(i) != 0) return true
         i++
     }
     return false
 }
 
 // --- Streaming Save & Load (Plain UTF-8/ASCII + WD1 Rich Format) ---
-//
-// Format rule:
-//   - If document has zero formatting attributes, saves pure plain text.
-//   - If document uses Bold / Underline / Mono / Center / Right, writes a
-//     4-byte header `0x1b, 'W', '1', 0x00` followed by `0x1b, attrByte`
-//     whenever attributes change (escaping literal 0x1b as `0x1b, 0xff`).
-//   - Loader auto-detects the 4-byte `WD1` header vs arbitrary plain text files.
 
 noinline fun tdocSaveBegin() {
     saveRich = tdocHasFormatting()
@@ -714,8 +714,8 @@ noinline fun tdocSaveReadChunk(var dst: ubyte[], maxLen: ubyte): ubyte {
             continue
         }
         if (savePos >= tdocLen) break
-        val ch: ubyte = tdocBuf[savePos]
-        val at: ubyte = tdocAttr[savePos]
+        val ch: ubyte = tdocCharAt(savePos)
+        val at: ubyte = tdocAttrAt(savePos)
         if (saveRich && at != saveLastAttr) {
             saveLastAttr = at
             dst[out] = 0x1b
@@ -751,6 +751,9 @@ noinline fun tdocSaveReadChunk(var dst: ubyte[], maxLen: ubyte): ubyte {
 }
 
 noinline fun tdocLoadBegin() {
+    tdocEnsureBuffers()
+    tdocBuf.clear()
+    tdocAttr.clear()
     tdocLen = 0
     tdocCursor = 0
     tdocMark = TDOC_NONE
@@ -764,13 +767,17 @@ noinline fun tdocLoadBegin() {
     loadLastCr = false
 }
 
+private noinline fun loadAppendPair(ch: ubyte, attr: ubyte) {
+    if (tdocBuf.len < TDOC_CAP) {
+        tdocBuf.append(ch)
+        tdocAttr.append(attr)
+        tdocLen = tdocBuf.len
+    }
+}
+
 private noinline fun loadEmitPlainByte(b: ubyte) {
     if (b == 0x0d) {
-        if (tdocLen < TDOC_CAP) {
-            tdocBuf[tdocLen] = 0x0a
-            tdocAttr[tdocLen] = 0
-            tdocLen++
-        }
+        loadAppendPair(0x0a, 0)
         loadLastCr = true
         return
     }
@@ -779,28 +786,17 @@ private noinline fun loadEmitPlainByte(b: ubyte) {
             loadLastCr = false
             return
         }
-        if (tdocLen < TDOC_CAP) {
-            tdocBuf[tdocLen] = 0x0a
-            tdocAttr[tdocLen] = 0
-            tdocLen++
-        }
+        loadAppendPair(0x0a, 0)
         return
     }
     loadLastCr = false
     if (b == 0x09) {
-        var sp: ubyte = 0
-        while (sp < 2 && tdocLen < TDOC_CAP) {
-            tdocBuf[tdocLen] = a' '
-            tdocAttr[tdocLen] = 0
-            tdocLen++
-            sp++
-        }
+        loadAppendPair(a' ', 0)
+        loadAppendPair(a' ', 0)
         return
     }
-    if (b >= 0x20 && tdocLen < TDOC_CAP) {
-        tdocBuf[tdocLen] = b
-        tdocAttr[tdocLen] = 0
-        tdocLen++
+    if (b >= 0x20) {
+        loadAppendPair(b, 0)
     }
 }
 
@@ -808,11 +804,7 @@ private noinline fun loadEmitRichByte(b: ubyte) {
     if (loadRichEsc) {
         loadRichEsc = false
         if (b == 0xff) {
-            if (tdocLen < TDOC_CAP) {
-                tdocBuf[tdocLen] = 0x1b
-                tdocAttr[tdocLen] = loadCurAttr
-                tdocLen++
-            }
+            loadAppendPair(0x1b, loadCurAttr)
         } else {
             loadCurAttr = b & (TDOC_STYLE_MASK | TDOC_ALIGN_MASK)
         }
@@ -822,11 +814,7 @@ private noinline fun loadEmitRichByte(b: ubyte) {
         loadRichEsc = true
         return
     }
-    if (tdocLen < TDOC_CAP) {
-        tdocBuf[tdocLen] = b
-        tdocAttr[tdocLen] = loadCurAttr
-        tdocLen++
-    }
+    loadAppendPair(b, loadCurAttr)
 }
 
 noinline fun tdocLoadFeedChunk(src: ubyte[], len: ubyte) {
@@ -867,6 +855,7 @@ noinline fun tdocLoadFinish() {
             k++
         }
     }
+    tdocLen = tdocBuf.len
     tdocCursor = 0
     tdocMark = TDOC_NONE
     tdocModified = false

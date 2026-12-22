@@ -45,7 +45,8 @@ internal noinline fun guiStrLen(s: string): ubyte {
 fun GuiEvent.isMouseDown(): bool { return this.type == GuiEventType.MOUSE_DOWN }
 fun GuiEvent.isMouseUp(): bool { return this.type == GuiEventType.MOUSE_UP }
 fun GuiEvent.isKeyDown(): bool { return this.type == GuiEventType.KEY_DOWN }
-fun GuiEvent.keyChar(): ubyte { return this.param.lo }
+inline fun GuiEvent.keyChar(): ubyte { return if (this.param.hi == 0) this.param.lo else 0 }
+inline fun GuiEvent.keyCodepoint(): uword { return guiEventKeyChar(this) }
 fun GuiEvent.isMenu(itemId: ubyte): bool {
     return this.type == GuiEventType.MENU_ACTION && this.y == itemId
 }

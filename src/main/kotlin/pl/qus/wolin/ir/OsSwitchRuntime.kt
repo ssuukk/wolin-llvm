@@ -319,15 +319,10 @@ object OsSwitchRuntime {
             ".Los_zp_done:",
             "",
             // 0b. Lazy process RAM window swap: resident tasks (procBank == 0) never
-            //     touch the process RAM window (except legacy hires foreground switches
-            //     where osHiresEnabled != 0), so leave osActiveProcBank lazily mapped!
+            //     touch the process RAM window, so leave osActiveProcBank lazily mapped!
             "  ldy \"wolin.os.kernel.osCurTask\"",
             "  lda \"wolin.os.kernel.osTcbProcBank\",y",
-            "  bne .Los_proc_chk_same",
-            "  lda \"wolin.os.kernel.osHiresEnabled\"",
             "  beq .Los_proc_done",
-            "  lda #\$00",
-            ".Los_proc_chk_same:",
             "  cmp \"wolin.os.kernel.osActiveProcBank\"",
             "  bne .Los_proc_changed",
             "  jmp .Los_proc_done",
@@ -544,14 +539,13 @@ object OsSwitchRuntime {
             @"wolin.os.kernel.osActiveProcBaseHi" = external global i8
             @"wolin.os.kernel.osActiveProcPages" = external global i8
             @"wolin.os.kernel.osActiveZpBank" = external global i8
-            @"wolin.os.kernel.osHiresEnabled" = external global i8
             @"wolin.os.kernel.osTcbHwSp" = external global [16 x i8]
             @"wolin.os.kernel.osTcbReuHi" = external global [16 x i8]
             @"wolin.os.kernel.osTcbReuBank" = external global [16 x i8]
             @"wolin.os.kernel.osTcbProcBank" = external global [16 x i8]
             @"wolin.os.kernel.osTcbProcBaseHi" = external global [16 x i8]
             @"wolin.os.kernel.osTcbProcPages" = external global [16 x i8]
-            @llvm.used = appending global [${22 + extraUsed.size} x ptr] [
+            @llvm.used = appending global [${21 + extraUsed.size} x ptr] [
               ptr @"wolin.os.kernel.osSchedule$",
               ptr @"wolin.os.kernel.osPanic${'$'}u8",
               ptr @"wolin.os.kernel.osCurTask",
@@ -567,7 +561,6 @@ object OsSwitchRuntime {
               ptr @"wolin.os.kernel.osActiveProcBaseHi",
               ptr @"wolin.os.kernel.osActiveProcPages",
               ptr @"wolin.os.kernel.osActiveZpBank",
-              ptr @"wolin.os.kernel.osHiresEnabled",
               ptr @"wolin.os.kernel.osTcbHwSp",
               ptr @"wolin.os.kernel.osTcbReuHi",
               ptr @"wolin.os.kernel.osTcbReuBank",

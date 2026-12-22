@@ -1,7 +1,8 @@
 // examples/gui_os/app_write.kt - Classic MacWrite-style Word Processor (.wproc)
 //
 // Features:
-//   - Proportional word-wrapping document editor (`text_doc.kt`, 3 KiB doc + attrs)
+//   - Proportional word-wrapping document editor (`text_doc.kt` + `reu_buf.kt`:
+//     12 KiB text + 12 KiB attributes + 2 KiB clipboard in the process's own REU bank!)
 //   - Inline styles: Bold, Underline, Monospace (toolbar buttons, Format menu, Ctrl+B/U/M)
 //   - Per-paragraph alignment: Left, Center, Right (toolbar buttons & Format menu)
 //   - Click-to-place I-beam cursor, keyboard navigation (Arrows, Home, F1/F3 Page Up/Dn)
@@ -519,8 +520,8 @@ private noinline fun drawDocLine(
 
     var p: uword = start
     while (p < end) {
-        val ch: ubyte = tdocBuf[p]
-        val at: ubyte = tdocAttr[p]
+        val ch: ubyte = tdocCharAt(p)
+        val at: ubyte = tdocAttrAt(p)
         val nextStyle: ubyte = tdocFontStyle(at)
         val nextUl: bool = (at & TDOC_UNDERLINE) != 0
         val nextSel: bool = hasSel && p >= selS && p < selE
@@ -536,7 +537,7 @@ private noinline fun drawDocLine(
         val cw: ubyte = tdocCharAdvance(ch, at)
         var k: ubyte = 0
         while (k < step && p < end) {
-            runBuf[runLen] = tdocBuf[p]
+            runBuf[runLen] = tdocCharAt(p)
             runLen++
             p++
             k++
@@ -562,10 +563,12 @@ private noinline fun drawScrollBar(var b: DrawBatch^) {
     drawStr(b, SB_X + 2, SB_Y + SB_H - 9, a"v", FontStyle.NORMAL)
     if (tdocLineCount > VISIBLE_LINES) {
         val maxS: ubyte = tdocLineCount - VISIBLE_LINES
-        var step: ubyte = 1
-        if (maxS < 24) step = 4 else if (maxS < 48) step = 2
-        var ty: ubyte = SB_Y + 12
         var sp: ubyte = scrollPos
+        var step: ubyte = 1
+        if (maxS < 24) step = 4
+        else if (maxS < 48) step = 2
+        else if (maxS >= 96) sp = sp ushr 1
+        var ty: ubyte = SB_Y + 12
         while (sp > 0 && ty < SB_Y + 108) {
             ty = ty + step
             sp--
@@ -676,7 +679,8 @@ private noinline fun submitPrompt() {
     }
 }
 
-private noinline fun handlePromptKey(ch: ubyte): bool {
+private noinline fun handlePromptKey(cp: uword): bool {
+    val ch: ubyte = if (cp.hi == 0) cp.lo else 0
     if (ch == GuiKey.ESC) {
         promptMode = PROMPT_NONE
         clearStatusMsg()
@@ -822,11 +826,12 @@ private noinline fun handleMenu(id: ubyte) {
     redraw()
 }
 
-private noinline fun handleKey(ch: ubyte, mods: ubyte) {
+private noinline fun handleKey(cp: uword, mods: ubyte) {
     if (promptMode != PROMPT_NONE) {
-        if (handlePromptKey(ch)) redraw()
+        if (handlePromptKey(cp)) redraw()
         return
     }
+    val ch: ubyte = if (cp.hi == 0) cp.lo else 0
     clearStatusMsg()
 
     // Ctrl shortcuts
@@ -882,9 +887,11 @@ private noinline fun handleKey(ch: ubyte, mods: ubyte) {
         else if (ch == GuiKey.RIGHT) { tdocMoveRight(); dirty = true }
         else if (ch == GuiKey.HOME) { tdocMoveHome(); dirty = true }
         else if (ch == GuiKey.BACKSPACE) { dirty = tdocBackspace() }
-        else if (ch == GuiKey.RETURN || (ch >= 0x20 && ch <= 0x7e)) {
-            val ins: ubyte = if (ch == GuiKey.RETURN) 0x0a else ch
-            if (!tdocInsertChar(ins)) setStatusMsg(a"Document full")
+        else if (ch == GuiKey.RETURN) {
+            if (!tdocInsertChar(0x0a)) setStatusMsg(a"Document full")
+            dirty = true
+        } else if (cp.hi != 0 || (cp.lo >= 0x20 && cp.lo <= 0x7e) || cp.lo >= 0xa0) {
+            if (!tdocInsertCodepoint(cp)) setStatusMsg(a"Document full")
             dirty = true
         }
     }
@@ -1010,7 +1017,7 @@ fun main() {
         } else if (this.type == GuiEventType.MENU_ACTION) {
             handleMenu(this.y)
         } else if (isKeyDown()) {
-            handleKey(keyChar(), this.mods)
+            handleKey(this.param, this.mods)
         } else if (isMouseDown()) {
             handleMouse(this.x, this.y, this.mods)
         }

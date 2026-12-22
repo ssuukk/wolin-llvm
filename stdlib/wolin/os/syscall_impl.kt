@@ -8,8 +8,6 @@ package wolin.os
 
 internal external fun __osSyscallTable()
 
-private fun kernalChrout^0xffd2(c: ubyte^CPU.A)
-
 // --- Syscall scratch block ($02B0-$02B5) ---
 internal var osSysArgA: ubyte^0x02b0
 internal var osSysArgX: ubyte^0x02b1
@@ -139,14 +137,6 @@ internal fun sysSemSignalImpl() {
     osSysSemaphores[id].signal()
 }
 
-internal fun sysPrintChImpl() {
-    val ch: ubyte = osSysArgA
-    osIrqEnable()
-    osKernalLock()
-    kernalChrout(ch)
-    osKernalUnlock()
-}
-
 internal fun sysGrowMemImpl() {
     val newPages: ubyte = osSysArgA
     osIrqEnable()
@@ -178,29 +168,6 @@ internal fun sysExecReuImpl() {
     osSysRetA = tid
     osSysRetX = 0
     osSysRetC = 0
-}
-
-internal fun sysAcquireDisplayImpl() {
-    osIrqEnable()
-    val ok: bool = osAcquireDisplay()
-    osIrqDisable()
-    osSysRetA = 0
-    osSysRetX = 0
-    osSysRetC = if (ok) 1 else 0
-}
-
-internal fun sysReleaseDisplayImpl() {
-    osIrqEnable()
-    osReleaseDisplay()
-}
-
-internal fun sysAllocHiresImpl() {
-    osIrqEnable()
-    val ok: bool = osAllocHires()
-    osIrqDisable()
-    osSysRetA = 0
-    osSysRetX = 0
-    osSysRetC = if (ok) 1 else 0
 }
 
 // Public snapshot helpers for the GUI display server (wolin.gui package).

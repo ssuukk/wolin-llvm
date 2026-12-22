@@ -47,6 +47,25 @@ raw = pathlib.Path(sys.argv[1]).read_bytes()
 pathlib.Path(sys.argv[2]).write_bytes(b"\x00\x60" + raw)
 PY
 
+echo "Generating WKM1 UTF-8 keyboard layouts (US, PL, DE)..."
+python3 "$REPO_ROOT/tools/gen_keymap.py" --out-dir "$OUT_DIR"
+
+build_drv() {
+  SRC="$1"
+  OUT="$2"
+  echo "Building ${OUT}.prg (--os-gui-drv, 768 B resident slot \$5D00-\$5FFF)..."
+  java -cp "$CP" pl.qus.wolin.driver.MainKt \
+    --os-gui-drv \
+    -o "$OUT_DIR/${OUT}.prg" \
+    "$STD/c64/cia.kt" \
+    "$STD/wolin/gui/syscalls.kt" \
+    "$OUT_DIR/drivers/${SRC}.kt"
+}
+
+build_drv drv_1351 drv_1351
+build_drv drv_joy2 drv_joy2
+build_drv drv_amiga drv_amiga
+
 echo "Building gui_server.prg (--os-gui-proc, REU Bank 5)..."
 java -cp "$CP" pl.qus.wolin.driver.MainKt \
   --os-gui-proc \
@@ -69,12 +88,14 @@ java -cp "$CP" pl.qus.wolin.driver.MainKt \
 
 build_app() {
   NAME="$1"
-  echo "Building ${NAME}.prg (--os-gui-proc + wolin.gui client toolkit)..."
+  echo "Building ${NAME}.prg (--os-gui-proc + wolin.gui client toolkit + reu_buf)..."
   java -cp "$CP" pl.qus.wolin.driver.MainKt \
     --os-gui-proc \
     -o "$OUT_DIR/${NAME}.prg" \
+    "$STD/c64/reu.kt" \
     "$STD/wolin/os/syscalls.kt" \
     "$STD/wolin/gui/syscalls.kt" \
+    "$STD/wolin/gui/client/reu_buf.kt" \
     "$STD/wolin/gui/client/batch.kt" \
     "$STD/wolin/gui/client/widget.kt" \
     "$STD/wolin/gui/client/controls.kt" \
@@ -89,30 +110,37 @@ echo "Building app_files.prg (--os-gui-proc + wolin.gui client toolkit + iec_dir
 java -cp "$CP" pl.qus.wolin.driver.MainKt \
   --os-gui-proc \
   -o "$OUT_DIR/app_files.prg" \
+  "$STD/c64/reu.kt" \
   "$STD/wolin/os/syscalls.kt" \
   "$STD/wolin/gui/syscalls.kt" \
+  "$STD/wolin/gui/client/reu_buf.kt" \
   "$STD/wolin/gui/client/batch.kt" \
   "$STD/wolin/gui/client/widget.kt" \
   "$STD/wolin/gui/client/controls.kt" \
   "$STD/wolin/gui/client/iec_dir.kt" \
   "$OUT_DIR/app_files.kt"
 build_app app_tasks
-echo "Building app_web.prg (--os-gui-proc + wolin.gui batch + web_url + web_doc)..."
+build_app app_prefs
+echo "Building app_web.prg (--os-gui-proc + wolin.gui reu_buf + batch + web_url + web_doc)..."
 java -cp "$CP" pl.qus.wolin.driver.MainKt \
   --os-gui-proc \
   -o "$OUT_DIR/app_web.prg" \
+  "$STD/c64/reu.kt" \
   "$STD/wolin/os/syscalls.kt" \
   "$STD/wolin/gui/syscalls.kt" \
+  "$STD/wolin/gui/client/reu_buf.kt" \
   "$STD/wolin/gui/client/batch.kt" \
   "$STD/wolin/gui/client/web_url.kt" \
   "$STD/wolin/gui/client/web_doc.kt" \
   "$OUT_DIR/app_web.kt"
-echo "Building app_write.prg (--os-gui-proc + wolin.gui batch + text_doc)..."
+echo "Building app_write.prg (--os-gui-proc + wolin.gui reu_buf + batch + text_doc)..."
 java -cp "$CP" pl.qus.wolin.driver.MainKt \
   --os-gui-proc \
   -o "$OUT_DIR/app_write.prg" \
+  "$STD/c64/reu.kt" \
   "$STD/wolin/os/syscalls.kt" \
   "$STD/wolin/gui/syscalls.kt" \
+  "$STD/wolin/gui/client/reu_buf.kt" \
   "$STD/wolin/gui/client/batch.kt" \
   "$STD/wolin/gui/client/text_doc.kt" \
   "$OUT_DIR/app_write.kt"
@@ -123,19 +151,24 @@ java -cp "$CP" pl.qus.wolin.driver.MainKt \
   "$STD/c64/reu.kt" \
   "$OUT_DIR/boot.kt"
 
-echo "Packing 1 MiB REU image gui_os.reu (Bank 0:\$8000=sysfont+icons, Bank 5=server, Banks 10..13=Files/Tasks/Web/Write)..."
+echo "Packing 1 MiB REU image gui_os.reu (Bank 0:\$8000=sysfont, \$9A00=KEYMAP_US, \$9D00=M1351, Bank 5=server, Banks 10..14=Files/Tasks/Web/Write/Prefs)..."
 python3 - "$OUT_DIR" <<'PY'
 import sys, pathlib
 out = pathlib.Path(sys.argv[1])
 reu = bytearray(1024 * 1024)
 font = (out / "sysfont.bin").read_bytes()
 reu[0x8000:0x8000 + len(font)] = font
+keymap = (out / "keymap_us.bin").read_bytes()
+reu[0x9A00:0x9A00 + len(keymap)] = keymap
+drv = (out / "drv_1351.prg").read_bytes()[2:]  # strip 2-byte $5D00 PRG load header
+reu[0x9D00:0x9D00 + len(drv)] = drv
 for bank, name in [
     (5, "gui_server.prg"),
     (10, "app_files.prg"),
     (11, "app_tasks.prg"),
     (12, "app_web.prg"),
     (13, "app_write.prg"),
+    (14, "app_prefs.prg"),
 ]:
     data = (out / name).read_bytes()[2:]  # strip 2-byte $6000 PRG load header
     off = (bank << 16) + 0x6000
@@ -149,7 +182,7 @@ if [ -z "$C1541" ] && [ -x "$HOME/.local/bin/c1541" ]; then
   C1541="$HOME/.local/bin/c1541"
 fi
 if [ -n "$C1541" ]; then
-  echo "Building D64 disk image disk.d64 (FILES, HELLO, CLOCK, NOTES, CALC, TASKS)..."
+  echo "Building D64 disk image disk.d64 (apps + keymaps + mouse drivers)..."
   rm -f "$OUT_DIR/disk.d64"
   "$C1541" -format "wolin gui,01" d64 "$OUT_DIR/disk.d64" \
     -attach "$OUT_DIR/disk.d64" \
@@ -159,29 +192,43 @@ if [ -n "$C1541" ]; then
     -write "$OUT_DIR/app_notes.prg" "notes,p" \
     -write "$OUT_DIR/app_calc.prg" "calc,p" \
     -write "$OUT_DIR/app_tasks.prg" "tasks,p" \
+    -write "$OUT_DIR/app_prefs.prg" "prefs,p" \
     -write "$OUT_DIR/app_web.prg" "web,p" \
-    -write "$OUT_DIR/app_write.prg" "write,p" >/dev/null
+    -write "$OUT_DIR/app_write.prg" "write,p" \
+    -write "$OUT_DIR/keymap_us.prg" "keymap_us,p" \
+    -write "$OUT_DIR/keymap_pl.prg" "keymap_pl,p" \
+    -write "$OUT_DIR/keymap_de.prg" "keymap_de,p" \
+    -write "$OUT_DIR/drv_1351.prg" "m1351,p" \
+    -write "$OUT_DIR/drv_joy2.prg" "mjoy2,p" \
+    -write "$OUT_DIR/drv_amiga.prg" "mamiga,p" >/dev/null
   echo "Wrote $OUT_DIR/disk.d64"
 fi
 
 if [ -n "$C1541" ]; then
-  echo "Building D64 disk image meatloaf.d64 (BOOT, KERNEL, SYSFONT, GUI_SERVER, apps)..."
-  rm -f "$OUT_DIR/meatloaf.d64"
-  "$C1541" -format "wolin gui,01" d64 "$OUT_DIR/meatloaf.d64" \
-    -attach "$OUT_DIR/meatloaf.d64" \
+  echo "Building D81 disk image meatloaf.d81 (BOOT, KERNEL, SYSFONT, GUI_SERVER, drivers, keymaps, apps)..."
+  rm -f "$OUT_DIR/meatloaf.d81"
+  "$C1541" -format "wolin gui,01" d81 "$OUT_DIR/meatloaf.d81" \
+    -attach "$OUT_DIR/meatloaf.d81" \
     -write "$OUT_DIR/boot.prg" "boot,p" \
     -write "$OUT_DIR/kernel.prg" "kernel,p" \
     -write "$OUT_DIR/sysfont.prg" "sysfont,p" \
     -write "$OUT_DIR/gui_server.prg" "gui_server,p" \
+    -write "$OUT_DIR/keymap_us.prg" "keymap_us,p" \
+    -write "$OUT_DIR/keymap_pl.prg" "keymap_pl,p" \
+    -write "$OUT_DIR/keymap_de.prg" "keymap_de,p" \
+    -write "$OUT_DIR/drv_1351.prg" "m1351,p" \
+    -write "$OUT_DIR/drv_joy2.prg" "mjoy2,p" \
+    -write "$OUT_DIR/drv_amiga.prg" "mamiga,p" \
     -write "$OUT_DIR/app_hello.prg" "hello,p" \
     -write "$OUT_DIR/app_clock.prg" "clock,p" \
     -write "$OUT_DIR/app_notes.prg" "notes,p" \
     -write "$OUT_DIR/app_calc.prg" "calc,p" \
     -write "$OUT_DIR/app_files.prg" "files,p" \
     -write "$OUT_DIR/app_tasks.prg" "tasks,p" \
+    -write "$OUT_DIR/app_prefs.prg" "prefs,p" \
     -write "$OUT_DIR/app_web.prg" "web,p" \
     -write "$OUT_DIR/app_write.prg" "write,p" >/dev/null
-  echo "Wrote $OUT_DIR/meatloaf.d64"
+  echo "Wrote $OUT_DIR/meatloaf.d81"
 fi
 
 # Standalone C64 / Meatloaf deploy folder: all files in one place, loaded by
@@ -193,15 +240,22 @@ cp "$OUT_DIR/boot.prg" "$DEPLOY_DIR/BOOT"
 cp "$OUT_DIR/kernel.prg" "$DEPLOY_DIR/KERNEL"
 cp "$OUT_DIR/sysfont.prg" "$DEPLOY_DIR/SYSFONT"
 cp "$OUT_DIR/gui_server.prg" "$DEPLOY_DIR/GUI_SERVER"
+cp "$OUT_DIR/keymap_us.prg" "$DEPLOY_DIR/KEYMAP_US"
+cp "$OUT_DIR/keymap_pl.prg" "$DEPLOY_DIR/KEYMAP_PL"
+cp "$OUT_DIR/keymap_de.prg" "$DEPLOY_DIR/KEYMAP_DE"
+cp "$OUT_DIR/drv_1351.prg" "$DEPLOY_DIR/M1351"
+cp "$OUT_DIR/drv_joy2.prg" "$DEPLOY_DIR/MJOY2"
+cp "$OUT_DIR/drv_amiga.prg" "$DEPLOY_DIR/MAMIGA"
 cp "$OUT_DIR/app_hello.prg" "$DEPLOY_DIR/HELLO"
 cp "$OUT_DIR/app_clock.prg" "$DEPLOY_DIR/CLOCK"
 cp "$OUT_DIR/app_notes.prg" "$DEPLOY_DIR/NOTES"
 cp "$OUT_DIR/app_calc.prg" "$DEPLOY_DIR/CALC"
 cp "$OUT_DIR/app_files.prg" "$DEPLOY_DIR/FILES"
 cp "$OUT_DIR/app_tasks.prg" "$DEPLOY_DIR/TASKS"
+cp "$OUT_DIR/app_prefs.prg" "$DEPLOY_DIR/PREFS"
 cp "$OUT_DIR/app_web.prg" "$DEPLOY_DIR/WEB"
 cp "$OUT_DIR/app_write.prg" "$DEPLOY_DIR/WRITE"
-echo "Wrote $DEPLOY_DIR (BOOT, KERNEL, SYSFONT, GUI_SERVER, FILES, HELLO, CLOCK, NOTES, CALC, TASKS, WEB, WRITE)"
+echo "Wrote $DEPLOY_DIR (BOOT, KERNEL, SYSFONT, GUI_SERVER, KEYMAP_*, M1351/MJOY2/MAMIGA, apps)"
 
 echo ""
 echo "Standalone from device 8 (Meatloaf / 1541): copy meatloaf/* to one directory and from BASIC run:"

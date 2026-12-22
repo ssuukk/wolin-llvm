@@ -58,8 +58,8 @@ class TextDocRunTest {
                 tdocToggleStyle(TDOC_BOLD)
                 tdocToggleStyle(TDOC_UNDERLINE)
                 tdocSetAlign(TDOC_ALIGN_CENTER)
-                outMeta[10] = tdocAttr[17] // 'W' in "Wolin" -> BOLD | UNDERLINE | CENTER (0x13)
-                outMeta[11] = tdocAttr[0]  // 'H' in "Hello" -> CENTER only (0x10)
+                outMeta[10] = tdocAttrAt(17) // 'W' in "Wolin" -> BOLD | UNDERLINE | CENTER (0x13)
+                outMeta[11] = tdocAttrAt(0)  // 'H' in "Hello" -> CENTER only (0x10)
                 outMeta[12] = tdocLineOffsetX(0) // centered offset > 0
 
                 // 4. Cut selected "Wolin", move to start, Paste + space -> "Wolin Hello world from "
@@ -71,7 +71,7 @@ class TextDocRunTest {
                 tdocInsertChar(a' ')
                 outMeta[15] = pasteN.lo
                 outMeta[16] = tdocLen.lo
-                outMeta[17] = tdocAttr[0] // pasted 'W' preserves BOLD | UNDERLINE | CENTER (0x13)
+                outMeta[17] = tdocAttrAt(0) // pasted 'W' preserves BOLD | UNDERLINE | CENTER (0x13)
 
                 // 5. Backspace removes the inserted space, then hit-test line 0 at px 0 -> offset 0
                 tdocBackspace()
@@ -114,8 +114,8 @@ class TextDocRunTest {
                 outMeta[26] = tdocLen.lo
                 var d: uword = 0
                 while (d < tdocLen && d < 128) {
-                    outDoc[d] = tdocBuf[d]
-                    outAttr[d] = tdocAttr[d]
+                    outDoc[d] = tdocCharAt(d)
+                    outAttr[d] = tdocAttrAt(d)
                     d++
                 }
 
@@ -128,9 +128,26 @@ class TextDocRunTest {
                 outMeta[29] = tdocLineCount
                 var p: uword = 0
                 while (p < tdocLen && p < 64) {
-                    outPlain[p] = tdocBuf[p]
+                    outPlain[p] = tdocCharAt(p)
                     p++
                 }
+
+                // 8. UTF-8 multi-byte codepoint insert, Left/Right navigation, and Backspace
+                tdocClear(120)
+                tdocInsertCodepoint(0x0041) // 'A' (1 B)
+                tdocInsertCodepoint(0x0105) // 'ą' (2 B: C4 85)
+                tdocInsertCodepoint(0x0142) // 'ł' (2 B: C5 82)
+                tdocInsertCodepoint(0x20ac) // '€' (3 B: E2 82 AC)
+                outMeta[30] = tdocLen.lo    // expect 8 bytes
+                tdocBackspace()             // removes entire 3-byte '€'
+                outMeta[31] = tdocLen.lo    // expect 5 bytes ('A' + 'ą' + 'ł')
+                tdocMoveLeft()              // steps over 2-byte 'ł' -> cursor = 3
+                outMeta[32] = tdocCursor.lo // expect 3
+                tdocBackspace()             // removes entire 2-byte 'ą' -> 'A' + 'ł' (3 B)
+                outMeta[33] = tdocLen.lo    // expect 3
+                outMeta[34] = tdocCharAt(0) // 'A' (0x41)
+                outMeta[35] = tdocCharAt(1) // 0xC5
+                outMeta[36] = tdocCharAt(2) // 0x82
 
                 outMeta[63] = 0x5a
                 while (true) {}
@@ -142,14 +159,16 @@ class TextDocRunTest {
         val rc = runCli(
             listOf(
                 "-o", prg.toString(),
+                stdlib.resolve("c64/reu.kt").toString(),
                 stdlib.resolve("wolin/gui/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/client/reu_buf.kt").toString(),
                 stdlib.resolve("wolin/gui/client/text_doc.kt").toString(),
                 src.toString(),
             ),
         )
         assertEquals(0, rc, "failed to compile text_doc VICE test")
 
-        val mem = ViceRunner().run(prg, 0xc000, 0xc17f, 2_500L)
+        val mem = ViceRunner().run(prg, 0xc000, 0xc17f, 4_000L, listOf("-reu", "-reusize", "512"))
         assertEquals(0x5a, mem[63].toInt() and 0xff, "done sentinel not reached")
 
         // 1. Word wrap
@@ -203,5 +222,14 @@ class TextDocRunTest {
         assertEquals(2, mem[29].toInt() and 0xff, "plain text has 2 lines")
         val plainText = String(mem, 0x140, plainLen, Charsets.UTF_8)
         assertEquals("Line1\nLine2  End", plainText)
+
+        // 7. UTF-8 multi-byte insert, cursor step, and Backspace
+        assertEquals(8, mem[30].toInt() and 0xff, "A(1) + ą(2) + ł(2) + €(3) == 8 bytes")
+        assertEquals(5, mem[31].toInt() and 0xff, "backspace removes full 3-byte € -> 5 bytes")
+        assertEquals(3, mem[32].toInt() and 0xff, "moveLeft steps over full 2-byte ł -> cursor 3")
+        assertEquals(3, mem[33].toInt() and 0xff, "backspace removes full 2-byte ą -> 3 bytes")
+        assertEquals(0x41, mem[34].toInt() and 0xff, "byte 0 == 'A'")
+        assertEquals(0xc5, mem[35].toInt() and 0xff, "byte 1 == 0xC5 (ł lead)")
+        assertEquals(0x82, mem[36].toInt() and 0xff, "byte 2 == 0x82 (ł cont)")
     }
 }

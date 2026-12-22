@@ -20,10 +20,8 @@ const val NUM_PRIORITIES: ubyte = 8
 const val TASK_SLOT_SIZE: uword = 4096
 const val OS_REU_SLOT_BLOCKS: uword = 256         // 16 tasks x 4 KiB = 64 KiB = 256 REU blocks
 const val PROC_RESIDENT: ubyte = 0                // resident task (no process RAM window swap)
-const val OS_PROC_WINDOW_BASE: uword = 0x5000     // Phase 2 user-process load base ($5000-$C7FF)
-const val OS_SYSCALL_TABLE_BASE: uword = 0x0900   // reserved Phase 2 fixed syscall jump table
-const val OS_HIRES_MIN_PAGES: ubyte = 112         // $5000..$BFFF covers screen $8000 + bitmap $A000
-const val OS_COLOR_SHADOW_OFFSET: uword = 0x0160  // per-process color RAM shadow (1 KiB)
+const val OS_PROC_WINDOW_BASE: uword = 0x6000     // GUI user-process load base ($6000-$BFFF)
+const val OS_SYSCALL_TABLE_BASE: uword = 0x0900   // fixed syscall jump table
 const val DEFAULT_SLICE_TICKS: ubyte = 2
 const val DEFAULT_TICK_LATCH_PAL: uword = 19704   // ~50 Hz on PAL C64 (985,248 Hz)
 const val DEFAULT_TICK_LATCH_NTSC: uword = 20454  // ~50 Hz on NTSC C64 (1,022,727 Hz)
@@ -127,22 +125,6 @@ const val MAX_PROCS: ubyte = 16
 @section(".bss") internal var osProcThreads: ubyte[16]
 @section(".bss") internal var osProcMaxBank: uword = 0
 @section(".bss") private volatile var osProcProbeWord: uword = 0
-
-// --- Display ownership, hires VIC state, color shadow staging (.bss) ---
-@section(".bss") internal var osDisplayOwner: ubyte = 0
-@section(".bss") internal var osHiresEnabled: bool = false
-@section(".bss") internal var osHiresShown: bool = false
-@section(".bss") internal var osHiresOwnerBank: ubyte = 0
-@section(".bss") private var osVicSavedDd00: ubyte = 0
-@section(".bss") private var osVicSavedD011: ubyte = 0
-@section(".bss") private var osVicSavedD016: ubyte = 0
-@section(".bss") private var osVicSavedD018: ubyte = 0
-@section(".bss") private var osColorStage: ubyte[32]
-private var osVicDd00: ubyte^0xdd00
-private var osVicD011: ubyte^0xd011
-private var osVicD016: ubyte^0xd016
-private var osVicD018: ubyte^0xd018
-private var osColorRam: ubyte[uword]^0xd800
 
 // --- Scheduler-only SoA TCB arrays (.bss, NEVER swapped!) ---
 
@@ -458,107 +440,6 @@ internal noinline fun osSchedule() {
     osCurTask = next
     osSliceLeft = osQuantum
     osReschedFlag = 0
-    osDisplayOnSwitch(next)
-}
-
-// --- Display ownership and hires UI ---
-
-private noinline fun osSaveColorToBank(bank: ubyte) {
-    var off: uword = 0
-    while (off < 1024) {
-        var i: ubyte = 0
-        while (i < 32) {
-            osColorStage[i] = osColorRam[off + i.toUword()]
-            i++
-        }
-        swapOut(
-            addrOf(osColorStage),
-            udword(bank.toUword(), OS_COLOR_SHADOW_OFFSET + off),
-            32
-        )
-        off = off + uword(0, 32)
-    }
-}
-
-private noinline fun osRestoreColorFromBank(bank: ubyte) {
-    var off: uword = 0
-    while (off < 1024) {
-        swapIn(
-            addrOf(osColorStage),
-            udword(bank.toUword(), OS_COLOR_SHADOW_OFFSET + off),
-            32
-        )
-        var i: ubyte = 0
-        while (i < 32) {
-            osColorRam[off + i.toUword()] = osColorStage[i]
-            i++
-        }
-        off = off + uword(0, 32)
-    }
-}
-
-private fun osProgramHiresVic() {
-    osVicDd00 = (osVicDd00 & 0xfc) | 0x01
-    osVicD018 = 0x08
-    osVicD011 = osVicSavedD011 | 0x20
-    osVicD016 = osVicSavedD016 & 0xef
-}
-
-private fun osProgramTextVic() {
-    osVicDd00 = osVicSavedDd00
-    osVicD018 = osVicSavedD018
-    osVicD011 = osVicSavedD011
-    osVicD016 = osVicSavedD016
-}
-
-internal fun osDisplayOnSwitch(next: ubyte) {
-    val want: bool = osHiresEnabled && osDisplayOwner == next
-    if (want && !osHiresShown) {
-        osRestoreColorFromBank(osHiresOwnerBank)
-        osProgramHiresVic()
-        osHiresShown = true
-    } else if (!want && osHiresShown) {
-        osSaveColorToBank(osHiresOwnerBank)
-        osProgramTextVic()
-        osHiresShown = false
-    }
-}
-
-internal fun osAcquireDisplay(): bool {
-    if (osDisplayOwner == TASK_NONE || osDisplayOwner == osCurTask) {
-        osDisplayOwner = osCurTask
-        return true
-    }
-    return false
-}
-
-internal fun osReleaseDisplay() {
-    if (osDisplayOwner != osCurTask) return
-    if (osHiresEnabled) {
-        if (osHiresShown) {
-            osSaveColorToBank(osHiresOwnerBank)
-        }
-        osProgramTextVic()
-        osHiresEnabled = false
-        osHiresShown = false
-        osHiresOwnerBank = 0
-    }
-    osDisplayOwner = TASK_NONE
-}
-
-internal fun osAllocHires(): bool {
-    if (osDisplayOwner != osCurTask) return false
-    val curBank: ubyte = osTcbProcBank[osCurTask]
-    if (curBank == PROC_RESIDENT) return false
-    if (osTcbProcPages[osCurTask] < OS_HIRES_MIN_PAGES) return false
-    osHiresOwnerBank = curBank
-    osHiresEnabled = true
-    if (!osHiresShown) {
-        osRestoreColorFromBank(osHiresOwnerBank)
-        osProgramHiresVic()
-        osHiresShown = true
-    }
-    return true
 }
 
 // --- Panic & idle task ---
@@ -612,14 +493,6 @@ fun osInit(
     osActiveProcBaseHi = 0
     osActiveProcPages = 0
     osActiveZpBank = PROC_RESIDENT
-    osDisplayOwner = TASK_NONE
-    osHiresEnabled = false
-    osHiresShown = false
-    osHiresOwnerBank = 0
-    osVicSavedDd00 = osVicDd00
-    osVicSavedD011 = osVicD011
-    osVicSavedD016 = osVicD016
-    osVicSavedD018 = osVicD018
     osPanicCode = 0
     osUseKernalIrq = useKernalIrq
     osTickLatch = tickLatch
@@ -836,9 +709,6 @@ fun osTaskExit() {
     osLock()
     val tid: ubyte = osCurTask
     val bank: ubyte = osTcbProcBank[tid]
-    if (osDisplayOwner == tid) {
-        osReleaseDisplay()
-    }
     osTcbHasTimeout[tid] = false
     osTcbWaitQueue[tid] = 0
     osTcbProcBank[tid] = PROC_RESIDENT

@@ -413,13 +413,13 @@ class GuiIecLoadRunTest {
                 out[3] = iecDirFreeBlocks.lo             // 512 -> lo = 0
                 out[4] = iecDirFreeBlocks.hi             // 512 -> hi = 2
                 out[5] = iecDirHeaderLen                 // "Meatloaf SD" -> 11
-                out[6] = iecDirNameLen[0]                // 30 chars (> 16!)
-                out[7] = iecDirKind[0]                   // IecEntryKind.DIR (2) for D64
-                out[8] = iecDirKind[1]                   // IecEntryKind.DIR (2) for DIR
-                out[9] = iecDirKind[2]                   // IecEntryKind.PRG (3) for PRG
-                out[10] = iecDirBlocks[2].lo             // 42
-                out[11] = iecDirKind[3]                  // IecEntryKind.FILE (4) for SEQ
-                out[12] = iecDirBlocks[3].lo             // 3
+                out[6] = iecEntryNameLen(0)              // 30 chars (> 16!)
+                out[7] = iecEntryKind(0)                 // IecEntryKind.DIR (2) for D64
+                out[8] = iecEntryKind(1)                 // IecEntryKind.DIR (2) for DIR
+                out[9] = iecEntryKind(2)                 // IecEntryKind.PRG (3) for PRG
+                out[10] = iecEntryBlocks(2).lo           // 42
+                out[11] = iecEntryKind(3)                // IecEntryKind.FILE (4) for SEQ
+                out[12] = iecEntryBlocks(3).lo           // 3
                 // Convert entry 0 (30-char long filename) to ASCII into out[16..45]
                 val dispLen: ubyte = iecEntryNameToAscii(0, asciiTmp, 47)
                 out[13] = dispLen                        // expect 30
@@ -441,15 +441,17 @@ class GuiIecLoadRunTest {
         val rc = runCli(
             listOf(
                 "-o", prg.toString(),
+                stdlib.resolve("c64/reu.kt").toString(),
                 stdlib.resolve("wolin/os/syscalls.kt").toString(),
                 stdlib.resolve("wolin/gui/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/client/reu_buf.kt").toString(),
                 stdlib.resolve("wolin/gui/client/iec_dir.kt").toString(),
                 src.toString(),
             ),
         )
         assertEquals(0, rc, "failed to compile Meatloaf parser test")
 
-        val mem = ViceRunner().run(prg, 0x0400, 0x043F, 4_000L, listOf("-autostartprgmode", "1"))
+        val mem = ViceRunner().run(prg, 0x0400, 0x043F, 4_000L, listOf("-autostartprgmode", "1", "-reu", "-reusize", "512"))
         val dump = mem.map { it.toInt() and 0xff }
         assertEquals(0x55, dump[63], "parser sentinel missing; dump=$dump")
         assertEquals(4, dump[0], "should have 4 entries after skipping 2 NFO lines; dump=$dump")
@@ -550,10 +552,11 @@ class GuiIecLoadRunTest {
                 var i: ubyte = 0
                 while (i < iecDirCount) {
                     val nLen: ubyte = iecEntryNameToAscii(i, tmpName, 47)
-                    if (iecDirKind[i] == IecEntryKind.FILE && nLen == 9 && tmpName[0] == a'H') {
+                    val kind: ubyte = iecEntryKind(i)
+                    if (kind == IecEntryKind.FILE && nLen == 9 && tmpName[0] == a'H') {
                         foundSeq = 1
                     }
-                    if (iecDirKind[i] == IecEntryKind.PRG && nLen == 7 && tmpName[0] == a'D') {
+                    if (kind == IecEntryKind.PRG && nLen == 7 && tmpName[0] == a'D') {
                         diskAppIdx = i
                     }
                     i++
@@ -587,8 +590,10 @@ class GuiIecLoadRunTest {
             listOf(
                 "--os-gui-proc",
                 "-o", browserPrg.toString(),
+                stdlib.resolve("c64/reu.kt").toString(),
                 stdlib.resolve("wolin/os/syscalls.kt").toString(),
                 stdlib.resolve("wolin/gui/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/client/reu_buf.kt").toString(),
                 stdlib.resolve("wolin/gui/client/iec_dir.kt").toString(),
                 browserSrc.toString(),
             ),
@@ -883,8 +888,8 @@ class GuiIecLoadRunTest {
                 }
 
                 out[0] = iecDirCount                     // expect 2 (NFO skipped)
-                out[1] = iecDirKind[0]                   // FILE (4) for TXT
-                out[2] = iecDirKind[1]                   // PRG (3) for SYSFONT
+                out[1] = iecEntryKind(0)                 // FILE (4) for TXT
+                out[2] = iecEntryKind(1)                 // PRG (3) for SYSFONT
                 val len0: ubyte = iecEntryNameToAscii(0, dispTmp, 47)
                 out[3] = len0                            // expect ${polishBytes.size} UTF-8 bytes
                 var k: ubyte = 0
@@ -909,15 +914,17 @@ class GuiIecLoadRunTest {
         val rc = runCli(
             listOf(
                 "-o", prg.toString(),
+                stdlib.resolve("c64/reu.kt").toString(),
                 stdlib.resolve("wolin/os/syscalls.kt").toString(),
                 stdlib.resolve("wolin/gui/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/client/reu_buf.kt").toString(),
                 stdlib.resolve("wolin/gui/client/iec_dir.kt").toString(),
                 src.toString(),
             ),
         )
         assertEquals(0, rc, "failed to compile UTF-8 parser test")
 
-        val mem = ViceRunner().run(prg, 0x0400, 0x043F, 4_000L, listOf("-autostartprgmode", "1"))
+        val mem = ViceRunner().run(prg, 0x0400, 0x043F, 4_000L, listOf("-autostartprgmode", "1", "-reu", "-reusize", "512"))
         val dump = mem.map { it.toInt() and 0xff }
         assertEquals(0x77, dump[63], "sentinel missing; dump=$dump")
         assertEquals(2, dump[0], "should have 2 entries (NFO skipped); dump=$dump")
@@ -929,5 +936,113 @@ class GuiIecLoadRunTest {
         assertEquals(7, dump[4], "SYSFONT length == 7")
         val gotSysfont = ByteArray(7) { mem[48 + it] }.toString(Charsets.UTF_8)
         assertEquals("SYSFONT", gotSysfont, "Uppercase SYSFONT preserved verbatim")
+    }
+
+    @Test fun `iec_dir stores 120 directory entries in REU beyond the old 48-entry cap`() {
+        val dir = Files.createTempDirectory("wolinc-gui-iec-dir-reu-120")
+        val stdlib = Path.of("stdlib")
+        val src = dir.resolve("dir120_test.kt")
+        src.writeText(
+            """
+            package test.iec_dir120
+            import wolin.gui.*
+
+            var out: ubyte[64]^0x0400
+            private var line: ubyte[32]
+            private var disp: ubyte[32]
+
+            private fun emitEntry(idx: ubyte) {
+                // BASIC V2 directory line: [nextLo=1, nextHi=1, blkLo, blkHi, '"', "F###", '"', ' ', "PRG", 0]
+                var p: ubyte = 0
+                line[p] = 0x01; p++; line[p] = 0x01; p++
+                line[p] = idx + 1; p++; line[p] = 0x00; p++
+                line[p] = 0x22; p++
+                line[p] = a'F'; p++
+                var v: ubyte = idx
+                var d100: ubyte = 0
+                while (v >= 100) { v = v - 100; d100++ }
+                var d10: ubyte = 0
+                while (v >= 10) { v = v - 10; d10++ }
+                line[p] = a'0' + d100; p++
+                line[p] = a'0' + d10; p++
+                line[p] = a'0' + v; p++
+                line[p] = 0x22; p++
+                line[p] = a' '; p++
+                line[p] = a'P'; p++; line[p] = a'R'; p++; line[p] = a'G'; p++
+                line[p] = 0x00; p++
+                iecDirParserFeed(line, p)
+            }
+
+            fun main() {
+                iecDirUtf8Mode = true
+                iecDirParserReset()
+                // 2-byte load header + disk header line
+                line[0] = 0x01; line[1] = 0x04
+                line[2] = 0x01; line[3] = 0x01; line[4] = 0x00; line[5] = 0x00
+                line[6] = 0x22; line[7] = a'D'; line[8] = 0x22; line[9] = 0x00
+                iecDirParserFeed(line, 10)
+
+                var i: ubyte = 0
+                while (i < 120) {
+                    emitEntry(i)
+                    i++
+                }
+                // End of BASIC program ($00, $00)
+                line[0] = 0x00; line[1] = 0x00
+                iecDirParserFeed(line, 2)
+
+                out[0] = iecDirCount            // expect 120
+                out[1] = iecEntryKind(0)        // PRG (3)
+                out[2] = iecEntryBlocks(0).lo   // 1
+                out[3] = iecEntryKind(60)       // PRG (3)
+                out[4] = iecEntryBlocks(60).lo  // 61
+                out[5] = iecEntryKind(119)      // PRG (3)
+                out[6] = iecEntryBlocks(119).lo // 120
+                out[7] = iecEntryTypeChar(119, 0) // 'P'
+
+                iecEntryNameToAscii(0, disp, 16)
+                var k: ubyte = 0
+                while (k < 4) { out[16 + k] = disp[k]; k++ }
+                iecEntryNameToAscii(60, disp, 16)
+                k = 0
+                while (k < 4) { out[24 + k] = disp[k]; k++ }
+                iecEntryNameToAscii(119, disp, 16)
+                k = 0
+                while (k < 4) { out[32 + k] = disp[k]; k++ }
+
+                out[63] = 0x99
+                while (true) {}
+            }
+            """.trimIndent(),
+        )
+
+        val prg = dir.resolve("dir120_test.prg")
+        val rc = runCli(
+            listOf(
+                "-o", prg.toString(),
+                stdlib.resolve("c64/reu.kt").toString(),
+                stdlib.resolve("wolin/os/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/client/reu_buf.kt").toString(),
+                stdlib.resolve("wolin/gui/client/iec_dir.kt").toString(),
+                src.toString(),
+            ),
+        )
+        assertEquals(0, rc, "failed to compile 120-entry REU dir test")
+
+        val mem = ViceRunner().run(prg, 0x0400, 0x043F, 4_000L, listOf("-autostartprgmode", "1", "-reu", "-reusize", "512"))
+        val dump = mem.map { it.toInt() and 0xff }
+        assertEquals(0x99, dump[63], "sentinel missing; dump=$dump")
+        assertEquals(120, dump[0], "should store all 120 entries in REU")
+        assertEquals(3, dump[1], "entry 0 is PRG")
+        assertEquals(1, dump[2], "entry 0 blocks == 1")
+        assertEquals(3, dump[3], "entry 60 is PRG")
+        assertEquals(61, dump[4], "entry 60 blocks == 61")
+        assertEquals(3, dump[5], "entry 119 is PRG")
+        assertEquals(120, dump[6], "entry 119 blocks == 120")
+        assertEquals('P'.code, dump[7], "entry 119 type[0] == 'P'")
+        assertEquals("F000", String(mem, 16, 4, Charsets.UTF_8))
+        assertEquals("F060", String(mem, 24, 4, Charsets.UTF_8))
+        assertEquals("F119", String(mem, 32, 4, Charsets.UTF_8))
     }
 }

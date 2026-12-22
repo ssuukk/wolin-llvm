@@ -18,9 +18,9 @@ wolinc stdlib/c64/kernal.kt stdlib/c64/petscii.kt stdlib/c64/vic.kt \
 
 `wolin/os/` (`package wolin.os`: `kernel.kt`, `sync.kt`, `mailbox.kt`,
 `loader.kt`, `syscall_impl.kt`, `syscalls.kt`) needs `c64/cia.kt`,
-`c64/reu.kt`, and `c64/ultimate.kt`; link with `--os` (legacy single image),
-`--os-kernel` (resident kernel + loader/syscalls), or `--os-proc` /
-`--os-proc-hires` for a standalone `.wproc` that includes only `syscalls.kt`
+`c64/reu.kt`, and `c64/ultimate.kt`; link with `--os` (single-image multitasking),
+`--os-gui-kernel` (resident GUI microkernel + loader/syscalls), or `--os-gui-proc`
+for a standalone `.wproc` that includes only `syscalls.kt`
 (see [Multitasking OS](Multitasking%20OS.md));
 `c64/hires.kt` and `c64/hires_tables.kt` need `--hires` (link the tables
 first); `c64/reu.kt` must precede `wolin/reu_heap.kt`; `c64/io/stream.kt` needs
@@ -222,22 +222,21 @@ and `util/screen_code.kt`.
 
 - `kernel.kt` — preemptive/cooperative REU-backed scheduler: `osInit`,
   `osStart`, `osSpawn`, `osYield`, `osSleep`, `osTaskExit`, `osTicks`,
-  `osCurrentTask`, `osLock`/`osUnlock`/`osCritical`, panic handling, resident
-  vs process task split (`PROC_RESIDENT`, `OS_PROC_WINDOW_BASE = 0x5000`,
-  `osSetTaskProcess`, process-bank table and first-free bank allocator),
-  display ownership, and hires VIC bank 2 / color-shadow switching.
+  `osCurrentTask`, `osLock`/`osUnlock`/`osCritical`, panic handling, and
+  resident vs process task split (`PROC_RESIDENT`,
+  `OS_PROC_WINDOW_BASE = 0x6000`, `osSetTaskProcess`, process-bank table and
+  first-free bank allocator).
 - `sync.kt` — `Semaphore`, `Mutex`, `EventFlags`, `osKernalLock`/`Unlock`.
 - `mailbox.kt` — 16-entry `Mailbox` ring buffer.
 - `loader.kt` — `.wproc` validation and process startup:
   `osAllocProcBank`, `osFreeProcBank`, `osLoadProcessFromReu`,
-  `osLoadProcessFromFile`, `osLoadLastError`; seeds process ZP, color shadow
-  and `.bss`; frees the bank when the last thread exits.
+  `osLoadLastError`; seeds process ZP and `.bss`; frees the bank when the last
+  thread exits.
 - `syscall_impl.kt` — resident implementations behind the fixed `$0900`
-  vector table (mailboxes, semaphores, print, grow-memory, exec, display,
-  hires).
+  vector table (tasks, mailboxes, semaphores, grow-memory, exec).
 - `syscalls.kt` — fixed-address user declarations `sysYield^0x0900` through
-  `sysReleaseDisplay^0x092D` (import from `.wproc` images; link only this
-  file for processes).
+  `sysExecReu^0x0924` (import from `.wproc` images; link only this file for
+  processes).
 - `loader.kt`, `syscall_impl.kt`, and `kernel.kt` are kernel-side; process
   images link only `stdlib/wolin/os/syscalls.kt`.
 
@@ -339,12 +338,12 @@ Not source files; pass them to the compiler with `-T`/`--linker-script`
   `$0801-$afff`, VIC bank 2 screen/sprite/charset at `$b000-$bfff`, tile
   buffers in `$c000-$cc7f`, stack at `$cc80-$cfff`, playfield buffers at
   `$e000-$f8ff`, and the hardware vectors at `$fffa-$ffff`.
-- `c64-os.ld` — legacy single-image OS map (`--os`): ZP `$0022-$008F`,
+- `c64-os.ld` — single-image multitasking OS map (`--os`): ZP `$0022-$008F`,
   RAM `$0801-$C7FF`, active soft stack `$C800-$CFFF`.
-- `c64-os-kernel.ld` — resident Phase 2 kernel (`--os-kernel`): ZP
-  `$0022-$004F`, RAM `$0801-$4FFF`, syscall jump table fixed at `$0900`,
-  kernel text from `$0980`.
-- `c64-os-proc.ld` — standalone `.wproc` image (`--os-proc`): ZP
-  `$0050-$008F`, header at `$5000`, code at `$5010`, window `$5000-$C7FF`.
-- `c64-os-proc-hires.ld` — hires `.wproc` (`--os-proc-hires`): adds VIC bank 2
-  screen `$8000-$83FF` and bitmap `$A000-$BFFF`; header flags bit 2.
+- `c64-gui-kernel.ld` — no-KERNAL hires GUI OS kernel (`--os-gui-kernel`): ZP
+  `$0022-$007F`, RAM `$0801-$5FFF`, OS/GUI syscall jump tables at
+  `$0900-$097F`, kernel text from `$0980`, VIC Bank 3 screen/bitmap at
+  `$C000/$E000`.
+- `c64-gui-proc.ld` — standalone GUI `.wproc` image (`--os-gui-proc`): ZP
+  `$0080-$00F9`, header at `$6000` (flags bit 3), code at `$6010`, window
+  `$6000-$BFFF`.

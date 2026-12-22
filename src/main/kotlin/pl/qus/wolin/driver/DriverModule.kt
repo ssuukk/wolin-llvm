@@ -44,7 +44,10 @@ data class CompiledFile(
  * time; their linkage is the emitter's concern.
  */
 class DriverModule(private val b: IrBuilder) {
-    fun emit(files: List<CompiledFile>): String {
+    fun emit(files: List<CompiledFile>, osGuiDrv: Boolean = false): String {
+        if (osGuiDrv) {
+            return emitGuiDriver(files)
+        }
         b.startFunction("main", IrType.I32)
         for (file in files) {
             val init = file.initFnName ?: continue
@@ -150,10 +153,74 @@ class DriverModule(private val b: IrBuilder) {
         return "target triple = \"mos-c64\"\n\n" + body
     }
 
+    /** Emits the WMD1 driver entry module (no `main`, fixed `.wmd_header` jump table). */
+    private fun emitGuiDriver(files: List<CompiledFile>): String {
+        val initTarget = files.firstOrNull { declaresFunction(it, "drvInit\$") }
+            ?: error("--os-gui-drv requires a top-level `fun drvInit()`")
+        val pollTarget = files.firstOrNull { declaresFunction(it, "drvPoll\$") }
+            ?: error("--os-gui-drv requires a top-level `fun drvPoll()`")
+        val metaTarget = files.firstOrNull { declaresGlobal(it, "drvMeta") }
+            ?: error("--os-gui-drv requires `@section(\".wmd_meta\") const val drvMeta: ubyte[10]`")
+
+        val initFnSym = "${initTarget.mangledPrefix}.drvInit\$"
+        val pollFnSym = "${pollTarget.mangledPrefix}.drvPoll\$"
+        val metaSym = "${metaTarget.mangledPrefix}.drvMeta"
+
+        b.startFunction("__wmd_init", IrType.Void)
+        for (file in files) {
+            val init = file.initFnName ?: continue
+            b.callVoid(init, emptyList())
+        }
+        b.callVoid(initFnSym, emptyList())
+        b.ret(null)
+        b.endFunction()
+
+        val declares = buildList {
+            for (file in files) {
+                file.initFnName?.let { add("declare void ${quoted(it)}()") }
+            }
+            add("declare void ${quoted(initFnSym)}()")
+            add("declare void ${quoted(pollFnSym)}()")
+            add("@\"$metaSym\" = external constant [10 x i8]")
+        }
+        val used = """
+            @llvm.used = appending global [3 x ptr] [
+              ptr @__wmd_init,
+              ptr @"$pollFnSym",
+              ptr @"$metaSym"
+            ], section "llvm.metadata"
+        """.trimIndent()
+        val asmLines = listOf(
+            ".section .wmd_header,\"ax\",@progbits",
+            ".globl _start",
+            "_start:",
+            "  jmp __wmd_init",
+            "  jmp \"$pollFnSym\"",
+        )
+        val moduleAsm = asmLines.joinToString("\n") { line ->
+            val escaped = line.replace("\\", "\\\\").replace("\"", "\\22")
+            "module asm \"$escaped\""
+        }
+        val body = listOf(declares.joinToString("\n"), used, moduleAsm, b.render())
+            .filter { it.isNotEmpty() }
+            .joinToString("\n\n")
+        return "target triple = \"mos-c64\"\n\n" + body
+    }
+
     /** Whether [file]'s module defines a user `main` under the mangled prefix. */
     private fun declaresMain(file: CompiledFile): Boolean =
         file.moduleIr.lineSequence().any {
             it.startsWith("define ") && it.contains("\"${file.mangledPrefix}.main\"")
+        }
+
+    private fun declaresFunction(file: CompiledFile, suffix: String): Boolean =
+        file.moduleIr.lineSequence().any {
+            it.startsWith("define ") && it.contains("\"${file.mangledPrefix}.$suffix\"")
+        }
+
+    private fun declaresGlobal(file: CompiledFile, name: String): Boolean =
+        file.moduleIr.lineSequence().any {
+            it.startsWith("@\"${file.mangledPrefix}.$name\" = ")
         }
 
     /**
