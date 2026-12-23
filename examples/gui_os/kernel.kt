@@ -2,8 +2,8 @@
 //
 // Boots into no-KERNAL ($01 = $35) VIC Bank 3 320x200 hires mode with
 // 48 MHz Ultimate 64 turbo, spawns the 50 Hz hardware-cursor Input Driver
-// and Display Server (REU Bank 5), then opens the primary "Volumes" browser
-// (FILES, REU Bank 10) on the airy cyan desktop alongside clickable app icons.
+// and Display Server (REU Bank 5), then opens the Hello showcase app (HELLO,
+// REU Bank 15 fallback) on the airy cyan desktop alongside clickable app icons.
 
 package demo.gui_os
 
@@ -11,21 +11,22 @@ import c64.vic.*
 import wolin.gui.*
 import wolin.os.*
 
-private var fnFiles: ubyte[6] = a"FILES"
+private var fnHello: ubyte[6] = a"HELLO"
+private const val HELLO_APP_BANK: ubyte = 15
 private var kernalLastDev: ubyte^0x00ba
 
 private fun bootAppsTask(arg: uword) {
     guiIecInit()
     var launched: bool = false
     if (guiIecAnyDevice()) {
-        val tid: ubyte = osLoadGuiProcessFromIec(guiBootDevice, addrOf(fnFiles), 5, 2)
+        val tid: ubyte = osLoadGuiProcessFromIec(guiBootDevice, addrOf(fnHello), 5, 2)
         if (tid != TASK_NONE) {
             launched = true
         }
     }
     if (!launched) {
-        // Launch pre-packed "Volumes" browser from REU Bank 10.
-        osLoadProcessFromReu(10, 2)
+        // Launch pre-packed "Hello" showcase app from REU Bank 15.
+        osLoadProcessFromReu(HELLO_APP_BANK, 2)
     }
     osTaskExit()
 }
@@ -50,7 +51,7 @@ fun main() {
 
         // Priority 6 resident 50 Hz input + hardware sprite cursor driver
         osSpawn(guiInputTask, 0, 6)
-        // Priority 1 one-shot launcher opening the initial Volumes window
+        // Priority 1 one-shot launcher opening the initial Hello window
         osSpawn(bootAppsTask, 0, 1)
         osStart()
     }

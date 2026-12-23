@@ -1,5 +1,6 @@
 package wolin.gui
 
+import c64.reu.*
 import wolin.os.*
 
 // Display Server & Window Manager loop running as a standalone `--os-gui-proc`
@@ -20,6 +21,7 @@ const val TM_MAX_TASKS: ubyte = 16
 @section(".bss") internal var guiServerReady: bool = false
 @section(".bss") private var guiSwallowSpaceUp: bool = false
 @section(".bss") private var guiSysAppTid: ubyte[3]
+private var guiTitleCmp: ubyte[24]^0xff98
 
 private const val GUI_OVL_SYSAPP: ubyte = 2
 
@@ -35,20 +37,48 @@ private const val SYS_APP_OFF: ubyte[3] = [0, 5, 10]
 private const val SYS_APP_LEN: ubyte[3] = [5, 5, 3]
 @section(".ovl2")
 private const val SYS_APP_BANK: ubyte[3] = [GUI_FILES_APP_BANK, GUI_TASKS_APP_BANK, GUI_WEB_APP_BANK]
+// Window titles used to locate an already-running core app regardless of which
+// REU bank it was loaded into. Packed ASCII: "Volumes", "Task Manager", "Web".
+@section(".ovl2")
+private const val SYS_APP_TITLES: ubyte[22] = [
+    0x56, 0x6f, 0x6c, 0x75, 0x6d, 0x65, 0x73, // "Volumes" (0, 7)
+    0x54, 0x61, 0x73, 0x6b, 0x20, 0x4d, 0x61, 0x6e, 0x61, 0x67, 0x65, 0x72, // "Task Manager" (7, 12)
+    0x57, 0x65, 0x62 // "Web" (19, 3)
+]
+@section(".ovl2")
+private const val SYS_APP_TITLE_OFF: ubyte[3] = [0, 7, 19]
+@section(".ovl2")
+private const val SYS_APP_TITLE_LEN: ubyte[3] = [7, 12, 3]
 
 // --- App activation helpers (used by Desktop Icons and Wolin -> Task Info; Overlay 2) --
 
+// Locate an existing window whose title matches the packed title table entry.
+// Avoids matching process banks: dynamically loaded apps can land in the same
+// REU bank number as a pre-packed core app (e.g. prefs in bank 11).
 @section(".ovl2")
-private fun guiFindAppTask(bank: ubyte): ubyte {
-    var t: ubyte = 0
-    while (t < TM_MAX_TASKS) {
-        val info: uword = sysGuiTaskInfo(t)
-        if ((info.lo & 0x0f) != 0 && info.hi == bank) {
-            return t
+private fun guiFindAppWindowByTitle(titleOff: ubyte, titleLen: ubyte): ubyte {
+    var w: ubyte = 0
+    while (w < GUI_MAX_WINDOWS) {
+        if (guiWinUsed[w] && guiWinTitleLen[w] == titleLen) {
+            guiReuXfer(
+                GUI_TITLE_TMP_ADDR, guiWinReuBank(w),
+                guiWinReuBase(w) + GUI_TITLE_REU_OFFSET,
+                titleLen.toUword(), ReuCommand.FETCH
+            )
+            var i: ubyte = 0
+            var match: bool = true
+            while (i < titleLen) {
+                if (guiTitleCmp[i] != SYS_APP_TITLES[titleOff + i]) {
+                    match = false
+                    break
+                }
+                i++
+            }
+            if (match) return w
         }
-        t++
+        w++
     }
-    return GUI_TASK_NONE
+    return GUI_WIN_NONE
 }
 
 @section(".ovl2")
@@ -77,14 +107,17 @@ private fun guiActivateSystemAppOvl(slot: ubyte) {
     } else {
         tid = GUI_TASK_NONE
     }
-    if (tid == GUI_TASK_NONE) {
-        tid = guiFindAppTask(bank)
-    }
     if (tid != GUI_TASK_NONE) {
         val wid: ubyte = guiFindAppWindow(tid)
         if (wid != GUI_WIN_NONE) {
             guiFocusWindow(wid)
+            return
         }
+    }
+    val existing: ubyte = guiFindAppWindowByTitle(SYS_APP_TITLE_OFF[slot], SYS_APP_TITLE_LEN[slot])
+    if (existing != GUI_WIN_NONE) {
+        guiSysAppTid[slot] = guiWinOwner[existing]
+        guiFocusWindow(existing)
         return
     }
     // 1. Instant launch from pre-packed REU bank (REU-only mode).

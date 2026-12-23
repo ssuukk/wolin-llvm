@@ -154,7 +154,7 @@ java -cp "$CP" pl.qus.wolin.driver.MainKt \
   "$STD/c64/reu.kt" \
   "$OUT_DIR/boot.kt"
 
-echo "Packing 1 MiB REU image gui_os.reu (Bank 0:\$8000=sysfont, \$9A00=KEYMAP_US, \$9D00=M1351, Bank 5=server, Banks 10..14=Files/Tasks/Web/Write/Prefs)..."
+echo "Packing 1 MiB REU image gui_os.reu (Bank 0:\$8000=sysfont, \$9A00=KEYMAP_US, \$9D00=M1351, Bank 5=server, Banks 10..14=Files/Tasks/Web/Write/Prefs, Bank 15=Hello)..."
 python3 - "$OUT_DIR" <<'PY'
 import sys, pathlib
 out = pathlib.Path(sys.argv[1])
@@ -172,6 +172,7 @@ for bank, name in [
     (12, "app_web.prg"),
     (13, "app_write.prg"),
     (14, "app_prefs.prg"),
+    (15, "app_hello.prg"),
 ]:
     data = (out / name).read_bytes()[2:]  # strip 2-byte $6000 PRG load header
     flags = data[3]

@@ -15,11 +15,11 @@ loading.
 | `keymap_*.prg` (`KEYMAP_US/PL/DE`) | REU Bank 0 (`$9A00`, 528 B) | Pluggable `WKM1` UTF-8 keyboard layouts (4 planes × 64 × UTF-16LE BMP: Normal, Shift, `C=`, `C=+Shift`), hot-swappable via `sysGuiInputCtrl` |
 | `drv_*.prg` (`M1351`, `MJOY2`, `MAMIGA`) | Slot `$5D00–$5FFF` (REU Bank 0 `$9D00`, ≤768 B) | Pluggable GEOS-style `WMD1` resident mouse/pointer drivers built with `--os-gui-drv` (1351+Joy2, Port 2 Joy, Amiga/ST quadrature) |
 | `gui_server.prg` | REU Bank 5 (`$6000–$BFFF` + `$C000+` overlays) | Display Server, 32-glyph REU UTF-8 font cache, zero-copy REU span compositor, 16px Classic Mac chrome + drop shadows, plus `.ovl0`–`.ovl3` REU code overlays for 2D draw-batch engine, 16px Top Menu Bar, desktop icons, and cell blit |
-| `app_hello.prg` (`HELLO`) | Disk / REU Bank 6 | Welcome & OS info window with multilingual UTF-8 greetings, U64 48 MHz turbo info, and window switcher tips |
+| `app_hello.prg` (`HELLO`) | Disk / REU Bank 15 | Welcome & OS info window opened on boot, with multilingual UTF-8 greetings, U64 48 MHz turbo info, and window switcher tips |
 | `app_clock.prg` (`CLOCK`) | Disk / REU Bank 7 | Live uptime clock with timeout-driven `Canvas` progress bar |
 | `app_notes.prg` (`NOTES`) | Disk / REU Bank 8 | Quick notepad with live `TextBox` keyboard input, cursor keys, and Backspace |
 | `app_calc.prg` (`CALC`) | Disk / REU Bank 9 | Classic Mac desk-accessory pocket calculator |
-| `app_files.prg` (`FILES`) | Disk / REU Bank 10 | Primary `"Volumes"` IEC/Meatloaf directory browser opened on boot (interactive Path/URL bar, `reu_buf.kt`-backed 240-entry scrollable list with 55-byte filenames, `NFO` skipping, `CD:`/`CD←`, IEC + REU app launcher) |
+| `app_files.prg` (`FILES`) | Disk / REU Bank 10 | `"Volumes"` IEC/Meatloaf directory browser (interactive Path/URL bar, `reu_buf.kt`-backed 240-entry scrollable list with 55-byte filenames, `NFO` skipping, `CD:`/`CD←`, IEC + REU app launcher) |
 | `app_tasks.prg` (`TASKS`) | Disk / REU Bank 11 | Standalone Task Manager & REU memory monitor (launched from `Wolin -> Task Info` or the `Tasks` icon) |
 | `app_web.prg` (`WEB`) | Disk / REU Bank 12 | Meatloaf `hq` HTML5 browser in native UTF-8 (`reu_buf.kt`-backed 16 KiB page buffer + 16-entry Back history + 250-line index, `.reu_rodata` menu blob + `.ovl0`–`.ovl3` overlays, 128 clickable underlined links with lazy `hq[N]@href` lookup, relative URL resolution, instant Reader/Full/Links views, GET search forms) |
 | `app_write.prg` (`WRITE`) | Disk / REU Bank 13 | Classic MacWrite-style word processor (`reu_buf.kt`-backed 10 KiB text + 10 KiB attributes + 2 KiB clipboard + 200-line REU index, `.reu_rodata` menu blob + `.ovl0`–`.ovl2` overlays, full UTF-8 typing/editing, proportional word wrap, Bold/Underline/Mono styles, Left/Center/Right paragraph alignment, selection/Cut/Copy/Paste, Find, and IEC/Meatloaf SEQ file Open & Save) |
@@ -63,10 +63,10 @@ examples/gui_os/meatloaf/
   KEYMAP_US   REU Bank 0 ($9A00) US WKM1 UTF-8 keyboard layout (plus KEYMAP_PL, KEYMAP_DE)
   M1351       Slot $5D00 (REU $9D00) 1351+Joy2 WMD1 mouse driver (plus MJOY2, MAMIGA)
   GUI_SERVER  display server / window manager (REU Bank 5)
-  HELLO       desktop app (REU Bank 6)
-  CLOCK       desktop app (REU Bank 7)
-  NOTES       desktop app (REU Bank 8)
-  CALC        desktop app (REU Bank 9)
+  HELLO       desktop app (REU Bank 15)
+  CLOCK       desktop app on-demand from disk
+  NOTES       desktop app on-demand from disk
+  CALC        desktop app on-demand from disk
   FILES       "Volumes" browser (REU Bank 10)
   TASKS       Task Manager & REU monitor (REU Bank 11)
   WEB         Meatloaf `hq` HTML5 browser with clickable links (REU Bank 12)

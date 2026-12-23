@@ -13,7 +13,7 @@ import wolin.os.*
 private const val WIN_COL: ubyte = 6
 private const val WIN_ROW: ubyte = 4
 private const val WIN_W_COLS: ubyte = 28
-private const val WIN_H_ROWS: ubyte = 16
+private const val WIN_H_ROWS: ubyte = 19
 
 private var win = GuiWindow()
 

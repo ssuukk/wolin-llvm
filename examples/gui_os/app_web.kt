@@ -36,7 +36,11 @@ private const val BACK_BTN_X: uword = 2
 private const val BACK_BTN_W: uword = 15
 private const val URL_BOX_X: uword = 19
 private const val URL_BOX_W: uword = 223
+private const val URL_BOX_W_FIND: uword = 197
 private const val URL_VIS_CHARS: ubyte = 38
+private const val URL_VIS_CHARS_FIND: ubyte = 32
+private const val FIND_BTN_X: uword = 217
+private const val FIND_BTN_W: uword = 24
 private const val GO_BTN_X: uword = 244
 
 private const val URL_MAX: ubyte = 127
@@ -464,11 +468,13 @@ private fun drawUrlBar(var b: DrawBatch^) {
     b.box(BACK_BTN_X, 1, BACK_BTN_W, 13, if (histCount > 0) GuiBoxStyle.RAISED else GuiBoxStyle.SINGLE)
     drawStr(b, BACK_BTN_X + 5, 4, a"<", if (histCount > 0) FontStyle.BOLD else FontStyle.NORMAL)
 
+    val boxW: uword = if (hasSearchForm) URL_BOX_W_FIND else URL_BOX_W
+    val visChars: ubyte = if (hasSearchForm) URL_VIS_CHARS_FIND else URL_VIS_CHARS
     if (editMode != EDIT_NONE) {
-        b.box(URL_BOX_X, 1, URL_BOX_W, 13, GuiBoxStyle.SUNKEN)
-        var start: ubyte = if (editPos > URL_VIS_CHARS) editPos - URL_VIS_CHARS else 0
+        b.box(URL_BOX_X, 1, boxW, 13, GuiBoxStyle.SUNKEN)
+        var start: ubyte = if (editPos > visChars) editPos - visChars else 0
         var visLen: ubyte = editLen - start
-        if (visLen > URL_VIS_CHARS) visLen = URL_VIS_CHARS
+        if (visLen > visChars) visLen = visChars
         // Build cursor-injected slice in runBuf (eliminates 347 B textWithCursorSlice!)
         var p: ubyte = 0
         var i: ubyte = 0
@@ -480,13 +486,22 @@ private fun drawUrlBar(var b: DrawBatch^) {
         if (editPos >= start + visLen) { runBuf[p] = a'_'; p++ }
         b.textBytes(URL_BOX_X + 3, 4, runBuf, 0, p, FontStyle.NORMAL)
     } else {
-        b.box(URL_BOX_X, 1, URL_BOX_W, 13, GuiBoxStyle.SINGLE)
-        var visLen: ubyte = if (urlLen > URL_VIS_CHARS) URL_VIS_CHARS else urlLen
-        if (visLen > 0) {
-            b.textBytes(URL_BOX_X + 3, 4, urlBuf, 0, visLen, FontStyle.NORMAL)
+        b.box(URL_BOX_X, 1, boxW, 13, GuiBoxStyle.SINGLE)
+        if (urlLen > visChars) {
+            val tailChars: ubyte = visChars - 3
+            val start: ubyte = urlLen - tailChars
+            drawStr(b, URL_BOX_X + 3, 4, a"...", FontStyle.NORMAL)
+            b.textBytes(URL_BOX_X + 3 + 9, 4, urlBuf, start, tailChars, FontStyle.NORMAL)
+        } else if (urlLen > 0) {
+            b.textBytes(URL_BOX_X + 3, 4, urlBuf, 0, urlLen, FontStyle.NORMAL)
         } else {
             drawStr(b, URL_BOX_X + 3, 4, a"http://...", FontStyle.NORMAL)
         }
+    }
+
+    if (hasSearchForm) {
+        b.box(FIND_BTN_X, 1, FIND_BTN_W, 13, GuiBoxStyle.RAISED)
+        drawStr(b, FIND_BTN_X + 3, 4, a"Find", FontStyle.NORMAL)
     }
 
     b.box(GO_BTN_X, 1, 26, 13, GuiBoxStyle.RAISED)
@@ -1440,6 +1455,7 @@ private noinline fun handleEvent(ev: GuiEvent^) {
         if (ev.y < 15) {
             if (ev.x < URL_BOX_X) goBack()
             else if (ev.x >= GO_BTN_X) { if (editMode != EDIT_NONE) submitEditor() else fetchCurrentUrl() }
+            else if (hasSearchForm && ev.x >= FIND_BTN_X) { if (editMode == EDIT_NONE) enterEditSearch() }
             else if (editMode == EDIT_NONE) enterEditUrl()
             return
         }
