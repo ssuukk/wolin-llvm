@@ -56,8 +56,8 @@ the scheduler's preemption resolves contention.
 
 ### Display consumers
 
-- `menubar.kt` shows `HH:MM` when valid, otherwise the existing uptime
-  `MM:SS`; it refreshes only when the 5-byte buffer changes.
+- `menubar.kt` always shows wall time `HH:MM` (`00:00` until synced);
+  it refreshes only when the 5-byte buffer changes.
 - `app_clock.kt` shows `YYYY-MM-DD` and `HH:MM:SS` when valid, otherwise the
   existing uptime display.
 

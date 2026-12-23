@@ -4,7 +4,7 @@ import c64.reu.*
 import c64.vic.*
 import wolin.os.*
 
-// 16px (Rows 0..1, y = 0..15) Top Menu Bar with right-aligned live uptime clock
+// 16px (Rows 0..1, y = 0..15) Top Menu Bar with right-aligned wall clock
 // and server-driven dropdown menus (starting at Row 2).
 //
 // Each window stores its registered menu definition (up to 256 bytes) inside
@@ -68,10 +68,8 @@ internal var guiActiveMenuBuf: ubyte[256]^0xc580
 @section(".bss") internal var guiDropItemOffs: ubyte[12]
 @section(".bss") internal var guiDropItemLens: ubyte[12]
 
-// Right-aligned live uptime clock state (MM:SS, refreshed once per second).
+// Right-aligned wall clock state (HH:MM, refreshed once per second).
 @section(".bss") internal var guiClockLastTick: uword = 0
-@section(".bss") internal var guiClockSecs: ubyte = 0
-@section(".bss") internal var guiClockMins: ubyte = 0
 @section(".bss") private var guiClockBuf: ubyte[5]
 
 // Last selected system menu item (0 if none).
@@ -92,8 +90,12 @@ fun guiMenuInit() {
     guiDropItemCount = 0
     guiLastSysMenuAction = 0
     guiClockLastTick = sysTicks()
-    guiClockSecs = 0
-    guiClockMins = 0
+    guiClockYear = 0
+    guiClockMonth = 1
+    guiClockDay = 1
+    guiClockHour = 0
+    guiClockMinute = 0
+    guiClockSecond = 0
     guiClockLock = 0
     guiClockValid = 0
     guiClockBuf[0] = 0x30
@@ -104,28 +106,20 @@ fun guiMenuInit() {
     guiMenuRebuildBarLayout()
 }
 
-// Advance the menu-bar clock once per second (50 ticks): wall time HH:MM when
-// synced, otherwise uptime MM:SS. Refresh only the rightmost 6 menu-bar cells
-// (cols 34..39, rows 0..1) when the 5-character string actually changes.
+// Advance the menu-bar wall clock once per second (50 ticks) and always show
+// HH:MM. Until TIMESYNC sets the wall clock, HH:MM reads 00:00. Refresh only
+// the rightmost 6 menu-bar cells (cols 34..39, rows 0..1) when the string changes.
 noinline fun guiMenuClockTick() {
     if (!guiMenuBarEnabled) return
     val now: uword = sysTicks()
     if (now - guiClockLastTick < 50) return
     guiClockLastTick = now
-    guiClockSecs++
-    if (guiClockSecs >= 60) {
-        guiClockSecs = 0
-        guiClockMins++
-        if (guiClockMins >= 100) guiClockMins = 0
-    }
     var changed: bool = false
     if (guiClockTryLock()) {
         if (guiClockValid != 0) {
             guiClockTickSecond()
-            changed = formatClockPair(guiClockHour, guiClockMinute)
-        } else {
-            changed = formatClockPair(guiClockMins, guiClockSecs)
         }
+        changed = formatClockPair(guiClockHour, guiClockMinute)
         guiClockUnlock()
     }
     if (changed) {
@@ -483,7 +477,7 @@ private fun formatClockPair(a: ubyte, b: ubyte): bool {
 
 // Render one cell row (row = 0 or 1) of the 16px Top Menu Bar into guiRowBuf
 // and copy the visible dirty span [cStart..cStart+count-1] to live VIC Bank 3.
-// Kept resident so the 1 Hz uptime clock tick avoids overlay DMAs and `.ovl1`
+// Kept resident so the 1 Hz wall clock tick avoids overlay DMAs and `.ovl1`
 // has generous room for dropdown menus.
 noinline fun guiCompositeMenuBarSpan(row: ubyte, cStart: ubyte, count: ubyte) {
     guiRowZero(320)
@@ -528,7 +522,7 @@ noinline fun guiCompositeMenuBarSpan(row: ubyte, cStart: ubyte, count: ubyte) {
         addrOf(WIN_MENU_TITLE), 0, 3, winStyle, gStart, gEnd
     )
 
-    // Right-aligned wall clock "HH:MM" or uptime "MM:SS" at x = 284.
+    // Right-aligned wall clock "HH:MM" at x = 284.
     guiDrawUtf8SliceAddrToRow(
         GUI_ROW_BUF_ADDR, GUI_WIDTH, 284, dstY0,
         addrOf(guiClockBuf), 0, 5, FontStyle.NORMAL, gStart, gEnd

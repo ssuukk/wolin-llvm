@@ -129,6 +129,8 @@ wolinc [options] <file.kt>...
       --all-ram               link with the full $0800..$FFFF RAM map (banking out ROMs via $01)
       --os                    link with the REU multitasking OS map (enables --stack-interp)
       --stack-interp          allocate string interpolation buffers on the soft stack
+      --file-section <file>=<section>
+                             place functions from <file> in <section> unless annotated
   -T, --linker-script <file>  link with a custom .ld script
 ```
 

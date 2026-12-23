@@ -69,6 +69,7 @@ import pl.qus.wolin.sema.arrayLength
 class ModuleEmitter(
     private val b: IrBuilder = IrBuilder(),
     private val stackInterp: Boolean = false,
+    private val defaultSection: String? = null,
 ) {
 
     /** The name of the file's init function, set by [emitFile]. */
@@ -152,7 +153,7 @@ class ModuleEmitter(
                 TypeMapper.irReturn(fn.retType ?: Types.unit),
                 params,
                 attributes = attributes,
-                section = fn.section,
+                section = fn.section ?: defaultSection,
             )
             val sharedSelfPair = if (fn.isSharedTraitDefault) {
                 params.first() to params.last()
@@ -203,7 +204,7 @@ class ModuleEmitter(
                     retTy,
                     params,
                     attributes = functionAttributes(fn),
-                    section = fn.section,
+                    section = fn.section ?: defaultSection,
                 )
                 stmt.startFunction(
                     mangledPrefix, params, program.globals, fn, program.visibleGlobals, self,

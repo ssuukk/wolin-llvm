@@ -393,7 +393,7 @@ enum GuiIecOp {
     WRITE = 3,  // returns lo = IecStatus (writes guiSysBatchBuf[0..len-1] with EOI)
     EXEC = 4,      // returns lo = spawned tid (0xFF on err), hi = (iecErr << 4) | (loadErr & 0x0F)
     PROBE = 5,     // returns lo = 1 if any IEC device present, else 0
-    BOOT_PATH = 6  // copies boot URL/dir from REU Bank 0:$9980 to $0300 ($0640 if flags&0x80), returns lo = len
+    BOOT_PATH = 6  // copies boot URL/dir from REU Bank 0:$7F80 to $0300 ($0640 if flags&0x80), returns lo = len
 }
 
 fun sysGuiIec^0x0960(opDevChan: uword^CPU.AX, len: ubyte^CPU.Y): uword^CPU.AX

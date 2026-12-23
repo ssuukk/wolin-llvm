@@ -19,7 +19,7 @@ import c64.reu.*
 
 private const val LOAD_BASE: uword = 0x6000
 private const val KERNEL_COPY_BYTES: uword = 0x5800
-private const val BOOT_PATH_REU_OFF: uword = 0x9980
+private const val BOOT_PATH_REU_OFF: uword = 0x7F80
 
 private var fnFont: ubyte[8] = a"SYSFONT"
 private var fnKeymap: ubyte[10] = a"KEYMAP_US"
@@ -203,7 +203,7 @@ private fun checkReu(): ubyte {
 // Probes `X?` first and ONLY sends `UTF8:1` if the drive answers `09,...`
 // (Meatloaf/SD2IEC), because a real 1541 treats `UT...` as `U4` (RAM jump)!
 private fun enableUtf8Mode() {
-    // Clear any stale boot path in REU Bank 0:$9980 from a previous session.
+    // Clear any stale boot path in REU Bank 0:$7F80 from a previous session.
     bootPathBuf[0] = 0
     swapOut(addrOf(bootPathBuf), udword(0, BOOT_PATH_REU_OFF), 1)
 
@@ -232,7 +232,7 @@ private fun enableUtf8Mode() {
     kClrchn()
 
     // Query boot URL/directory via SD2IEC/Meatloaf `PWD` and stash it in REU
-    // Bank 0:$9980 so system apps can always be loaded on demand even if the
+    // Bank 0:$7F80 so system apps can always be loaded on demand even if the
     // user later navigates the boot drive to another directory or URL.
     kSetlfs(15, bootDev, 15)
     kSetnam(3, addrOf(cmdPwd))

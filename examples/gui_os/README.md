@@ -23,12 +23,31 @@ loading.
 | `app_launcher.prg` (`LAUNCHER`) | Disk / REU Bank 9 | Icon-grid application launcher: 3x3 24x16 icon tiles fetched from REU Bank 0, keyboard/mouse selection, double-click/Enter launch via REU bank or IEC EXEC, also listed under Files `/Apps` |
 | `app_tasks.prg` (`TASKS`) | Disk / REU Bank 11 | Standalone Task Manager & REU memory monitor (launched from `Wolin -> Task Info` or the `Tasks` icon) |
 | `app_web.prg` (`WEB`) | Disk / REU Bank 12 | Meatloaf `hq` HTML5 browser in native UTF-8 (`reu_buf.kt`-backed 16 KiB page buffer + 16-entry Back history + 250-line index, `.reu_rodata` menu blob + `.ovl0`–`.ovl3` overlays, 128 clickable underlined links with lazy `hq[N]@href` lookup, relative URL resolution, instant Reader/Full/Links views, GET search forms) |
-| `app_write.prg` (`WRITE`) | Disk / REU Bank 13 | Classic MacWrite-style word processor (`reu_buf.kt`-backed 10 KiB text + 10 KiB attributes + 2 KiB clipboard + 200-line REU index, `.reu_rodata` menu blob + `.ovl0`–`.ovl2` overlays, full UTF-8 typing/editing, proportional word wrap, Bold/Underline/Mono styles, Left/Center/Right paragraph alignment, selection/Cut/Copy/Paste, Find, and IEC/Meatloaf SEQ file Open & Save) |
+| `app_write.prg` (`WRITE`) | Disk / REU Bank 13 | Classic MacWrite-style word processor (`reu_buf.kt`-backed 10 KiB text + 10 KiB attributes + 2 KiB clipboard + 200-line REU index, `.reu_rodata` menu blob + `.ovl6`–`.ovl7` overlays, full UTF-8 typing/editing, proportional word wrap, Bold/Underline/Mono styles, Left/Center/Right paragraph alignment, selection/Cut/Copy/Paste, Find, and IEC/Meatloaf SEQ file Open & Save via modal file requester with device 8..30 selection; requester shares `iec_dir.kt` with Files via `--file-section iec_dir.kt=.ovl6`) |
 | `app_prefs.prg` (`PREFS`) | Disk / REU Bank 14 | Input Preferences app: shows active `WKM1` keyboard layout and `WMD1` mouse driver, hot-swaps layouts (`US`, `PL`, `DE`) and drivers (`1351`, `JOY2`, `AMIGA`) at runtime, plus a live UTF-8 test `TextBox` |
 | `app_timesync.prg` (`TIMESYNC`) | Disk (headless) | Fire-and-forget clock sync: probes Meatloaf `X?`, runs `T-RI`, writes the shared OS wall clock/date, exits and frees its REU bank |
 | `app_bootrun.prg` (`START`) | Disk (headless) | Boot-time script runner: reads `STARTUP` from the boot path, executes one filename or URL per line via IEC EXEC, then exits; falls back to `HELLO` when the script is missing/empty |
 | `STARTUP` | Disk (SEQ) | Startup command script loaded by `START`. Blank lines and `#`/`;` comments are ignored; each remaining line is a boot-path-relative filename or a URL (`scheme://...`) |
 | `boot.prg` (`BOOT`) | Disk `meatloaf/BOOT` | BASIC V2 / KERNAL `LOAD` bootstrap: loads `SYSFONT`, `KEYMAP_US`, `M1351`, `GUI_SERVER`, and `KERNEL`, then jumps to `$0980` |
+
+## REU Bank 0 layout
+
+Bank 0 is OS-owned and single-use per range. Keep these ranges disjoint; in
+particular the boot path scratch must stay below the font at `$8000`:
+
+```text
+$0100-$20FF  reu_heap BAM (32 pages)
+$7F80-$7FDF  boot path scratch (96 B; BOOT writes PWD URL/dir here,
+             guiIecOpBootPath / sysGuiIec BOOT_PATH reads it)
+$8000-$99AF  SYSFONT payload: WFN1 font + 9 icons at $9800-$99AF
+$9A00-$9C0F  KEYMAP_* WKM1 keyboard map (528 B)
+$9D00-$9FFF  M1351/MJOY2/MAMIGA WMD1 mouse driver slot (<=768 B)
+```
+
+`ReuBank0LayoutTest` checks the actual asset files, `boot.kt`, `iec_io.kt`, and
+`build.sh` against this map. `ReuBank0BootPathRunTest` loads real `SYSFONT`,
+`KEYMAP_US`, and `M1351` into Bank 0 and verifies the boot URL is not
+overwritten. Update both the map and the tests when changing Bank 0 assets.
 
 ## Large Buffers & Code Overlays in `.wproc` Apps (`reu_buf.kt`, `overlay.kt`)
 
@@ -46,7 +65,11 @@ private, auto-reclaimed REU RAM per app):
   (loaded into `procBank:$C000+` and paged on demand into `$B000–$BFFF` via
   `procOvlEnter`/`procOvlLeave`). `reu_buf.kt` automatically reserves
   `$C000..$C000+reuExtSize` so runtime allocations never overlap static tables
-  or overlays. See [Multitasking OS Reference](../../reference/Multitasking%20OS.md).
+  or overlays. Shared source files can be placed in an overlay per app with
+  `--file-section <file>=<section>` — for example Write compiles
+  `iec_dir.kt` into `.ovl6` so `file_req.kt` reuses the directory parser and
+  CD helpers without growing resident memory. See
+  [Multitasking OS Reference](../../reference/Multitasking%20OS.md).
 
 ## Character Encoding: UTF-8 Everywhere
 
@@ -112,7 +135,7 @@ window and exits immediately after syncing, releasing its task slot and REU
 bank. It requires a Meatloaf drive (`X?` replies `09,...`) and uses `T-RI`
 local ISO time. The shared wall clock/date lives in resident page-2 RAM
 (`$02E4-$02EC`); the display server advances it once per second. The menu
-bar shows `HH:MM` once synced (otherwise uptime `MM:SS`), and the `CLOCK`
+bar always shows wall time `HH:MM` (`00:00` until synced), and the `CLOCK`
 app shows `YYYY-MM-DD` and `HH:MM:SS` from the synced clock.
 
 ## Build & Run in VICE

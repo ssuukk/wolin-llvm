@@ -353,7 +353,13 @@ $FFFA-$FFFF  Hardware NMI / RESET / IRQ ($FFFE = __osTickIrqHw)
 GUI REU bank layout (window `winId` `0..11`, 12 windows max):
 
 ```text
-Bank 0       scratch + reu_heap BAM + WFN1 sysfont ($8000) + icons ($9800)
+Bank 0       OS-owned layout (single owner per range; no overlaps):
+               $0100-$20FF  reu_heap BAM (32 pages)
+               $7F80-$7FDF  boot path scratch (96 B; PWD URL/dir written by BOOT,
+                            read via guiIecOpBootPath / sysGuiIec BOOT_PATH)
+               $8000-$99AF  SYSFONT payload: WFN1 font + 9 icons at $9800-$99AF
+               $9A00-$9C0F  WKM1 keyboard map (528 B; KEYMAP_US/PL/DE)
+               $9D00-$9FFF  WMD1 mouse driver slot (<=768 B; M1351/MJOY2/MAMIGA)
 Bank 1       16 x 4 KiB task context slots
 Banks 2..4   12 x 16 KiB window surfaces:
                bank = 2 + (winId >> 2), base = (winId & 3) << 14
@@ -368,6 +374,13 @@ Banks 6+     user GUI .wproc apps (64 KiB bank per app):
                +$C000..+$FF7F  (16,256 B)  optional static REU ext (.reu_rodata + .ovl0-.ovl7)
                                            followed by private REU buffer Region B
 ```
+
+Bank 0 is a fixed, single-owner map. Asset payloads must never overlap the
+boot path scratch at `$7F80-$7FDF`; the heap BAM ends at `$20FF` and SYSFONT
+starts at `$8000`. Any change to an asset size or Bank 0 address must keep the
+ranges above disjoint. `ReuBank0LayoutTest` guards the overlap and production
+constants, and `ReuBank0BootPathRunTest` loads real `SYSFONT`, `KEYMAP_US`, and
+`M1351` into Bank 0 and verifies the boot URL survives.
 
 #### Large App Buffers in Process REU (`stdlib/wolin/gui/client/reu_buf.kt`)
 
@@ -420,10 +433,16 @@ in the process's own REU bank (`+$C000..+$FF7F`, 16,256 B combined):
   `procBank:$C000+` so `addrOf(TBL)` is its exact 16-bit REU offset within
   `procReuBank`; read it on demand via `procReuRead(addrOf(TBL), dstAddr, len)`
   (never index it directly from C64 RAM, where `$C000` is VIC screen memory).
-- **Code overlays (`.ovl0`–`.ovl7`):** Tag cold functions and overlay-private
+  - **Code overlays (`.ovl0`–`.ovl7`):** Tag cold functions and overlay-private
   `const val` tables with `@section(".ovlN")` (`N` = `0..7`). The compiler
   automatically marks `@section` functions `noinline` so LTO never pulls them
   into resident `.text`.
+  - **Per-file default section (`--file-section <file>=<section>`):** Place
+    every function from one source file in a section without editing shared
+    library source. Example: `app_write` compiles `wolin/gui/client/iec_dir.kt`
+    with `--file-section iec_dir.kt=.ovl6`, so both the file browser and the
+    file requester use the same parser/CD library while Write keeps the code in
+    its `.ovl6` overlay.
   - All 8 overlays share the 4 KiB C64 RAM window at `__ovl_win_base` (default
     `$B000–$BFFF`, overridable via `--defsym __ovl_win_base_param=...`), using
     distinct 24-bit LLD `MEMORY` origins (`__ovl_win_base + 0x010000` ..

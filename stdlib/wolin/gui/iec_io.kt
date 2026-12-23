@@ -74,7 +74,7 @@ private noinline fun guiIecDispatchSyscall(opDev: ubyte, chan: ubyte, len: ubyte
     } else if (op == GuiIecOp.BOOT_PATH) {
         val dst: uword = if ((len & 0x80) != 0) 0x0640 else 0x0300
         osLock()
-        swapIn(dst, udword(0, 0x9980), 96)
+        swapIn(dst, udword(0, 0x7F80), 96)
         osUnlock()
         var p: ubyte[96]^dst
         var n: ubyte = 0

@@ -148,15 +148,16 @@ private noinline fun launchSelected() {
     }
     setStatusWithLabel(a"Loading ", idx)
     redraw()
-    val tOff: ubyte = idx * 5
+    val tOff: ubyte = APP_LBL_OFF[idx]
+    val tlen: ubyte = APP_LBL_LEN[idx]
     sysGuiBatchLock()
     val blen: ubyte = guiIecOpBootPath(0)
     var k: ubyte = 0
-    while (k < 5) {
+    while (k < tlen) {
         guiSysBatchBuf[(blen + k).toUword()] = APP_TARGETS[(tOff + k).toUword()]
         k++
     }
-    val res: uword = guiIecOpExec(bootDevice, 2, blen + 5)
+    val res: uword = guiIecOpExec(bootDevice, 2, blen + tlen)
     sysGuiBatchUnlock()
     val tid: ubyte = res.lo
     val loadErr: ubyte = res.hi & 0x0f
@@ -245,9 +246,10 @@ fun main() {
                 } else {
                     selected = hit
                     lastClickIdx = hit
-                    lastClickTick = now
                     showSelected()
                     redraw()
+                    // Second click can queue while redraw runs; stamp after it.
+                    lastClickTick = sysTicks()
                 }
             }
         }

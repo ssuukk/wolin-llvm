@@ -39,7 +39,7 @@ private const val ICON_FILE: ubyte = 4
 // --- App state ---
 
 var win = GuiWindow()
-var scrollBar = ScrollBar(x = 222, y = 15, h = 98, total = 4, visible = VISIBLE_ROWS, scrollPos = 0)
+var scrollBar = ScrollBar(x = 222, y = 15, h = 100, total = 4, visible = VISIBLE_ROWS, scrollPos = 0)
 var sb = StatusBar(x = 1, y = STATUS_Y, w = WIN_W_PX - 2, maxChars = 34)
 
 @section(".bss") var currentView: ubyte = 0

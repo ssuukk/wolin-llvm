@@ -48,11 +48,13 @@ private const val FNAME_BOX_X: uword = 110
 private const val FNAME_BOX_W: uword = 142
 private const val PROMPT_VIS_CHARS: ubyte = 21
 
-// Inline top-bar prompt modes
+// Inline top-bar prompt mode (Find only; Open/Save use the modal requester)
 private const val PROMPT_NONE: ubyte = 0
-private const val PROMPT_OPEN: ubyte = 1
-private const val PROMPT_SAVE: ubyte = 2
-private const val PROMPT_FIND: ubyte = 3
+private const val PROMPT_FIND: ubyte = 1
+private const val REQ_PANEL_X: uword = 10
+private const val REQ_PANEL_Y: ubyte = 8
+private const val REQ_PANEL_W: uword = 236
+private const val REQ_PANEL_H: ubyte = 144
 
 private const val FNAME_MAX: ubyte = 40
 private const val FIND_MAX: ubyte = 30
@@ -445,6 +447,52 @@ private noinline fun doSaveFile(nameBuf: ubyte[], nameLen: ubyte) {
     doSaveFileOvl(nameBuf, nameLen)
 }
 
+// --- Modal IEC file requester (library in ovl6/ovl7) ---
+
+private noinline fun beginFileReq(mode: ubyte) {
+    promptMode = PROMPT_NONE
+    clearStatusMsg()
+    fileReqBegin(
+        mode, iecDevice, fnameBuf, fnameLen,
+        REQ_PANEL_X, REQ_PANEL_Y, REQ_PANEL_W, REQ_PANEL_H
+    )
+    redraw()
+}
+
+private noinline fun finishFileReq(res: ubyte) {
+    if (res == FILE_REQ_ACCEPT) {
+        val dev: ubyte = fileReqDevice()
+        if (dev != iecDevice) {
+            iecDevice = dev
+            iecUtf8Probed = false
+            iecUtf8Mode = false
+        }
+        val mode: ubyte = fileReqMode()
+        val n: ubyte = fileReqCopyName(promptBuf, FNAME_MAX)
+        fileReqEnd()
+        if (n > 0) {
+            if (mode == FILE_REQ_OPEN) doOpenFile(promptBuf, n)
+            else doSaveFile(promptBuf, n)
+        } else {
+            redraw()
+        }
+    } else if (res == FILE_REQ_CANCEL) {
+        fileReqEnd()
+        clearStatusMsg()
+        redraw()
+    } else if (res == FILE_REQ_CHANGED) {
+        redraw()
+    }
+}
+
+private noinline fun handleFileReqKey(cp: uword, mods: ubyte) {
+    finishFileReq(fileReqKey(cp, mods))
+}
+
+private noinline fun handleFileReqMouse(mx: uword, my: ubyte) {
+    finishFileReq(fileReqMouse(mx, my))
+}
+
 // --- Rendering (Overlay 2: stays cached in $B000 while typing/scrolling!) ---
 
 @section(".ovl2")
@@ -474,10 +522,7 @@ private fun drawToolbar(var b: DrawBatch^) {
 
     if (promptMode != PROMPT_NONE) {
         b.box(FNAME_BOX_X, 1, FNAME_BOX_W, 13, GuiBoxStyle.SUNKEN)
-        var p: ubyte = 0
-        if (promptMode == PROMPT_OPEN) p = setBufStr(runBuf, a"O:", 60)
-        else if (promptMode == PROMPT_SAVE) p = setBufStr(runBuf, a"S:", 60)
-        else p = setBufStr(runBuf, a"F:", 60)
+        var p: ubyte = setBufStr(runBuf, a"F:", 60)
         var start: ubyte = if (promptPos > PROMPT_VIS_CHARS) promptPos - PROMPT_VIS_CHARS else 0
         var visLen: ubyte = promptLen - start
         if (visLen > PROMPT_VIS_CHARS) visLen = PROMPT_VIS_CHARS
@@ -622,6 +667,7 @@ private fun redrawOvl() {
         }
         scrollBar(SB_X, SB_Y, SB_H, tdocLineCount, VISIBLE_LINES, scrollPos)
         drawStatusBar(this, curLine)
+        if (fileReqActive()) fileReqDraw(this)
     }
 }
 
@@ -634,23 +680,14 @@ private noinline fun redraw() {
 // --- Inline Prompt Handling & Menu/Clipboard Actions (Overlay 1) ---
 
 @section(".ovl1")
-private fun beginPromptOvl(mode: ubyte) {
-    promptMode = mode
+private fun beginPromptOvl() {
+    promptMode = PROMPT_FIND
     var i: ubyte = 0
-    if (mode == PROMPT_OPEN || mode == PROMPT_SAVE) {
-        while (i < fnameLen && i < FNAME_MAX) {
-            promptBuf[i] = fnameBuf[i]
-            i++
-        }
-        if (mode == PROMPT_OPEN) setStatusMsg(a"Open file: Return=Go, Esc=Cancel")
-        else setStatusMsg(a"Save file: Return=Go, Esc=Cancel")
-    } else {
-        while (i < findLen && i < FIND_MAX) {
-            promptBuf[i] = findBuf[i]
-            i++
-        }
-        setStatusMsg(a"Find text: Return=Go, Esc=Cancel")
+    while (i < findLen && i < FIND_MAX) {
+        promptBuf[i] = findBuf[i]
+        i++
     }
+    setStatusMsg(a"Find text: Return=Go, Esc=Cancel")
     promptBuf[i] = 0
     promptLen = i
     promptPos = i
@@ -659,33 +696,26 @@ private fun beginPromptOvl(mode: ubyte) {
 
 @section(".ovl1")
 private fun submitPromptOvl() {
-    val mode: ubyte = promptMode
     promptMode = PROMPT_NONE
     if (promptLen == 0) {
         clearStatusMsg()
         redraw()
         return
     }
-    if (mode == PROMPT_OPEN) {
-        doOpenFile(promptBuf, promptLen)
-    } else if (mode == PROMPT_SAVE) {
-        doSaveFile(promptBuf, promptLen)
-    } else if (mode == PROMPT_FIND) {
-        var i: ubyte = 0
-        while (i < promptLen && i < FIND_MAX) {
-            findBuf[i] = promptBuf[i]
-            i++
-        }
-        findBuf[i] = 0
-        findLen = i
-        if (tdocFindNext(findBuf, findLen)) {
-            ensureCursorVisible()
-            setStatusMsg(a"Found (F5=Next)")
-        } else {
-            setStatusMsg(a"Not found")
-        }
-        redraw()
+    var i: ubyte = 0
+    while (i < promptLen && i < FIND_MAX) {
+        findBuf[i] = promptBuf[i]
+        i++
     }
+    findBuf[i] = 0
+    findLen = i
+    if (tdocFindNext(findBuf, findLen)) {
+        ensureCursorVisible()
+        setStatusMsg(a"Found (F5=Next)")
+    } else {
+        setStatusMsg(a"Not found")
+    }
+    redraw()
 }
 
 @section(".ovl1")
@@ -723,7 +753,7 @@ private fun handlePromptKeyOvl(cp: uword): bool {
         promptBuf[promptLen] = 0
         return true
     }
-    val maxCap: ubyte = if (promptMode == PROMPT_FIND) FIND_MAX else FNAME_MAX
+    val maxCap: ubyte = FIND_MAX
     if (ch >= 0x20 && ch <= 0x7e && promptLen < maxCap) {
         var i: ubyte = promptLen
         while (i > promptPos) {
@@ -756,7 +786,7 @@ private fun actionSaveOvl() {
     if (hasSavedName && fnameLen > 0) {
         doSaveFile(fnameBuf, fnameLen)
     } else {
-        beginPromptOvl(PROMPT_SAVE)
+        beginFileReq(FILE_REQ_SAVE)
     }
 }
 
@@ -788,7 +818,7 @@ private fun actionPasteOvl() {
 @section(".ovl1")
 private fun actionFindNextOvl() {
     if (findLen == 0) {
-        beginPromptOvl(PROMPT_FIND)
+        beginPromptOvl()
         return
     }
     if (tdocFindNext(findBuf, findLen)) {
@@ -804,14 +834,14 @@ private fun actionFindNextOvl() {
 private fun handleMenuOvl(id: ubyte) {
     clearStatusMsg()
     if (id == 1) { actionNewOvl(); return }
-    if (id == 2) { beginPromptOvl(PROMPT_OPEN); return }
+    if (id == 2) { beginFileReq(FILE_REQ_OPEN); return }
     if (id == 3) { actionSaveOvl(); return }
-    if (id == 4) { beginPromptOvl(PROMPT_SAVE); return }
+    if (id == 4) { beginFileReq(FILE_REQ_SAVE); return }
     if (id == 5) { win.close(); return }
     if (id == 11) { actionCutOvl(); return }
     if (id == 12) { actionCopyOvl(); return }
     if (id == 13) { actionPasteOvl(); return }
-    if (id == 14) { beginPromptOvl(PROMPT_FIND); return }
+    if (id == 14) { beginPromptOvl(); return }
 
     if (id == 10) {
         tdocToggleMark()
@@ -839,10 +869,10 @@ private fun handleMenuOvl(id: ubyte) {
     redraw()
 }
 
-private noinline fun beginPrompt(mode: ubyte) {
+private noinline fun beginPrompt() {
     val prev: ubyte = procOvlEnter(OVL_CMD)
     defer { procOvlLeave(prev) }
-    beginPromptOvl(mode)
+    beginPromptOvl()
 }
 
 private noinline fun handlePromptKey(cp: uword): bool {
@@ -949,7 +979,7 @@ private noinline fun handleMouse(mx: uword, my: ubyte, mods: ubyte) {
         else if (mx >= BTN_LEFT_X && mx < BTN_LEFT_X + BTN_W) handleMenu(24)
         else if (mx >= BTN_CTR_X && mx < BTN_CTR_X + BTN_W) handleMenu(25)
         else if (mx >= BTN_RIGHT_X && mx < BTN_RIGHT_X + BTN_W) handleMenu(26)
-        else if (mx >= FNAME_BOX_X && promptMode == PROMPT_NONE) beginPrompt(PROMPT_SAVE)
+        else if (mx >= FNAME_BOX_X && promptMode == PROMPT_NONE) beginFileReq(FILE_REQ_SAVE)
         return
     }
 
@@ -1049,6 +1079,9 @@ fun main() {
     win.eventLoop {
         if (isClose()) {
             win.close()
+        } else if (fileReqActive()) {
+            if (isKeyDown()) handleFileReqKey(this.param, this.mods)
+            else if (isMouseDown()) handleFileReqMouse(this.x, this.y)
         } else if (this.type == GuiEventType.MENU_ACTION) {
             handleMenu(this.y)
         } else if (isKeyDown()) {

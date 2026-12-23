@@ -1061,4 +1061,96 @@ class GuiIecLoadRunTest {
         assertEquals("F060", String(mem, 24, 4, Charsets.UTF_8))
         assertEquals("F119", String(mem, 32, 4, Charsets.UTF_8))
     }
+
+    @Test fun `iec_dir supports bounded capacity and a synthetic parent entry in REU`() {
+        val dir = Files.createTempDirectory("wolinc-gui-iec-dir-cap-parent")
+        val stdlib = Path.of("stdlib")
+        val stream = buildBasicDirStream(
+            listOf(
+                0 to toShiftedPetscii(" \"TEST DISK\"        "),
+                1 to toShiftedPetscii(" \"A\" PRG"),
+                2 to toShiftedPetscii(" \"B\" PRG"),
+                3 to toShiftedPetscii(" \"C\" PRG"),
+                4 to toShiftedPetscii(" \"D\" PRG"),
+                5 to toShiftedPetscii(" \"E\" PRG"),
+            ),
+        )
+        val streamLiteral = stream.joinToString(", ") { "0x%02x".format(it.toInt() and 0xff) }
+        val src = dir.resolve("capacity_parent_test.kt")
+        src.writeText(
+            """
+            package test.iec_dir_capacity_parent
+            import wolin.gui.*
+
+            var out: ubyte[64]^0x0400
+
+            private const val STREAM_LEN: uword = ${stream.size}
+            private val streamData: ubyte[uword, ${stream.size}] = [$streamLiteral]
+            @section(".bss") private var chunk: ubyte[7]
+            @section(".bss") private var tmp: ubyte[16]
+
+            fun main() {
+                // Capacity 4 includes the synthetic parent row, so 3 files fit.
+                iecDirParserReset(4, true)
+                var off: uword = 0
+                while (off < STREAM_LEN) {
+                    var n: ubyte = 0
+                    while (n < 7 && off < STREAM_LEN) {
+                        chunk[n] = streamData[off]
+                        n++
+                        off++
+                    }
+                    if (!iecDirParserFeed(chunk, n)) break
+                }
+                out[0] = iecDirCount
+                out[1] = iecEntryKind(0)
+                out[2] = iecEntryNameLen(0)
+                out[3] = iecEntryKind(1)
+                out[4] = iecEntryKind(3)
+                out[5] = iecDirTotalSeen.lo
+                out[6] = iecEntryKind(4) // out of range -> FILE (4)
+                val pn: ubyte = iecEntryNameToAscii(0, tmp, 8)
+                out[7] = pn
+                out[8] = tmp[0]
+                out[9] = tmp[1]
+                out[10] = iecEntryNameToAscii(1, tmp, 8)
+                out[11] = tmp[0]
+                out[12] = iecEntryNameToAscii(3, tmp, 8)
+                out[13] = tmp[0]
+                out[63] = 0x66
+                while (true) {}
+            }
+            """.trimIndent(),
+        )
+
+        val prg = dir.resolve("capacity_parent_test.prg")
+        val rc = runCli(
+            listOf(
+                "-o", prg.toString(),
+                stdlib.resolve("c64/reu.kt").toString(),
+                stdlib.resolve("wolin/os/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/client/reu_buf.kt").toString(),
+                stdlib.resolve("wolin/gui/client/iec_dir.kt").toString(),
+                src.toString(),
+            ),
+        )
+        assertEquals(0, rc, "failed to compile bounded capacity parser test")
+        val mem = ViceRunner().run(prg, 0x0400, 0x043F, 4_000L, listOf("-autostartprgmode", "1", "-reu", "-reusize", "512"))
+        val dump = mem.map { it.toInt() and 0xff }
+        assertEquals(0x66, dump[63], "capacity/parent sentinel missing; dump=$dump")
+        assertEquals(4, dump[0], "capacity 4 should hold parent + 3 entries; dump=$dump")
+        assertEquals(0, dump[1], "slot 0 is the synthetic PARENT entry; dump=$dump")
+        assertEquals(2, dump[2], "parent name length is 2; dump=$dump")
+        assertEquals(3, dump[3], "slot 1 is the first PRG; dump=$dump")
+        assertEquals(3, dump[4], "slot 3 is the third PRG; dump=$dump")
+        assertEquals(5, dump[5], "totalSeen still counts all 5 files; dump=$dump")
+        assertEquals(4, dump[6], "out-of-range entry returns FILE kind; dump=$dump")
+        assertEquals(2, dump[7], "parent name conversion length is 2; dump=$dump")
+        assertEquals('.'.code, dump[8], "parent name byte 0; dump=$dump")
+        assertEquals('.'.code, dump[9], "parent name byte 1; dump=$dump")
+        assertEquals(1, dump[10], "first file name length is 1; dump=$dump")
+        assertEquals('A'.code, dump[11], "first file name is A; dump=$dump")
+        assertEquals('C'.code, dump[13], "third file name is C; dump=$dump")
+    }
 }

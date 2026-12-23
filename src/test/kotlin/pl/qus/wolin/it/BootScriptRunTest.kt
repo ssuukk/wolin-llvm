@@ -130,7 +130,7 @@ class BootScriptRunTest {
                 guiIecInit()
                 guiBootDevice = 8
                 osLock()
-                swapOut(addrOf(pathZero), udword(0, 0x9980), 2)
+                swapOut(addrOf(pathZero), udword(0, 0x7F80), 2)
                 osUnlock()
                 val tid: ubyte = osLoadGuiProcessFromIec(8, addrOf(fnStart), 5, 2)
                 report[0] = tid

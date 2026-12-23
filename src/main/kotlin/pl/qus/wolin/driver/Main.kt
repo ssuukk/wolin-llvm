@@ -30,6 +30,8 @@ wolinc [options] <file.kt>...
       --os-gui-proc       link a GUI OS process/server image (.wproc) at ${'$'}6000
       --os-gui-drv        link a 768-byte resident GUI mouse driver (WMD1) at ${'$'}5D00
       --stack-interp      allocate string interpolation buffers on the soft stack
+      --file-section <file>=<section>
+                          place functions from <file> in <section> unless annotated
   -T, --linker-script <f> use a custom linker script
       --rust-archive <f>  link a Rust archive into the program (repeatable)
       --rust-map <file>   symbol map: '<wolin symbol> = <rust symbol>' per line
@@ -63,6 +65,8 @@ private data class Options(
     val stackInterp: Boolean = false,
     /** Custom linker script path. */
     val linkerScript: Path? = null,
+    /** Default linker section for functions from a given source file. */
+    val fileSections: Map<String, String> = emptyMap(),
 )
 
 /**
@@ -107,6 +111,7 @@ private fun parseArgs(args: List<String>): Options? {
     var stackInterp = false
     var linkerScript: Path? = null
     var rustMap: Path? = null
+    val fileSections = mutableMapOf<String, String>()
     var i = 0
     while (i < args.size) {
         val arg = args[i]
@@ -131,6 +136,14 @@ private fun parseArgs(args: List<String>): Options? {
                 rustArchives.add(Path.of(args[i]))
             }
             "--rust-map" -> { if (i + 1 >= args.size) return null; i++; rustMap = Path.of(args[i]) }
+            "--file-section" -> {
+                if (i + 1 >= args.size) return null
+                i++
+                val spec = args[i]
+                val eq = spec.lastIndexOf('=')
+                if (eq <= 0 || eq == spec.length - 1) return null
+                fileSections[spec.substring(0, eq)] = spec.substring(eq + 1)
+            }
             else -> {
                 if (arg.startsWith("-")) return null
                 inputs.add(Path.of(arg))
@@ -143,6 +156,7 @@ private fun parseArgs(args: List<String>): Options? {
         hires, allRam, os, osGuiKernel, osGuiProc, osGuiDrv,
         stackInterp || os || osGuiKernel || osGuiProc || osGuiDrv,
         linkerScript,
+        fileSections,
     )
 }
 
@@ -190,6 +204,7 @@ private fun run(opts: Options): Int {
         opts.inputs, output, sdk, workDir, opts.rustArchives, opts.rustMap,
         opts.hires, opts.allRam, opts.linkerScript, opts.os, opts.stackInterp,
         opts.osGuiKernel, opts.osGuiProc, opts.osGuiDrv,
+        opts.fileSections,
     )
     if (llFiles == null) {
         workDir.deleteRecursively()
@@ -229,9 +244,10 @@ internal fun compileToPrgFile(
     osGuiKernel: Boolean = false,
     osGuiProc: Boolean = false,
     osGuiDrv: Boolean = false,
+    fileSections: Map<String, String> = emptyMap(),
 ): List<Path>? {
     val optSize = osGuiKernel || osGuiProc || osGuiDrv
-    val compiled = compileFiles(inputs, stackInterp, optSize) ?: return null
+    val compiled = compileFiles(inputs, stackInterp, optSize, fileSections) ?: return null
     val llFiles = try {
         writeIrFiles(compiled, workDir, osGuiDrv)
     } catch (e: IllegalStateException) {
@@ -363,6 +379,7 @@ private fun compileFiles(
     inputs: List<Path>,
     stackInterp: Boolean = false,
     optSize: Boolean = false,
+    fileSections: Map<String, String> = emptyMap(),
 ): List<CompiledFile>? {
     val sources = mutableListOf<SourceFile>()
     for (input in inputs) {
@@ -381,7 +398,7 @@ private fun compileFiles(
         System.err.println("error: $msg")
         return null
     }
-    return emitFiles(program, stackInterp, optSize)
+    return emitFiles(program, stackInterp, optSize, fileSections)
 }
 
 /**
@@ -391,13 +408,19 @@ private fun emitFiles(
     program: Ast.Program,
     stackInterp: Boolean = false,
     optSize: Boolean = false,
+    fileSections: Map<String, String> = emptyMap(),
 ): List<CompiledFile>? {
     val compiled = mutableListOf<CompiledFile>()
     val fnAttrs = if (optSize) listOf("optsize", "minsize") else emptyList()
     for (scope in program.files) {
+        val defaultSection = fileSections.entries.firstOrNull {
+            it.key == scope.fileName ||
+                Path.of(it.key).fileName.toString() == scope.fileName
+        }?.value
         val moduleEmitter = ModuleEmitter(
             b = pl.qus.wolin.ir.IrBuilder(fnAttrs),
             stackInterp = stackInterp,
+            defaultSection = defaultSection,
         )
         val moduleIr = moduleEmitter.emitFile(
             Ast.Program(

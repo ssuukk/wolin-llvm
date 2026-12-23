@@ -244,7 +244,7 @@ impl ScrollBar : Widget {
 // --- StatusBar ---
 //
 // Bottom status strip: 1px rule at `y`, text at `x+7, y+3`, and a 6-dot
-// diagonal resize grip at `y+11`. The app owns the display text via `buf` /
+// diagonal resize grip at `y+10`. The app owns the display text via `buf` /
 // `len`; `maxChars` caps visible bytes to keep text clear of the grip.
 
 struct StatusBar {
@@ -267,7 +267,7 @@ impl StatusBar : Widget {
         }
         // Classic 3-dot diagonal resize grip anchored to the strip.
         val gx: uword = this.x + this.w - 3
-        val gy: ubyte = this.y + 11
+        val gy: ubyte = this.y + 10
         b.fillRect(gx, gy, 1, 1, GuiDrawMode.SET)
         b.fillRect(gx - 2, gy, 1, 1, GuiDrawMode.SET)
         b.fillRect(gx - 4, gy, 1, 1, GuiDrawMode.SET)

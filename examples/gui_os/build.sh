@@ -165,6 +165,7 @@ java -cp "$CP" pl.qus.wolin.driver.MainKt \
 echo "Building app_write.prg (--os-gui-proc + wolin.gui reu_buf + overlay + batch + text_doc)..."
 java -cp "$CP" pl.qus.wolin.driver.MainKt \
   --os-gui-proc \
+  --file-section iec_dir.kt=.ovl6 \
   -o "$OUT_DIR/app_write.prg" \
   "$STD/c64/reu.kt" \
   "$STD/wolin/os/syscalls.kt" \
@@ -174,6 +175,8 @@ java -cp "$CP" pl.qus.wolin.driver.MainKt \
   "$STD/wolin/gui/client/batch.kt" \
   "$STD/wolin/gui/client/widget.kt" \
   "$STD/wolin/gui/client/controls.kt" \
+  "$STD/wolin/gui/client/iec_dir.kt" \
+  "$STD/wolin/gui/client/file_req.kt" \
   "$STD/wolin/gui/client/text_doc.kt" \
   "$OUT_DIR/app_write.kt"
 

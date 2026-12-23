@@ -15,16 +15,29 @@ package wolin.gui
 //   - Skips Meatloaf non-standard `NFO` header lines automatically.
 //   - Extracts disk/volume header text and `BLOCKS FREE` footer counts.
 //   - Sends CBM DOS / SD2IEC / Meatloaf `CD:<path>` and `CD←` commands via ch 15.
+//   - `iecDirLoad(device, maxEntries, includeParent)` lets the file requester
+//     reuse the same parser with a smaller REU table and a synthetic `..` row.
+//
+// Apps with tight resident budgets can compile this file into an overlay with
+// `--file-section iec_dir.kt=.ovl6` (app_write does this; see file_req.kt).
+// Keep overlay code calls inside the same overlay or go via resident wrappers.
 
 const val IEC_DIR_MAX_ENTRIES: ubyte = 240
 const val IEC_ENTRY_STRIDE: ubyte = 64  // 56 B raw name (55+NUL) + len + kind + blocks(2) + type(4)
 const val IEC_NAME_MAX: ubyte = 55
 
-private const val REC_OFF_NAMELEN: ubyte = 56
-private const val REC_OFF_KIND: ubyte = 57
-private const val REC_OFF_BLK_LO: ubyte = 58
-private const val REC_OFF_BLK_HI: ubyte = 59
-private const val REC_OFF_TYPE: ubyte = 60
+// Record layout shared by callers that read `iecDirTable` directly from an
+// overlay (the file requester renders rows without crossing overlay windows).
+const val IEC_REC_OFF_NAMELEN: ubyte = 56
+const val IEC_REC_OFF_KIND: ubyte = 57
+const val IEC_REC_OFF_BLK_LO: ubyte = 58
+const val IEC_REC_OFF_BLK_HI: ubyte = 59
+const val IEC_REC_OFF_TYPE: ubyte = 60
+private const val REC_OFF_NAMELEN: ubyte = IEC_REC_OFF_NAMELEN
+private const val REC_OFF_KIND: ubyte = IEC_REC_OFF_KIND
+private const val REC_OFF_BLK_LO: ubyte = IEC_REC_OFF_BLK_LO
+private const val REC_OFF_BLK_HI: ubyte = IEC_REC_OFF_BLK_HI
+private const val REC_OFF_TYPE: ubyte = IEC_REC_OFF_TYPE
 
 enum IecEntryKind {
     PARENT = 0,
@@ -101,6 +114,7 @@ private const val PARSE_BLK_HI: ubyte = 5
 private const val PARSE_LINE: ubyte = 6
 private const val PARSE_DONE: ubyte = 7
 
+@section(".bss") private var pCapacity: ubyte
 @section(".bss") private var pState: ubyte = 0
 @section(".bss") private var pNextLo: ubyte = 0
 @section(".bss") private var pBlkLo: ubyte = 0
@@ -215,8 +229,11 @@ private noinline fun classifyType(tLen: ubyte, t0: ubyte, t1: ubyte, t2: ubyte):
 
 // --- Streaming BASIC V2 directory parser ---
 
-noinline fun iecDirParserReset() {
-    iecDirTable.ensureAlloc(IEC_DIR_MAX_ENTRIES, IEC_ENTRY_STRIDE)
+noinline fun iecDirParserReset(
+    maxEntries: ubyte = IEC_DIR_MAX_ENTRIES,
+    includeParent: bool = false
+) {
+    iecDirTable.ensureAlloc(maxEntries, IEC_ENTRY_STRIDE)
     iecCachedIdx = 0xff
     iecDirCount = 0
     iecDirTotalSeen = 0
@@ -224,12 +241,26 @@ noinline fun iecDirParserReset() {
     iecDirHasFreeBlocks = false
     iecDirHeaderLen = 0
     iecDirHeader[0] = 0
+    pCapacity = maxEntries
     pState = PARSE_HDR_LO
     pNextLo = 0
     pBlkLo = 0
     pBlocks = 0
     pLineIdx = 0
     pLineLen = 0
+    if (includeParent && maxEntries > 0) {
+        var z: ubyte = 0
+        while (z < IEC_ENTRY_STRIDE) {
+            iecEntryBuf[z] = 0
+            z++
+        }
+        iecEntryBuf[0] = a'.'
+        iecEntryBuf[1] = a'.'
+        iecEntryBuf[REC_OFF_NAMELEN] = 2
+        iecEntryBuf[REC_OFF_KIND] = IecEntryKind.PARENT
+        iecDirTable.writeSlot(0, iecEntryBuf, IEC_ENTRY_STRIDE)
+        iecDirCount = 1
+    }
 }
 
 private noinline fun parseCompleteLine() {
@@ -360,7 +391,7 @@ private noinline fun parseCompleteLine() {
     if (nameLen == 0) return
 
     iecDirTotalSeen++
-    if (iecDirCount >= IEC_DIR_MAX_ENTRIES) return
+    if (iecDirCount >= pCapacity) return
 
     val idx: ubyte = iecDirCount
     if (nameLen > IEC_NAME_MAX) nameLen = IEC_NAME_MAX
@@ -572,9 +603,13 @@ noinline fun iecCdAsciiPath(device: ubyte, asciiBuf: ubyte[], asciiLen: ubyte): 
 
 // Open `"$"` on IEC [device] (channel 0), stream & parse the directory listing,
 // and close channel 0. Returns 0 on success or `IecStatus` error code.
-noinline fun iecDirLoad(device: ubyte): ubyte {
+noinline fun iecDirLoad(
+    device: ubyte,
+    maxEntries: ubyte = IEC_DIR_MAX_ENTRIES,
+    includeParent: bool = false
+): ubyte {
     iecEnsureUtf8Probed(device)
-    iecDirParserReset()
+    iecDirParserReset(maxEntries, includeParent)
     sysGuiBatchLock()
     guiSysBatchBuf[0] = IEC_CMD_DIR[0]
     val openErr: ubyte = guiIecOpOpen(device, 0, 1)
