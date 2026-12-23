@@ -30,7 +30,10 @@ private var cmdProbeX: ubyte[3] = a"X?"
 private var cmdUtf8On: ubyte[7] = a"UTF8:1"
 private var cmdPwd: ubyte[4] = a"PWD"
 private var bootPathBuf: ubyte[96]
-private var errMsg: ubyte[12] = a"LOAD ERROR!"
+private var errMsg: ubyte[16] = a"LOAD ERROR! ST "
+private var msgDrive: ubyte[8] = a"DRIVE: "
+private var msgNoDrive: ubyte[14] = a"NO RESPONSE"
+private var msgUpdate: ubyte[37] = a"YOU NEED TO UPDATE MEATLOAF FIRMWARE"
 private var msgTitle: ubyte[13] = a"WOLIN GUI OS"
 private var msgLoading: ubyte[9] = a"LOADING "
 private var msgDots: ubyte[5] = a"... "
@@ -44,7 +47,12 @@ private var msgDev: ubyte[10] = a"BOOT DEV "
 
 private var kernalLastDev: ubyte^0x00ba
 private var guiBootDevOut: ubyte^0x02d8
+private var vicBorderColor: ubyte^0xd020
+private var vicBackgroundColor: ubyte^0xd021
+private const val COLOR_LIGHT_BLUE: ubyte = 0x0e
 private var bootDev: ubyte = 8
+private var bootStep: ubyte = 0
+private const val LOAD_STEPS: ubyte = 5
 
 private fun kSetlfs^0xffba(lfn: ubyte^CPU.A, dev: ubyte^CPU.X, sa: ubyte^CPU.Y)
 private fun kSetnam^0xffbd(len: ubyte^CPU.A, name: uword^CPU.XY)
@@ -76,12 +84,57 @@ private fun printDec(v: ubyte) {
     chrout(0x30 + (v % 10))
 }
 
+private fun printDriveStatus() {
+    printz(msgDrive)
+    kSetlfs(15, bootDev, 15)
+    kSetnam(0, addrOf(cmdProbeX))
+    if (kOpen()) {
+        kClose(15)
+        printz(msgNoDrive)
+        chrout(13)
+        return
+    }
+    kChkin(15)
+    var n: ubyte = 0
+    var s0: ubyte = 0
+    var s1: ubyte = 0
+    while (n < 63) {
+        val ch: ubyte = kChrin()
+        val st: ubyte = kReadst()
+        if (ch == 13 || ch == 10 || ch == 0) break
+        if (n == 0) s0 = ch
+        if (n == 1) s1 = ch
+        chrout(ch)
+        n++
+        if (st != 0) break
+    }
+    kClrchn()
+    kClose(15)
+    chrout(13)
+    if (s0 == a'6' && s1 == a'2') {
+        printz(msgUpdate)
+        chrout(13)
+    }
+}
+
 private fun fail() {
+    val st: ubyte = kReadst()
+    chrout(13)
     printz(errMsg)
+    printDec(st)
+    chrout(13)
+    printDriveStatus()
     while (true) {}
 }
 
 private fun loading(name: ubyte[]) {
+    bootStep++
+    chrout(a'[')
+    printDec(bootStep)
+    chrout(a'/')
+    printDec(LOAD_STEPS)
+    chrout(a']')
+    chrout(32)
     printz(msgLoading)
     printz(name)
     printz(msgDots)
@@ -280,6 +333,9 @@ fun main() {
     val dev: ubyte = kernalLastDev
     bootDev = if (dev >= 8 && dev <= 30) dev else 8
 
+    vicBorderColor = COLOR_LIGHT_BLUE
+    vicBackgroundColor = COLOR_LIGHT_BLUE
+    chrout(5) // white current text color
     chrout(147) // clear screen
     printz(msgTitle)
     chrout(13)
