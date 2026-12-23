@@ -154,6 +154,8 @@ class GuiClientCompileTest {
                 stdlib.resolve("wolin/gui/client/reu_buf.kt").toString(),
                 stdlib.resolve("wolin/gui/client/overlay.kt").toString(),
                 stdlib.resolve("wolin/gui/client/batch.kt").toString(),
+                stdlib.resolve("wolin/gui/client/widget.kt").toString(),
+                stdlib.resolve("wolin/gui/client/controls.kt").toString(),
                 stdlib.resolve("wolin/gui/client/text_doc.kt").toString(),
                 Path.of("examples/gui_os/app_write.kt").toString(),
             ),
@@ -183,6 +185,8 @@ class GuiClientCompileTest {
                 stdlib.resolve("wolin/gui/client/reu_buf.kt").toString(),
                 stdlib.resolve("wolin/gui/client/overlay.kt").toString(),
                 stdlib.resolve("wolin/gui/client/batch.kt").toString(),
+                stdlib.resolve("wolin/gui/client/widget.kt").toString(),
+                stdlib.resolve("wolin/gui/client/controls.kt").toString(),
                 stdlib.resolve("wolin/gui/client/web_url.kt").toString(),
                 stdlib.resolve("wolin/gui/client/web_doc.kt").toString(),
                 Path.of("examples/gui_os/app_web.kt").toString(),
@@ -220,5 +224,110 @@ class GuiClientCompileTest {
         assertEquals(0, rc, "app_prefs.wproc should compile cleanly")
         val size = outPrg.readBytes().size
         assertTrue(size in 100 until 24576, "app_prefs.wproc should fit in 24 KiB window, got $size bytes")
+    }
+
+    @Test fun `StatusBar owns mutable display buffer and draws via textBytes`() {
+        val dir = Files.createTempDirectory("wolinc-statusbar-widget-test")
+        val stdlib = Path.of("stdlib")
+        val appSrc = dir.resolve("statusbar_demo.kt")
+        appSrc.writeText(
+            """
+            package demo.statusbar
+
+            import wolin.gui.*
+            import wolin.os.*
+
+            var win = GuiWindow()
+            var sb = StatusBar(x = 1, y = 115, w = 214, maxChars = 34)
+
+            fun main() {
+                sb.buf[0] = a'H'
+                sb.buf[1] = a'I'
+                sb.len = 2
+                win.open(col = 4, row = 2, wCols = 20, hRows = 17, title = a"Status")
+                win.draw {
+                    clear(win.fgBg)
+                    sb.draw(this)
+                }
+                sysExit()
+                while (true) {}
+            }
+            """.trimIndent(),
+        )
+        val outPrg = dir.resolve("statusbar_demo.prg")
+        val rc = runCli(
+            listOf(
+                "--os-gui-proc",
+                "-o", outPrg.toString(),
+                stdlib.resolve("wolin/os/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/client/batch.kt").toString(),
+                stdlib.resolve("wolin/gui/client/widget.kt").toString(),
+                stdlib.resolve("wolin/gui/client/controls.kt").toString(),
+                appSrc.toString(),
+            ),
+        )
+        assertEquals(0, rc, "buffer-backed StatusBar widget should compile cleanly")
+    }
+
+    @Test fun `DrawBatch blitCellsAt emits raw icon cells`() {
+        val dir = Files.createTempDirectory("wolinc-blit-cells-test")
+        val stdlib = Path.of("stdlib")
+        val appSrc = dir.resolve("blit_demo.kt")
+        appSrc.writeText(
+            """
+            package demo.blit
+
+            import wolin.gui.*
+            import wolin.os.*
+
+            var win = GuiWindow()
+            var iconBuf: ubyte[48]
+
+            fun main() {
+                win.open(col = 4, row = 2, wCols = 12, hRows = 8, title = a"Icons")
+                win.draw {
+                    clear(win.fgBg)
+                    blitCellsAt(3, 1, 3, 2, addrOf(iconBuf), 0)
+                }
+                sysExit()
+                while (true) {}
+            }
+            """.trimIndent(),
+        )
+        val outPrg = dir.resolve("blit_demo.prg")
+        val rc = runCli(
+            listOf(
+                "--os-gui-proc",
+                "-o", outPrg.toString(),
+                stdlib.resolve("wolin/os/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/client/batch.kt").toString(),
+                appSrc.toString(),
+            ),
+        )
+        assertEquals(0, rc, "DrawBatch.blitCellsAt should compile cleanly")
+    }
+
+    @Test fun `app_launcher compiles as an icon-grid launcher`() {
+        val dir = Files.createTempDirectory("wolinc-launcher-test")
+        val stdlib = Path.of("stdlib")
+        val outPrg = dir.resolve("app_launcher.prg")
+        val rc = runCli(
+            listOf(
+                "--os-gui-proc",
+                "-o", outPrg.toString(),
+                stdlib.resolve("c64/reu.kt").toString(),
+                stdlib.resolve("wolin/os/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/client/batch.kt").toString(),
+                stdlib.resolve("wolin/gui/client/widget.kt").toString(),
+                stdlib.resolve("wolin/gui/client/controls.kt").toString(),
+                Path.of("examples/gui_os/app_launcher.kt").toString(),
+            ),
+        )
+        assertEquals(0, rc, "app_launcher.wproc should compile cleanly")
+        val size = outPrg.readBytes().size
+        assertTrue(size in 100 until 24576, "launcher should fit in 24 KiB window, got $size bytes")
     }
 }

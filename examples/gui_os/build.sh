@@ -120,8 +120,33 @@ java -cp "$CP" pl.qus.wolin.driver.MainKt \
   "$STD/wolin/gui/client/controls.kt" \
   "$STD/wolin/gui/client/iec_dir.kt" \
   "$OUT_DIR/app_files.kt"
+echo "Building app_launcher.prg (--os-gui-proc + wolin.gui batch/widget/controls)..."
+java -cp "$CP" pl.qus.wolin.driver.MainKt \
+  --os-gui-proc \
+  -o "$OUT_DIR/app_launcher.prg" \
+  "$STD/c64/reu.kt" \
+  "$STD/wolin/os/syscalls.kt" \
+  "$STD/wolin/gui/syscalls.kt" \
+  "$STD/wolin/gui/client/batch.kt" \
+  "$STD/wolin/gui/client/widget.kt" \
+  "$STD/wolin/gui/client/controls.kt" \
+  "$OUT_DIR/app_launcher.kt"
 build_app app_tasks
 build_app app_prefs
+
+build_headless() {
+  NAME="$1"
+  echo "Building ${NAME}.prg (--os-gui-proc, headless syscalls only)..."
+  java -cp "$CP" pl.qus.wolin.driver.MainKt \
+    --os-gui-proc \
+    -o "$OUT_DIR/${NAME}.prg" \
+    "$STD/wolin/os/syscalls.kt" \
+    "$STD/wolin/gui/syscalls.kt" \
+    "$OUT_DIR/${NAME}.kt"
+}
+
+build_headless app_timesync
+build_headless app_bootrun
 echo "Building app_web.prg (--os-gui-proc + wolin.gui reu_buf + overlay + batch + web_url + web_doc)..."
 java -cp "$CP" pl.qus.wolin.driver.MainKt \
   --os-gui-proc \
@@ -132,6 +157,8 @@ java -cp "$CP" pl.qus.wolin.driver.MainKt \
   "$STD/wolin/gui/client/reu_buf.kt" \
   "$STD/wolin/gui/client/overlay.kt" \
   "$STD/wolin/gui/client/batch.kt" \
+  "$STD/wolin/gui/client/widget.kt" \
+  "$STD/wolin/gui/client/controls.kt" \
   "$STD/wolin/gui/client/web_url.kt" \
   "$STD/wolin/gui/client/web_doc.kt" \
   "$OUT_DIR/app_web.kt"
@@ -145,6 +172,8 @@ java -cp "$CP" pl.qus.wolin.driver.MainKt \
   "$STD/wolin/gui/client/reu_buf.kt" \
   "$STD/wolin/gui/client/overlay.kt" \
   "$STD/wolin/gui/client/batch.kt" \
+  "$STD/wolin/gui/client/widget.kt" \
+  "$STD/wolin/gui/client/controls.kt" \
   "$STD/wolin/gui/client/text_doc.kt" \
   "$OUT_DIR/app_write.kt"
 
@@ -154,7 +183,7 @@ java -cp "$CP" pl.qus.wolin.driver.MainKt \
   "$STD/c64/reu.kt" \
   "$OUT_DIR/boot.kt"
 
-echo "Packing 1 MiB REU image gui_os.reu (Bank 0:\$8000=sysfont, \$9A00=KEYMAP_US, \$9D00=M1351, Bank 5=server, Banks 10..14=Files/Tasks/Web/Write/Prefs, Bank 15=Hello)..."
+echo "Packing 1 MiB REU image gui_os.reu (Bank 0:\$8000=sysfont, \$9A00=KEYMAP_US, \$9D00=M1351, Bank 5=server, Bank 9=Launcher, Banks 10..14=Files/Tasks/Web/Write/Prefs, Bank 15=Hello)..."
 python3 - "$OUT_DIR" <<'PY'
 import sys, pathlib
 out = pathlib.Path(sys.argv[1])
@@ -167,6 +196,7 @@ drv = (out / "drv_1351.prg").read_bytes()[2:]  # strip 2-byte $5D00 PRG load hea
 reu[0x9D00:0x9D00 + len(drv)] = drv
 for bank, name in [
     (5, "gui_server.prg"),
+    (9, "app_launcher.prg"),
     (10, "app_files.prg"),
     (11, "app_tasks.prg"),
     (12, "app_web.prg"),
@@ -198,6 +228,7 @@ if [ -n "$C1541" ]; then
   "$C1541" -format "wolin gui,01" d64 "$OUT_DIR/disk.d64" \
     -attach "$OUT_DIR/disk.d64" \
     -write "$OUT_DIR/app_files.prg" "files,p" \
+    -write "$OUT_DIR/app_launcher.prg" "launcher,p" \
     -write "$OUT_DIR/app_hello.prg" "hello,p" \
     -write "$OUT_DIR/app_clock.prg" "clock,p" \
     -write "$OUT_DIR/app_notes.prg" "notes,p" \
@@ -206,6 +237,9 @@ if [ -n "$C1541" ]; then
     -write "$OUT_DIR/app_prefs.prg" "prefs,p" \
     -write "$OUT_DIR/app_web.prg" "web,p" \
     -write "$OUT_DIR/app_write.prg" "write,p" \
+    -write "$OUT_DIR/app_bootrun.prg" "start,p" \
+    -write "$OUT_DIR/app_timesync.prg" "timesync,p" \
+    -write "$OUT_DIR/STARTUP" "startup,s" \
     -write "$OUT_DIR/keymap_us.prg" "keymap_us,p" \
     -write "$OUT_DIR/keymap_pl.prg" "keymap_pl,p" \
     -write "$OUT_DIR/keymap_de.prg" "keymap_de,p" \
@@ -235,10 +269,14 @@ if [ -n "$C1541" ]; then
     -write "$OUT_DIR/app_notes.prg" "notes,p" \
     -write "$OUT_DIR/app_calc.prg" "calc,p" \
     -write "$OUT_DIR/app_files.prg" "files,p" \
+    -write "$OUT_DIR/app_launcher.prg" "launcher,p" \
     -write "$OUT_DIR/app_tasks.prg" "tasks,p" \
     -write "$OUT_DIR/app_prefs.prg" "prefs,p" \
     -write "$OUT_DIR/app_web.prg" "web,p" \
-    -write "$OUT_DIR/app_write.prg" "write,p" >/dev/null
+    -write "$OUT_DIR/app_write.prg" "write,p" \
+    -write "$OUT_DIR/app_bootrun.prg" "start,p" \
+    -write "$OUT_DIR/app_timesync.prg" "timesync,p" \
+    -write "$OUT_DIR/STARTUP" "startup,s" >/dev/null
   echo "Wrote $OUT_DIR/meatloaf.d81"
 fi
 
@@ -262,11 +300,15 @@ cp "$OUT_DIR/app_clock.prg" "$DEPLOY_DIR/CLOCK"
 cp "$OUT_DIR/app_notes.prg" "$DEPLOY_DIR/NOTES"
 cp "$OUT_DIR/app_calc.prg" "$DEPLOY_DIR/CALC"
 cp "$OUT_DIR/app_files.prg" "$DEPLOY_DIR/FILES"
+cp "$OUT_DIR/app_launcher.prg" "$DEPLOY_DIR/LAUNCHER"
 cp "$OUT_DIR/app_tasks.prg" "$DEPLOY_DIR/TASKS"
 cp "$OUT_DIR/app_prefs.prg" "$DEPLOY_DIR/PREFS"
 cp "$OUT_DIR/app_web.prg" "$DEPLOY_DIR/WEB"
 cp "$OUT_DIR/app_write.prg" "$DEPLOY_DIR/WRITE"
-echo "Wrote $DEPLOY_DIR (BOOT, KERNEL, SYSFONT, GUI_SERVER, KEYMAP_*, M1351/MJOY2/MAMIGA, apps)"
+cp "$OUT_DIR/app_bootrun.prg" "$DEPLOY_DIR/START"
+cp "$OUT_DIR/app_timesync.prg" "$DEPLOY_DIR/TIMESYNC"
+cp "$OUT_DIR/STARTUP" "$DEPLOY_DIR/STARTUP"
+echo "Wrote $DEPLOY_DIR (BOOT, KERNEL, SYSFONT, GUI_SERVER, KEYMAP_*, M1351/MJOY2/MAMIGA, apps, START, TIMESYNC, STARTUP)"
 
 echo ""
 echo "Standalone from device 8 (Meatloaf / 1541): copy meatloaf/* to one directory and from BASIC run:"

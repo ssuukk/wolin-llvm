@@ -232,6 +232,35 @@ impl DrawBatch {
         this.pos = p
     }
 
+    // Blit a grid of raw 8x8 bitmap cells from [bufAddr]+[startOff] using the
+    // server's BLIT_CELLS opcode. `col`/`row` are client cells; bytes are in
+    // row-major cell order (wCols*8 bytes per cell row).
+    noinline fun blitCellsAt(
+        col: ubyte,
+        row: ubyte,
+        wCols: ubyte,
+        hRows: ubyte,
+        bufAddr: uword,
+        startOff: uword
+    ) {
+        val bytes: uword = (wCols.toUword() * hRows.toUword()) shl 3
+        if (!this.ensureSpace(5 + bytes)) return
+        var p: uword = this.pos
+        guiSysBatchBuf[p] = GuiDrawOp.BLIT_CELLS; p++
+        guiSysBatchBuf[p] = col; p++
+        guiSysBatchBuf[p] = row; p++
+        guiSysBatchBuf[p] = wCols; p++
+        guiSysBatchBuf[p] = hRows; p++
+        var src: ubyte[uword]^bufAddr
+        var i: uword = 0
+        while (i < bytes) {
+            guiSysBatchBuf[p] = src[startOff + i]
+            p++
+            i++
+        }
+        this.pos = p
+    }
+
     fun flush(): bool {
         if (this.winId == GUI_WIN_NONE || this.pos == 0) return false
         val len: uword = this.pos

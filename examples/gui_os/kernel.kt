@@ -2,8 +2,8 @@
 //
 // Boots into no-KERNAL ($01 = $35) VIC Bank 3 320x200 hires mode with
 // 48 MHz Ultimate 64 turbo, spawns the 50 Hz hardware-cursor Input Driver
-// and Display Server (REU Bank 5), then opens the Hello showcase app (HELLO,
-// REU Bank 15 fallback) on the airy cyan desktop alongside clickable app icons.
+// and Display Server (REU Bank 5), then launches the startup script runner
+// (START, REU Bank 15 HELLO fallback) on the airy cyan desktop.
 
 package demo.gui_os
 
@@ -11,7 +11,7 @@ import c64.vic.*
 import wolin.gui.*
 import wolin.os.*
 
-private var fnHello: ubyte[6] = a"HELLO"
+private var fnStart: ubyte[6] = a"START"
 private const val HELLO_APP_BANK: ubyte = 15
 private var kernalLastDev: ubyte^0x00ba
 
@@ -19,7 +19,7 @@ private fun bootAppsTask(arg: uword) {
     guiIecInit()
     var launched: bool = false
     if (guiIecAnyDevice()) {
-        val tid: ubyte = osLoadGuiProcessFromIec(guiBootDevice, addrOf(fnHello), 5, 2)
+        val tid: ubyte = osLoadGuiProcessFromIec(guiBootDevice, addrOf(fnStart), 5, 2)
         if (tid != TASK_NONE) {
             launched = true
         }

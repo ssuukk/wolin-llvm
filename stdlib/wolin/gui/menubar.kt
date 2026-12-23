@@ -94,11 +94,19 @@ fun guiMenuInit() {
     guiClockLastTick = sysTicks()
     guiClockSecs = 0
     guiClockMins = 0
+    guiClockLock = 0
+    guiClockValid = 0
+    guiClockBuf[0] = 0x30
+    guiClockBuf[1] = 0x30
+    guiClockBuf[2] = 0x3a
+    guiClockBuf[3] = 0x30
+    guiClockBuf[4] = 0x30
     guiMenuRebuildBarLayout()
 }
 
-// Advance the menu-bar uptime clock once per second (50 ticks) and refresh only
-// the rightmost 6 menu-bar cells (cols 34..39, rows 0..1).
+// Advance the menu-bar clock once per second (50 ticks): wall time HH:MM when
+// synced, otherwise uptime MM:SS. Refresh only the rightmost 6 menu-bar cells
+// (cols 34..39, rows 0..1) when the 5-character string actually changes.
 noinline fun guiMenuClockTick() {
     if (!guiMenuBarEnabled) return
     val now: uword = sysTicks()
@@ -110,8 +118,20 @@ noinline fun guiMenuClockTick() {
         guiClockMins++
         if (guiClockMins >= 100) guiClockMins = 0
     }
-    guiMarkDirtyRect(34, 0, 6, GUI_MENUBAR_ROWS)
-    guiCompositeDirty()
+    var changed: bool = false
+    if (guiClockTryLock()) {
+        if (guiClockValid != 0) {
+            guiClockTickSecond()
+            changed = formatClockPair(guiClockHour, guiClockMinute)
+        } else {
+            changed = formatClockPair(guiClockMins, guiClockSecs)
+        }
+        guiClockUnlock()
+    }
+    if (changed) {
+        guiMarkDirtyRect(34, 0, 6, GUI_MENUBAR_ROWS)
+        guiCompositeDirty()
+    }
 }
 
 // Store a packed menu definition from [bufAddr][0..len-1] into window [wid]'s
@@ -434,24 +454,31 @@ noinline fun guiMenuHandleDropClick(x: uword, y: ubyte) {
     guiMenuHandleDropClickOvl(x, y)
 }
 
-private fun formatClockDigits() {
-    var m: ubyte = guiClockMins
-    var m10: ubyte = 0
-    while (m >= 10) {
-        m = m - 10
-        m10++
+// Format two decimal bytes as "AA:BB" into guiClockBuf; return true if changed.
+private fun formatClockPair(a: ubyte, b: ubyte): bool {
+    var av: ubyte = a
+    var a10: ubyte = 0
+    while (av >= 10) {
+        av = av - 10
+        a10++
     }
-    var s: ubyte = guiClockSecs
-    var s10: ubyte = 0
-    while (s >= 10) {
-        s = s - 10
-        s10++
+    var bv: ubyte = b
+    var b10: ubyte = 0
+    while (bv >= 10) {
+        bv = bv - 10
+        b10++
     }
-    guiClockBuf[0] = 0x30 + m10
-    guiClockBuf[1] = 0x30 + m
-    guiClockBuf[2] = 0x3a // ':'
-    guiClockBuf[3] = 0x30 + s10
-    guiClockBuf[4] = 0x30 + s
+    val d0: ubyte = 0x30 + a10
+    val d1: ubyte = 0x30 + av
+    val d3: ubyte = 0x30 + b10
+    val d4: ubyte = 0x30 + bv
+    var changed: bool = false
+    if (guiClockBuf[0] != d0) { guiClockBuf[0] = d0; changed = true }
+    if (guiClockBuf[1] != d1) { guiClockBuf[1] = d1; changed = true }
+    if (guiClockBuf[2] != 0x3a) { guiClockBuf[2] = 0x3a; changed = true }
+    if (guiClockBuf[3] != d3) { guiClockBuf[3] = d3; changed = true }
+    if (guiClockBuf[4] != d4) { guiClockBuf[4] = d4; changed = true }
+    return changed
 }
 
 // Render one cell row (row = 0 or 1) of the 16px Top Menu Bar into guiRowBuf
@@ -501,8 +528,7 @@ noinline fun guiCompositeMenuBarSpan(row: ubyte, cStart: ubyte, count: ubyte) {
         addrOf(WIN_MENU_TITLE), 0, 3, winStyle, gStart, gEnd
     )
 
-    // Right-aligned live uptime clock "MM:SS" at x = 284.
-    formatClockDigits()
+    // Right-aligned wall clock "HH:MM" or uptime "MM:SS" at x = 284.
     guiDrawUtf8SliceAddrToRow(
         GUI_ROW_BUF_ADDR, GUI_WIDTH, 284, dstY0,
         addrOf(guiClockBuf), 0, 5, FontStyle.NORMAL, gStart, gEnd

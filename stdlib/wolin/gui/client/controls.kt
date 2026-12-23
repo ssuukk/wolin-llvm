@@ -8,7 +8,7 @@ package wolin.gui
 //   - ListView  : airy 12px-pitch vertical list with optional mini-icons & type column
 //   - PathBar   : 16px top path/header strip with bottom divider
 //   - ScrollBar : 9px vertical scrollbar with up/down arrow boxes & thumb
-//   - StatusBar : 14px bottom status strip with top divider & 3-dot resize grip
+//   - StatusBar : 13px bottom strip (12px visible above border) with top rule & 6-dot grip
 //   - Canvas    : framed custom drawing region with hit-testing
 
 enum ListIcon {
@@ -242,19 +242,30 @@ impl ScrollBar : Widget {
 }
 
 // --- StatusBar ---
+//
+// Bottom status strip: 1px rule at `y`, text at `x+7, y+3`, and a 6-dot
+// diagonal resize grip at `y+11`. The app owns the display text via `buf` /
+// `len`; `maxChars` caps visible bytes to keep text clear of the grip.
 
 struct StatusBar {
     var x: uword = 1
     var y: ubyte = 113
     var w: uword = 214
-    var text: string
+    var maxChars: ubyte = 40
+    var len: ubyte = 0
+    var buf: ubyte[64]
 }
 
 impl StatusBar : Widget {
     fun draw(var b: DrawBatch^) {
         b.line(this.x, this.y, this.x + this.w - 1, this.y, GuiDrawMode.SET)
-        b.text(this.x + 7, this.y + 4, this.text, FontStyle.NORMAL)
-        // Classic 3-dot diagonal resize grip in bottom-right corner.
+        var visLen: ubyte = this.len
+        if (visLen > this.maxChars) visLen = this.maxChars
+        if (visLen > 64) visLen = 64
+        if (visLen > 0) {
+            b.textBytes(this.x + 7, this.y + 3, this.buf, 0, visLen, FontStyle.NORMAL)
+        }
+        // Classic 3-dot diagonal resize grip anchored to the strip.
         val gx: uword = this.x + this.w - 3
         val gy: ubyte = this.y + 11
         b.fillRect(gx, gy, 1, 1, GuiDrawMode.SET)

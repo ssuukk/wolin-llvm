@@ -29,7 +29,7 @@ private const val VIEW_Y: ubyte = 18
 private const val VIEW_W: ubyte = 236
 private const val LINE_H: ubyte = 10
 private const val VISIBLE_LINES: ubyte = 13
-private const val STATUS_Y: ubyte = 147
+private const val STATUS_Y: ubyte = ((WIN_H_ROWS - 2) * 8 - 13).toUbyte()
 
 // Right-hand scrollbar geometry (right edge shares window's automatic 1px border at x=255)
 private const val SB_X: uword = 246
@@ -92,6 +92,7 @@ private const val WRITE_MENU_BLOB: ubyte[174] = [
 // --- App state (.bss) ---
 
 var win = GuiWindow()
+var sb = StatusBar(x = 1, y = STATUS_Y, w = WIN_W_PX - 2, maxChars = 40)
 
 @section(".bss") var iecDevice: ubyte = 0
 @section(".bss") var iecUtf8Probed: bool = false
@@ -113,8 +114,6 @@ var win = GuiWindow()
 @section(".bss") var findBuf: ubyte[32]
 @section(".bss") var findLen: ubyte = 0
 
-@section(".bss") var statusMsgBuf: ubyte[48]
-@section(".bss") var statusMsgLen: ubyte = 0
 @section(".bss") var showStatusMsg: bool = false
 
 @section(".bss") var runBuf: ubyte[64]
@@ -170,14 +169,14 @@ private noinline fun appendBufDec(var dst: ubyte[], start: ubyte, value: uword, 
 }
 
 private noinline fun setStatusMsg(s: string) {
-    statusMsgLen = setBufStr(statusMsgBuf, s, 46)
+    sb.len = setBufStr(sb.buf, s, 46)
     showStatusMsg = true
 }
 
 private noinline fun setStatusCount(prefix: string, n: uword, suffix: string) {
-    var p: ubyte = setBufStr(statusMsgBuf, prefix, 46)
-    p = appendBufDec(statusMsgBuf, p, n, 46)
-    statusMsgLen = appendBufStr(statusMsgBuf, p, suffix, 46)
+    var p: ubyte = setBufStr(sb.buf, prefix, 46)
+    p = appendBufDec(sb.buf, p, n, 46)
+    sb.len = appendBufStr(sb.buf, p, suffix, 46)
     showStatusMsg = true
 }
 
@@ -195,11 +194,11 @@ private noinline fun setActiveFilename(nameBuf: ubyte[], nameLen: ubyte) {
 private noinline fun showIoBufError(stLen: ubyte) {
     var sp: ubyte = 0
     while (sp < stLen && sp < 44) {
-        statusMsgBuf[sp] = ioBuf[sp]
+        sb.buf[sp] = ioBuf[sp]
         sp++
     }
-    statusMsgBuf[sp] = 0
-    statusMsgLen = sp
+    sb.buf[sp] = 0
+    sb.len = sp
     showStatusMsg = true
 }
 
@@ -585,29 +584,23 @@ private fun drawDocLine(
 
 @section(".ovl2")
 private fun drawStatusBar(var b: DrawBatch^, curLine: ubyte) {
-    b.line(1, STATUS_Y, WIN_W_PX - 2, STATUS_Y, GuiDrawMode.SET)
-    if (showStatusMsg) {
-        var visLen: ubyte = if (statusMsgLen > 40) 40 else statusMsgLen
-        b.textBytes(6, STATUS_Y + 3, statusMsgBuf, 0, visLen, FontStyle.NORMAL)
-    } else {
+    if (!showStatusMsg) {
         val col: uword = (tdocCursor - tdocLineStartAt(curLine)) + 1
         val words: uword = tdocWordCount()
-        var p: ubyte = setBufStr(runBuf, a"Ln ", 46)
-        p = appendBufDec(runBuf, p, (curLine + 1).toUword(), 46)
-        p = appendBufStr(runBuf, p, a" Col ", 46)
-        p = appendBufDec(runBuf, p, col, 46)
-        p = appendBufStr(runBuf, p, a"  W:", 46)
-        p = appendBufDec(runBuf, p, words, 46)
-        p = appendBufStr(runBuf, p, a" Ch:", 46)
-        p = appendBufDec(runBuf, p, tdocLen, 46)
+        var p: ubyte = setBufStr(sb.buf, a"Ln ", 46)
+        p = appendBufDec(sb.buf, p, (curLine + 1).toUword(), 46)
+        p = appendBufStr(sb.buf, p, a" Col ", 46)
+        p = appendBufDec(sb.buf, p, col, 46)
+        p = appendBufStr(sb.buf, p, a"  W:", 46)
+        p = appendBufDec(sb.buf, p, words, 46)
+        p = appendBufStr(sb.buf, p, a" Ch:", 46)
+        p = appendBufDec(sb.buf, p, tdocLen, 46)
         if (tdocMark != TDOC_NONE) {
-            p = appendBufStr(runBuf, p, a" [SEL]", 46)
+            p = appendBufStr(sb.buf, p, a" [SEL]", 46)
         }
-        b.textBytes(6, STATUS_Y + 3, runBuf, 0, p, FontStyle.NORMAL)
+        sb.len = p
     }
-    val gx: uword = WIN_W_PX - 4
-    b.line(gx - 4, 156, gx, 152, GuiDrawMode.SET)
-    b.line(gx - 2, 156, gx, 154, GuiDrawMode.SET)
+    sb.draw(b)
 }
 
 @section(".ovl2")

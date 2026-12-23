@@ -161,6 +161,188 @@ const val GUI_BATCH_BUF_SIZE: uword = 832
 const val GUI_DRAW_MORE_FLAG: uword = 0x8000
 var guiSysBatchBuf: ubyte[uword, 832]^0x0300
 
+// --- Resident wall clock ($02E4-$02EC) ---
+//
+// Shared by the display server (which advances it once per second) and apps
+// (which read it or, for TIMESYNC, write it). Kept in unused resident page-2
+// scratch because the kernel's ram region ends at $5D00. `guiClockLock` is a
+// short-lived handshake: the higher-priority display server try-locks and skips
+// a tick if an app is mid-update, so it can never deadlock on a lower-priority
+// lock holder.
+struct GuiClock {
+    var year: uword
+    var month: ubyte
+    var day: ubyte
+    var hour: ubyte
+    var minute: ubyte
+    var second: ubyte
+    var valid: ubyte
+}
+
+volatile var guiClockYear: uword^0x02e4
+volatile var guiClockMonth: ubyte^0x02e6
+volatile var guiClockDay: ubyte^0x02e7
+volatile var guiClockHour: ubyte^0x02e8
+volatile var guiClockMinute: ubyte^0x02e9
+volatile var guiClockSecond: ubyte^0x02ea
+volatile var guiClockValid: ubyte^0x02eb
+volatile var guiClockLock: ubyte^0x02ec
+
+inline fun guiClockTryLock(): bool {
+    if (guiClockLock != 0) return false
+    guiClockLock = 1
+    return true
+}
+
+inline fun guiClockAcquire() {
+    while (!guiClockTryLock()) {}
+}
+
+inline fun guiClockUnlock() {
+    guiClockLock = 0
+}
+
+inline fun guiClockLeapYear(year: uword): bool {
+    if ((year % 4) != 0) return false
+    if ((year % 100) != 0) return true
+    return (year % 400) == 0
+}
+
+inline fun guiClockDaysInMonth(year: uword, month: ubyte): ubyte {
+    if (month < 1 || month > 12) return 0
+    if (month == 2) {
+        return if (guiClockLeapYear(year)) 29 else 28
+    }
+    if (month == 4 || month == 6 || month == 9 || month == 11) return 30
+    return 31
+}
+
+inline fun guiClockValidate(
+    year: uword,
+    month: ubyte,
+    day: ubyte,
+    hour: ubyte,
+    minute: ubyte,
+    second: ubyte
+): bool {
+    if (year < 1970 || year > 9999) return false
+    if (month < 1 || month > 12) return false
+    val dim: ubyte = guiClockDaysInMonth(year, month)
+    if (day < 1 || day > dim) return false
+    if (hour >= 24 || minute >= 60 || second >= 60) return false
+    return true
+}
+
+inline fun guiClockRead(var out: GuiClock^): bool {
+    guiClockAcquire()
+    out.year = guiClockYear
+    out.month = guiClockMonth
+    out.day = guiClockDay
+    out.hour = guiClockHour
+    out.minute = guiClockMinute
+    out.second = guiClockSecond
+    out.valid = guiClockValid
+    val ok: bool = out.valid != 0
+    guiClockUnlock()
+    return ok
+}
+
+inline fun guiClockWrite(
+    year: uword,
+    month: ubyte,
+    day: ubyte,
+    hour: ubyte,
+    minute: ubyte,
+    second: ubyte
+): bool {
+    if (!guiClockValidate(year, month, day, hour, minute, second)) return false
+    guiClockAcquire()
+    guiClockValid = 0
+    guiClockYear = year
+    guiClockMonth = month
+    guiClockDay = day
+    guiClockHour = hour
+    guiClockMinute = minute
+    guiClockSecond = second
+    guiClockValid = 1
+    guiClockUnlock()
+    return true
+}
+
+// Advance the shared clock by one second. Caller must hold `guiClockLock`.
+inline fun guiClockTickSecond() {
+    val s: ubyte = guiClockSecond + 1
+    if (s < 60) {
+        guiClockSecond = s
+        return
+    }
+    guiClockSecond = 0
+    val m: ubyte = guiClockMinute + 1
+    if (m < 60) {
+        guiClockMinute = m
+        return
+    }
+    guiClockMinute = 0
+    val h: ubyte = guiClockHour + 1
+    if (h < 24) {
+        guiClockHour = h
+        return
+    }
+    guiClockHour = 0
+    val d: ubyte = guiClockDay + 1
+    if (d <= guiClockDaysInMonth(guiClockYear, guiClockMonth)) {
+        guiClockDay = d
+        return
+    }
+    guiClockDay = 1
+    val mo: ubyte = guiClockMonth + 1
+    if (mo <= 12) {
+        guiClockMonth = mo
+        return
+    }
+    guiClockMonth = 1
+    guiClockYear = guiClockYear + 1
+}
+
+inline fun guiClockIsDigit(b: ubyte): bool {
+    return b >= 0x30 && b <= 0x39
+}
+
+inline fun guiClockPair(src: ubyte[], off: ubyte): ubyte {
+    return ((src[off] - 0x30) * 10) + (src[off + 1] - 0x30)
+}
+
+// Parse Meatloaf `T-RI` output: YYYY-MM-DDTHH:MM:SS[ DDD]\r (first 19 bytes).
+inline fun guiClockParseIso(src: ubyte[], len: ubyte, var out: GuiClock^): bool {
+    if (len < 19) return false
+    if (!guiClockIsDigit(src[0]) || !guiClockIsDigit(src[1]) ||
+        !guiClockIsDigit(src[2]) || !guiClockIsDigit(src[3]) ||
+        !guiClockIsDigit(src[5]) || !guiClockIsDigit(src[6]) ||
+        !guiClockIsDigit(src[8]) || !guiClockIsDigit(src[9]) ||
+        !guiClockIsDigit(src[11]) || !guiClockIsDigit(src[12]) ||
+        !guiClockIsDigit(src[14]) || !guiClockIsDigit(src[15]) ||
+        !guiClockIsDigit(src[17]) || !guiClockIsDigit(src[18])
+    ) return false
+    if (src[4] != 0x2d || src[7] != 0x2d || src[10] != 0x54 ||
+        src[13] != 0x3a || src[16] != 0x3a
+    ) return false
+    val year: uword = guiClockPair(src, 0).toUword() * 100 + guiClockPair(src, 2).toUword()
+    val month: ubyte = guiClockPair(src, 5)
+    val day: ubyte = guiClockPair(src, 8)
+    val hour: ubyte = guiClockPair(src, 11)
+    val minute: ubyte = guiClockPair(src, 14)
+    val second: ubyte = guiClockPair(src, 17)
+    if (!guiClockValidate(year, month, day, hour, minute, second)) return false
+    out.year = year
+    out.month = month
+    out.day = day
+    out.hour = hour
+    out.minute = minute
+    out.second = second
+    out.valid = 1
+    return true
+}
+
 // --- Fixed GUI syscall vectors ($0930-$0951) ---
 
 fun sysGuiCreateWindow^0x0930(arg: uword^CPU.AX, flags: ubyte^CPU.Y): ubyte^CPU.A

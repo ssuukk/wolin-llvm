@@ -33,6 +33,11 @@ var turboControl: ubyte^0xd031
 // turbo is on (see TurboEnableRead). The other bits are unused.
 var turboEnableBit: ubyte^0xd030
 
+// C128 VIC-IIe keyboard extra lines register ($D02F). Used only to detect a
+// C128/C128D in C64 mode before touching $D030, which is the C128 2 MHz
+// clock-speed register (bit 0) and blanks the VIC display when set.
+var vicKeyboardLines: ubyte^0xd02f
+
 // SuperCPU-compatible software speed select, normal ($d07a); write-only,
 // and only decoded in the `U64 Turbo Registers` and `Turbo Enable Bit`
 // modes. Writing any value selects normal speed.
@@ -124,4 +129,24 @@ enum TurboEnableRead {
 // use; [badline] selects whether badline timing stays enabled.
 fun setTurbo(speed: ubyte, badline: TurboBadline = TurboBadline.DISABLED) {
     turboControl = speed | badline
+}
+
+// True on a C128/C128D (C64 or C128 mode): $D02F and $D030 are both readable
+// VIC-IIe registers there and retain written zero bits; on a C64 both read
+// $FF. On a U64 in Turbo Enable Bit mode $D030 is non-FF but $D02F stays $FF.
+fun isC128(): bool {
+    val saved2f: ubyte = vicKeyboardLines
+    val saved30: ubyte = turboEnableBit
+    turboEnableBit = 0
+    vicKeyboardLines = 0
+    val r30: ubyte = turboEnableBit
+    val r2f: ubyte = vicKeyboardLines
+    vicKeyboardLines = saved2f
+    if (r30 != 0xff && r2f != 0xff) {
+        // C128 detected: leave $D030 bit 0 clear (1 MHz) so the VIC stays visible.
+        turboEnableBit = saved30 & 0xfe
+        return true
+    }
+    turboEnableBit = saved30
+    return false
 }

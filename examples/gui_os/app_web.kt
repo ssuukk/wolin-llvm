@@ -52,7 +52,7 @@ private const val VIEW_W: uword = 248
 private const val LINE_H: ubyte = 10
 private const val VISIBLE_LINES: ubyte = 13
 private const val MAX_LINES: ubyte = 250
-private const val STATUS_Y: ubyte = 147
+private const val STATUS_Y: ubyte = ((WIN_H_ROWS - 2) * 8 - 13).toUbyte()
 
 // Scrollbar geometry (10px wide, flush with right window border at x=271)
 private const val SB_X: uword = 262
@@ -136,6 +136,7 @@ private const val WEB_FONT_WIDTHS: ubyte[96] = [
 // --- App state (.bss) ---
 
 var win = GuiWindow()
+var sb = StatusBar(x = 1, y = STATUS_Y, w = WIN_W_PX - 2, maxChars = 44)
 
 @section(".bss") var iecDevice: ubyte = 0
 @section(".bss") var iecUtf8Probed: bool = false
@@ -179,8 +180,6 @@ var win = GuiWindow()
 @section(".bss") var cmdBuf: ubyte[80]
 @section(".bss") var chunkBuf: ubyte[64]
 @section(".bss") var runBuf: ubyte[64]
-@section(".bss") var statusBuf: ubyte[48]
-@section(".bss") var statusLen: ubyte = 0
 @section(".bss") var lastHttpStatus: word = 0
 
 // Wrapped visual line index in REU: 250 x 4 B ([startLo, startHi, len, flags]) = 1 KiB REU, 0 B .bss!
@@ -256,7 +255,7 @@ private noinline fun appendBufDec(var dst: ubyte[], start: ubyte, value: uword, 
 }
 
 private noinline fun setStatusStr(s: string) {
-    statusLen = setBufStr(statusBuf, s, 46)
+    sb.len = setBufStr(sb.buf, s, 46)
 }
 
 private noinline fun parseSignedDec(buf: ubyte[], len: ubyte): word {
@@ -592,16 +591,6 @@ private fun drawDocLine(var b: DrawBatch^, idx: ubyte, ry: ubyte) {
 }
 
 @section(".ovl2")
-private fun drawStatusBar(var b: DrawBatch^) {
-    b.line(1, STATUS_Y, WIN_W_PX - 2, STATUS_Y, GuiDrawMode.SET)
-    var visLen: ubyte = if (statusLen > 44) 44 else statusLen
-    b.textBytes(6, STATUS_Y + 3, statusBuf, 0, visLen, FontStyle.NORMAL)
-    val gx: uword = WIN_W_PX - 4
-    b.line(gx - 4, 156, gx, 152, GuiDrawMode.SET)
-    b.line(gx - 2, 156, gx, 154, GuiDrawMode.SET)
-}
-
-@section(".ovl2")
 private fun redrawOvl() {
     visLinkCount = 0
     win.draw {
@@ -616,7 +605,7 @@ private fun redrawOvl() {
             vis++
         }
         scrollBar(SB_X, SB_Y, SB_H, lineCount, VISIBLE_LINES, scrollPos)
-        drawStatusBar(this)
+        sb.draw(this)
     }
 }
 
@@ -920,18 +909,18 @@ private noinline fun setPresetUrl(var dst: ubyte[], idx: ubyte): ubyte {
 private noinline fun updateDoneStatus() {
     var p: ubyte = 0
     if (webTitleLen > 0) {
-        p = appendBufBytes(statusBuf, 0, webTitleBuf, webTitleLen, 22)
-        p = appendBufStr(statusBuf, p, a" ", 46)
+        p = appendBufBytes(sb.buf, 0, webTitleBuf, webTitleLen, 22)
+        p = appendBufStr(sb.buf, p, a" ", 46)
     }
-    p = appendBufDec(statusBuf, p, lineCount.toUword(), 46)
-    p = appendBufStr(statusBuf, p, a"L", 46)
+    p = appendBufDec(sb.buf, p, lineCount.toUword(), 46)
+    p = appendBufStr(sb.buf, p, a"L", 46)
     if (webLinkCount > 0) {
-        p = appendBufStr(statusBuf, p, a" ", 46)
-        p = appendBufDec(statusBuf, p, webLinkCount.toUword(), 46)
-        p = appendBufStr(statusBuf, p, a"lnk", 46)
+        p = appendBufStr(sb.buf, p, a" ", 46)
+        p = appendBufDec(sb.buf, p, webLinkCount.toUword(), 46)
+        p = appendBufStr(sb.buf, p, a"lnk", 46)
     }
-    if (hasSearchForm) p = appendBufStr(statusBuf, p, a" /:Find", 46)
-    statusLen = p
+    if (hasSearchForm) p = appendBufStr(sb.buf, p, a" /:Find", 46)
+    sb.len = p
 }
 
 @section(".ovl0")
@@ -1181,12 +1170,12 @@ private fun fetchCurrentUrlOvl() {
         }
 
         closeChannel2()
-        var p: ubyte = setBufStr(statusBuf, a"HTTP/Err ", 46)
+        var p: ubyte = setBufStr(sb.buf, a"HTTP/Err ", 46)
         if (st < 0) {
-            statusBuf[p] = a'-'; p++
-            statusLen = appendBufDec(statusBuf, p, (0 - st).toUword(), 46)
+            sb.buf[p] = a'-'; p++
+            sb.len = appendBufDec(sb.buf, p, (0 - st).toUword(), 46)
         } else {
-            statusLen = appendBufDec(statusBuf, p, st.toUword(), 46)
+            sb.len = appendBufDec(sb.buf, p, st.toUword(), 46)
         }
         isLoading = false
         redraw()
@@ -1255,8 +1244,8 @@ private fun focusNextLinkOvl(delta: word) {
     scrollToLink(focusedLink)
 
     if (queryLinkHref(focusedLink)) {
-        val p: ubyte = setBufStr(statusBuf, a"-> ", 46)
-        statusLen = appendBufBytes(statusBuf, p, hrefBuf, hrefLen, 46)
+        val p: ubyte = setBufStr(sb.buf, a"-> ", 46)
+        sb.len = appendBufBytes(sb.buf, p, hrefBuf, hrefLen, 46)
     }
     redraw()
 }

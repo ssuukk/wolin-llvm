@@ -14,8 +14,11 @@ private const val WIN_COL: ubyte = 6
 private const val WIN_ROW: ubyte = 4
 private const val WIN_W_COLS: ubyte = 28
 private const val WIN_H_ROWS: ubyte = 19
+private const val WIN_W_PX: uword = 224
+private const val STATUS_Y: ubyte = ((WIN_H_ROWS - 2) * 8 - 13).toUbyte()
 
 private var win = GuiWindow()
+private var sb = StatusBar(x = 1, y = STATUS_Y, w = WIN_W_PX - 2, maxChars = 40)
 
 private var btnUs = Button(x = 10, y = 40, w = 62, h = 15, label = a"US")
 private var btnPl = Button(x = 79, y = 40, w = 62, h = 15, label = a"PL (UTF8)")
@@ -30,19 +33,17 @@ private var testBox = TextBox(x = 10, y = 102, w = 200, h = 16, maxLen = 24)
 @section(".bss") private var bootDevice: ubyte = 0
 @section(".bss") private var keymapName: ubyte[9]
 @section(".bss") private var mouseName: ubyte[7]
-@section(".bss") private var statusBuf: ubyte[40]
-@section(".bss") private var statusLen: ubyte = 0
 @section(".bss") private var loadBuf: ubyte[uword, 776]
 @section(".bss") private var nameBuf: ubyte[112]
 
 private noinline fun setStatus(s: string) {
     var i: ubyte = 0
     while (i < 39 && s[i] != 0) {
-        statusBuf[i] = s[i]
+        sb.buf[i] = s[i]
         i++
     }
-    statusBuf[i] = 0
-    statusLen = i
+    sb.buf[i] = 0
+    sb.len = i
 }
 
 private noinline fun refreshActiveInfo() {
@@ -229,10 +230,7 @@ private noinline fun redraw() {
         text(10, 92, a"UTF-8 Test (C=+a/c/e/l/n/o/s/x/z):", FontStyle.NORMAL)
         testBox.draw(this)
 
-        // Status footer
-        if (statusLen > 0) {
-            textBytes(10, 120, statusBuf, 0, statusLen, FontStyle.NORMAL)
-        }
+        sb.draw(this)
     }
 }
 

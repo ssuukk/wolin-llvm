@@ -573,7 +573,7 @@ fun osInit(
         i++
     }
 
-    if (turbo) {
+    if (turbo && !isC128()) {
         // Enable Ultimate 64 48 MHz turbo mode (badlines disabled).
         // Sets both $D030 and $D031 so turbo activates under both 'Turbo Enable Bit'
         // and 'U64 Turbo Registers' menu modes; harmless no-op on stock C64 / VICE.

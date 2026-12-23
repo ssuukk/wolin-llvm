@@ -142,18 +142,40 @@ noinline fun guiIecAnyDevice(): bool {
     return present
 }
 
-noinline fun guiIecOpen(device: ubyte, channel: ubyte, nameAddr: uword, nameLen: ubyte): ubyte {
-    guiIecBegin()
+// Bus-locked primitives used while guiIecBegin()/guiIecEnd() are already held
+// (e.g. loading a whole .wproc without another task interleaving IEC reads).
+private noinline fun guiIecOpenLocked(
+    device: ubyte, channel: ubyte, nameAddr: uword, nameLen: ubyte
+): ubyte {
     val err: ubyte = __iecOpen(device, channel, nameAddr, nameLen)
     guiIecLastError = err
+    return err
+}
+
+private noinline fun guiIecCloseLocked(device: ubyte, channel: ubyte): ubyte {
+    val err: ubyte = __iecClose(device, channel)
+    guiIecLastError = err
+    return err
+}
+
+private noinline fun guiIecReadLocked(
+    device: ubyte, channel: ubyte, dstAddr: uword, maxLen: uword
+): uword {
+    val n: uword = __iecRead(device, channel, dstAddr, maxLen)
+    guiIecLastError = __iecLastStatus()
+    return n
+}
+
+noinline fun guiIecOpen(device: ubyte, channel: ubyte, nameAddr: uword, nameLen: ubyte): ubyte {
+    guiIecBegin()
+    val err: ubyte = guiIecOpenLocked(device, channel, nameAddr, nameLen)
     guiIecEnd()
     return err
 }
 
 noinline fun guiIecClose(device: ubyte, channel: ubyte): ubyte {
     guiIecBegin()
-    val err: ubyte = __iecClose(device, channel)
-    guiIecLastError = err
+    val err: ubyte = guiIecCloseLocked(device, channel)
     guiIecEnd()
     return err
 }
@@ -174,8 +196,7 @@ noinline fun guiIecWrite(
 
 noinline fun guiIecRead(device: ubyte, channel: ubyte, dstAddr: uword, maxLen: uword): uword {
     guiIecBegin()
-    val n: uword = __iecRead(device, channel, dstAddr, maxLen)
-    guiIecLastError = __iecLastStatus()
+    val n: uword = guiIecReadLocked(device, channel, dstAddr, maxLen)
     guiIecEnd()
     return n
 }
@@ -209,18 +230,24 @@ noinline fun osLoadGuiProcessFromIec(
         osLoadLastError = 1
         return TASK_NONE
     }
-    if (guiIecOpen(device, GUI_IEC_LOAD_CHANNEL, nameAddr, nameLen) != IecStatus.OK) {
+    // Hold the IEC mutex and defer preemption for the whole load: per-op locks
+    // would let another task use channel 15 between chunks and overwrite the
+    // shared EOF/last-error state, truncating or failing the next .wproc load.
+    guiIecBegin()
+    if (guiIecOpenLocked(device, GUI_IEC_LOAD_CHANNEL, nameAddr, nameLen) != IecStatus.OK) {
+        guiIecEnd()
         osFreeProcBank(bank)
         return TASK_NONE
     }
 
     // Read the 2-byte PRG load address ($00, $60 -> $6000).
-    val hdrGot: uword = guiIecRead(device, GUI_IEC_LOAD_CHANNEL, addrOf(guiIecStage), 2)
+    val hdrGot: uword = guiIecReadLocked(device, GUI_IEC_LOAD_CHANNEL, addrOf(guiIecStage), 2)
     if (hdrGot < 2 || guiIecLastError != IecStatus.OK ||
         guiIecStage[0] != 0x00 || guiIecStage[1] != 0x60
     ) {
         osLoadLastError = if (hdrGot < 2) 5 else 4
-        guiIecClose(device, GUI_IEC_LOAD_CHANNEL)
+        guiIecCloseLocked(device, GUI_IEC_LOAD_CHANNEL)
+        guiIecEnd()
         osFreeProcBank(bank)
         return TASK_NONE
     }
@@ -248,7 +275,7 @@ noinline fun osLoadGuiProcessFromIec(
             break
         }
         val want: uword = if (rem > GUI_IEC_STAGE_SIZE) GUI_IEC_STAGE_SIZE else rem
-        val got: uword = guiIecRead(device, GUI_IEC_LOAD_CHANNEL, addrOf(guiIecStage), want)
+        val got: uword = guiIecReadLocked(device, GUI_IEC_LOAD_CHANNEL, addrOf(guiIecStage), want)
         if (guiIecLastError != IecStatus.OK) {
             ok = false
             break
@@ -259,7 +286,8 @@ noinline fun osLoadGuiProcessFromIec(
         osUnlock()
         dstOff = dstOff + got
     }
-    guiIecClose(device, GUI_IEC_LOAD_CHANNEL)
+    guiIecCloseLocked(device, GUI_IEC_LOAD_CHANNEL)
+    guiIecEnd()
 
     if (!ok || dstOff <= 0x6010) {
         if (osLoadLastError == 0) osLoadLastError = 5

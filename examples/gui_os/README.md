@@ -11,19 +11,23 @@ loading.
 | Binary | Location | Role |
 |---|---|---|
 | `kernel.prg` | Resident `$0801–$5CFF` | Preemptive microkernel, 50 Hz CIA1 keyboard scanner + REU `WKM1` UTF-8 decoder, `$5D00–$5FFF` resident `WMD1` mouse driver slot, hardware sprite cursor, `GuiEvent` queues, no-KERNAL IEC + JiffyDOS loader |
-| `sysfont.bin` / `SYSFONT` | REU Bank 0 (`$8000`) | `WFN1` UTF-8 proportional font (ASCII + Latin-1 + Polish Extended-A + Greek + Cyrillic + UI symbols) + 6 desktop icons (`24×16`) at `$9000` |
+| `sysfont.bin` / `SYSFONT` | REU Bank 0 (`$8000`) | `WFN1` UTF-8 proportional font (ASCII + Latin-1 + Polish Extended-A + Greek + Cyrillic + UI symbols) + 9 desktop/launcher icons (`24×16`) at `$9800` |
 | `keymap_*.prg` (`KEYMAP_US/PL/DE`) | REU Bank 0 (`$9A00`, 528 B) | Pluggable `WKM1` UTF-8 keyboard layouts (4 planes × 64 × UTF-16LE BMP: Normal, Shift, `C=`, `C=+Shift`), hot-swappable via `sysGuiInputCtrl` |
 | `drv_*.prg` (`M1351`, `MJOY2`, `MAMIGA`) | Slot `$5D00–$5FFF` (REU Bank 0 `$9D00`, ≤768 B) | Pluggable GEOS-style `WMD1` resident mouse/pointer drivers built with `--os-gui-drv` (1351+Joy2, Port 2 Joy, Amiga/ST quadrature) |
 | `gui_server.prg` | REU Bank 5 (`$6000–$BFFF` + `$C000+` overlays) | Display Server, 32-glyph REU UTF-8 font cache, zero-copy REU span compositor, 16px Classic Mac chrome + drop shadows, plus `.ovl0`–`.ovl3` REU code overlays for 2D draw-batch engine, 16px Top Menu Bar, desktop icons, and cell blit |
 | `app_hello.prg` (`HELLO`) | Disk / REU Bank 15 | Welcome & OS info window opened on boot, with multilingual UTF-8 greetings, U64 48 MHz turbo info, and window switcher tips |
 | `app_clock.prg` (`CLOCK`) | Disk / REU Bank 7 | Live uptime clock with timeout-driven `Canvas` progress bar |
 | `app_notes.prg` (`NOTES`) | Disk / REU Bank 8 | Quick notepad with live `TextBox` keyboard input, cursor keys, and Backspace |
-| `app_calc.prg` (`CALC`) | Disk / REU Bank 9 | Classic Mac desk-accessory pocket calculator |
+| `app_calc.prg` (`CALC`) | Disk | Classic Mac desk-accessory pocket calculator |
 | `app_files.prg` (`FILES`) | Disk / REU Bank 10 | `"Volumes"` IEC/Meatloaf directory browser (interactive Path/URL bar, `reu_buf.kt`-backed 240-entry scrollable list with 55-byte filenames, `NFO` skipping, `CD:`/`CD←`, IEC + REU app launcher) |
+| `app_launcher.prg` (`LAUNCHER`) | Disk / REU Bank 9 | Icon-grid application launcher: 3x3 24x16 icon tiles fetched from REU Bank 0, keyboard/mouse selection, double-click/Enter launch via REU bank or IEC EXEC, also listed under Files `/Apps` |
 | `app_tasks.prg` (`TASKS`) | Disk / REU Bank 11 | Standalone Task Manager & REU memory monitor (launched from `Wolin -> Task Info` or the `Tasks` icon) |
 | `app_web.prg` (`WEB`) | Disk / REU Bank 12 | Meatloaf `hq` HTML5 browser in native UTF-8 (`reu_buf.kt`-backed 16 KiB page buffer + 16-entry Back history + 250-line index, `.reu_rodata` menu blob + `.ovl0`–`.ovl3` overlays, 128 clickable underlined links with lazy `hq[N]@href` lookup, relative URL resolution, instant Reader/Full/Links views, GET search forms) |
 | `app_write.prg` (`WRITE`) | Disk / REU Bank 13 | Classic MacWrite-style word processor (`reu_buf.kt`-backed 10 KiB text + 10 KiB attributes + 2 KiB clipboard + 200-line REU index, `.reu_rodata` menu blob + `.ovl0`–`.ovl2` overlays, full UTF-8 typing/editing, proportional word wrap, Bold/Underline/Mono styles, Left/Center/Right paragraph alignment, selection/Cut/Copy/Paste, Find, and IEC/Meatloaf SEQ file Open & Save) |
 | `app_prefs.prg` (`PREFS`) | Disk / REU Bank 14 | Input Preferences app: shows active `WKM1` keyboard layout and `WMD1` mouse driver, hot-swaps layouts (`US`, `PL`, `DE`) and drivers (`1351`, `JOY2`, `AMIGA`) at runtime, plus a live UTF-8 test `TextBox` |
+| `app_timesync.prg` (`TIMESYNC`) | Disk (headless) | Fire-and-forget clock sync: probes Meatloaf `X?`, runs `T-RI`, writes the shared OS wall clock/date, exits and frees its REU bank |
+| `app_bootrun.prg` (`START`) | Disk (headless) | Boot-time script runner: reads `STARTUP` from the boot path, executes one filename or URL per line via IEC EXEC, then exits; falls back to `HELLO` when the script is missing/empty |
+| `STARTUP` | Disk (SEQ) | Startup command script loaded by `START`. Blank lines and `#`/`;` comments are ignored; each remaining line is a boot-path-relative filename or a URL (`scheme://...`) |
 | `boot.prg` (`BOOT`) | Disk `meatloaf/BOOT` | BASIC V2 / KERNAL `LOAD` bootstrap: loads `SYSFONT`, `KEYMAP_US`, `M1351`, `GUI_SERVER`, and `KERNEL`, then jumps to `$0980` |
 
 ## Large Buffers & Code Overlays in `.wproc` Apps (`reu_buf.kt`, `overlay.kt`)
@@ -63,11 +67,16 @@ examples/gui_os/meatloaf/
   KEYMAP_US   REU Bank 0 ($9A00) US WKM1 UTF-8 keyboard layout (plus KEYMAP_PL, KEYMAP_DE)
   M1351       Slot $5D00 (REU $9D00) 1351+Joy2 WMD1 mouse driver (plus MJOY2, MAMIGA)
   GUI_SERVER  display server / window manager (REU Bank 5)
+  START       headless startup script runner (reads STARTUP)
+  STARTUP     startup command script (TIMESYNC, HELLO, LAUNCHER)
+  TIMESYNC    headless Meatloaf wall-clock sync utility
   HELLO       desktop app (REU Bank 15)
+  LAUNCHER    icon-grid application launcher (REU Bank 9)
   CLOCK       desktop app on-demand from disk
   NOTES       desktop app on-demand from disk
   CALC        desktop app on-demand from disk
   FILES       "Volumes" browser (REU Bank 10)
+  LAUNCHER    icon-grid application launcher (REU Bank 9)
   TASKS       Task Manager & REU monitor (REU Bank 11)
   WEB         Meatloaf `hq` HTML5 browser with clickable links (REU Bank 12)
   WRITE       MacWrite-style word processor with UTF-8 editing & disk I/O (REU Bank 13)
@@ -81,6 +90,30 @@ card or a 1541 disk), boot the C64 to BASIC and type:
 load"BOOT",8
 run
 ```
+
+ ## Startup script and wall clock
+
+On IEC boot the kernel launches the headless `START` app instead of `HELLO`.
+`START` reads the SEQ file `STARTUP` from the boot path over channel 2 and runs
+one command per line:
+
+```text
+ # Wolin OS startup commands
+ TIMESYNC
+ HELLO
+ LAUNCHER
+ ```
+
+Each non-comment line is a filename (loaded relative to the boot path) or a
+URL with a scheme (`scheme://...`), spawned using IEC EXEC. Lines starting with
+`#` or `;` and blank lines are ignored; a missing or empty `STARTUP` falls back
+to launching `HELLO` (then REU Bank 15). `TIMESYNC` is a headless utility: it has no
+window and exits immediately after syncing, releasing its task slot and REU
+bank. It requires a Meatloaf drive (`X?` replies `09,...`) and uses `T-RI`
+local ISO time. The shared wall clock/date lives in resident page-2 RAM
+(`$02E4-$02EC`); the display server advances it once per second. The menu
+bar shows `HH:MM` once synced (otherwise uptime `MM:SS`), and the `CLOCK`
+app shows `YYYY-MM-DD` and `HH:MM:SS` from the synced clock.
 
 ## Build & Run in VICE
 

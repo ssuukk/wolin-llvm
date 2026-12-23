@@ -22,6 +22,8 @@ private const val VIEW_REU: ubyte = 2
 private const val VIEW_IEC: ubyte = 3
 
 private const val WIN_W_PX: uword = 232
+private const val WIN_H_ROWS: ubyte = 18
+private const val STATUS_Y: ubyte = ((WIN_H_ROWS - 2) * 8 - 13).toUbyte()
 private const val VISIBLE_ROWS: ubyte = 7
 private const val ROW_H: ubyte = 12
 private const val LIST_X: uword = 1
@@ -38,6 +40,7 @@ private const val ICON_FILE: ubyte = 4
 
 var win = GuiWindow()
 var scrollBar = ScrollBar(x = 222, y = 15, h = 98, total = 4, visible = VISIBLE_ROWS, scrollPos = 0)
+var sb = StatusBar(x = 1, y = STATUS_Y, w = WIN_W_PX - 2, maxChars = 34)
 
 @section(".bss") var currentView: ubyte = 0
 @section(".bss") var bootDevice: ubyte = 0
@@ -56,9 +59,7 @@ var scrollBar = ScrollBar(x = 222, y = 15, h = 98, total = 4, visible = VISIBLE_
 @section(".bss") var editLen: ubyte = 0
 @section(".bss") var editPos: ubyte = 0
 
-// Dynamic status line (ASCII) & temporary row render buffers
-@section(".bss") var statusBuf: ubyte[64]
-@section(".bss") var statusLen: ubyte = 0
+// Temporary row render buffers
 @section(".bss") var customStatus: bool = false
 @section(".bss") var rowDispBuf: ubyte[56]
 @section(".bss") var rowSubBuf: ubyte[16]
@@ -112,7 +113,7 @@ private noinline fun appendBufDec(var dst: ubyte[], start: ubyte, value: uword, 
 }
 
 private noinline fun setStatusStr(s: string) {
-    statusLen = setBufStr(statusBuf, s, 60)
+    sb.len = setBufStr(sb.buf, s, 60)
     customStatus = true
 }
 
@@ -133,22 +134,22 @@ private noinline fun refreshDefaultStatus() {
         if (selected > 0) {
             val idx: ubyte = selected - 1
             if (idx < iecDirCount && iecEntryNameLen(idx) > NAME_VIS_CHARS) {
-                statusLen = iecEntryNameToAscii(idx, statusBuf, 44)
+                sb.len = iecEntryNameToAscii(idx, sb.buf, 44)
                 return
             }
         }
-        var p: ubyte = appendBufDec(statusBuf, 0, iecDirTotalSeen, 60)
-        p = appendBufStr(statusBuf, p, a" files", 60)
+        var p: ubyte = appendBufDec(sb.buf, 0, iecDirTotalSeen, 60)
+        p = appendBufStr(sb.buf, p, a" files", 60)
         if (iecDirHasFreeBlocks) {
-            p = appendBufStr(statusBuf, p, a"  ", 60)
-            p = appendBufDec(statusBuf, p, iecDirFreeBlocks, 60)
-            p = appendBufStr(statusBuf, p, a" free", 60)
+            p = appendBufStr(sb.buf, p, a"  ", 60)
+            p = appendBufDec(sb.buf, p, iecDirFreeBlocks, 60)
+            p = appendBufStr(sb.buf, p, a" free", 60)
         }
-        statusLen = p
+        sb.len = p
     } else {
-        var p: ubyte = appendBufDec(statusBuf, 0, totalRows.toUword(), 60)
-        p = appendBufStr(statusBuf, p, a" items", 60)
-        statusLen = p
+        var p: ubyte = appendBufDec(sb.buf, 0, totalRows.toUword(), 60)
+        p = appendBufStr(sb.buf, p, a" items", 60)
+        sb.len = p
     }
 }
 
@@ -186,7 +187,7 @@ private noinline fun loadVirtualView(view: ubyte) {
         totalRows = 3
     } else if (view == VIEW_APPS) {
         setPathStr(a"/Apps")
-        totalRows = 9
+        totalRows = 10
     } else {
         setPathStr(a"/REU")
         totalRows = 4
@@ -207,17 +208,17 @@ private noinline fun reloadIecDir() {
     totalRows = 1 + iecDirCount // Row 0 is always ".." parent
     syncSelectionAndScroll()
     if (err != 0) {
-        var p: ubyte = setBufStr(statusBuf, a"IEC ", 60)
-        p = appendBufDec(statusBuf, p, iecDevice.toUword(), 60)
+        var p: ubyte = setBufStr(sb.buf, a"IEC ", 60)
+        p = appendBufDec(sb.buf, p, iecDevice.toUword(), 60)
         if (err == 1) {
-            p = appendBufStr(statusBuf, p, a": not present", 60)
+            p = appendBufStr(sb.buf, p, a": not present", 60)
         } else if (err == 2) {
-            p = appendBufStr(statusBuf, p, a": timeout", 60)
+            p = appendBufStr(sb.buf, p, a": timeout", 60)
         } else {
-            p = appendBufStr(statusBuf, p, a": error ", 60)
-            p = appendBufDec(statusBuf, p, err.toUword(), 60)
+            p = appendBufStr(sb.buf, p, a": error ", 60)
+            p = appendBufDec(sb.buf, p, err.toUword(), 60)
         }
-        statusLen = p
+        sb.len = p
         customStatus = true
     } else {
         refreshDefaultStatus()
@@ -325,8 +326,10 @@ private noinline fun drawVirtualRow(var b: DrawBatch^, rowIdx: ubyte, ry: ubyte,
             name = a"Write"; sub = a"-- App"; icon = ListIcon.APP
         } else if (rowIdx == 7) {
             name = a"Input Prefs"; sub = a"-- System"; icon = ListIcon.APP
-        } else {
+        } else if (rowIdx == 8) {
             name = a"Tasks"; sub = a"-- System"; icon = ListIcon.APP
+        } else {
+            name = a"Launcher"; sub = a"-- App"; icon = ListIcon.APP
         }
     } else {
         if (rowIdx == 0) {
@@ -393,22 +396,6 @@ private noinline fun drawIecRow(var b: DrawBatch^, rowIdx: ubyte, ry: ubyte, sel
     b.textBytes(LIST_X + SUB_COL_X, ry + 2, rowSubBuf, 0, sp, textSt)
 }
 
-private noinline fun drawBottomStatusBar(var b: DrawBatch^) {
-    b.line(1, 113, WIN_W_PX - 2, 113, GuiDrawMode.SET)
-    var visLen: ubyte = statusLen
-    if (visLen > 34) visLen = 34
-    b.textBytes(8, 117, statusBuf, 0, visLen, FontStyle.NORMAL)
-    // Classic 3-dot diagonal resize grip in bottom-right corner.
-    val gx: uword = WIN_W_PX - 4
-    val gy: ubyte = 124
-    b.fillRect(gx, gy, 1, 1, GuiDrawMode.SET)
-    b.fillRect(gx - 2, gy, 1, 1, GuiDrawMode.SET)
-    b.fillRect(gx - 4, gy, 1, 1, GuiDrawMode.SET)
-    b.fillRect(gx, gy - 2, 1, 1, GuiDrawMode.SET)
-    b.fillRect(gx - 2, gy - 2, 1, 1, GuiDrawMode.SET)
-    b.fillRect(gx, gy - 4, 1, 1, GuiDrawMode.SET)
-}
-
 private noinline fun redraw() {
     var totalKb: uword = 0
     var freeBanks: uword = 0
@@ -439,7 +426,7 @@ private noinline fun redraw() {
         if (currentView == VIEW_REU) {
             text(12, 74, a"Total REU: $totalKb KB  Free banks: $freeBanks")
         }
-        drawBottomStatusBar(this)
+        sb.draw(this)
     }
 }
 
@@ -614,10 +601,10 @@ private noinline fun submitManualPath() {
 
 private noinline fun launchBootApp(appName: string, reuFallbackBank: ubyte) {
     if (reuFallbackBank != 0 && sysExecReu(reuFallbackBank, 2) != 0xff) return
-    var sp: ubyte = setBufStr(statusBuf, a"Loading ", 60)
-    sp = appendBufStr(statusBuf, sp, appName, 60)
-    sp = appendBufStr(statusBuf, sp, a"...", 60)
-    statusLen = sp
+    var sp: ubyte = setBufStr(sb.buf, a"Loading ", 60)
+    sp = appendBufStr(sb.buf, sp, appName, 60)
+    sp = appendBufStr(sb.buf, sp, a"...", 60)
+    sb.len = sp
     customStatus = true
     redraw()
 
@@ -670,14 +657,14 @@ private noinline fun launchBootApp(appName: string, reuFallbackBank: ubyte) {
     val tid: ubyte = res.lo
     val loadErr: ubyte = res.hi & 0x0f
     if (tid != 0xff) {
-        sp = setBufStr(statusBuf, a"Started ", 60)
-        statusLen = appendBufStr(statusBuf, sp, appName, 60)
+        sp = setBufStr(sb.buf, a"Started ", 60)
+        sb.len = appendBufStr(sb.buf, sp, appName, 60)
         customStatus = true
     } else if (loadErr == 1 || loadErr == 6) {
         setStatusStr(a"No free REU bank/task")
     } else {
-        sp = setBufStr(statusBuf, appName, 60)
-        statusLen = appendBufStr(statusBuf, sp, a" load failed", 60)
+        sp = setBufStr(sb.buf, appName, 60)
+        sb.len = appendBufStr(sb.buf, sp, a" load failed", 60)
         customStatus = true
     }
     redraw()
@@ -716,6 +703,8 @@ private noinline fun activateSelected() {
             launchBootApp(a"PREFS", 14)
         } else if (idx == 8) {
             launchBootApp(a"TASKS", 11)
+        } else if (idx == 9) {
+            launchBootApp(a"LAUNCHER", 9)
         }
     } else if (currentView == VIEW_REU) {
         if (idx == 0) {
@@ -761,14 +750,14 @@ private noinline fun activateSelected() {
             val loadErr: ubyte = res.hi & 0x0f
             if (tid != 0xff) {
                 val dispLen: ubyte = iecEntryNameToAscii(dIdx, rowDispBuf, 20)
-                var p: ubyte = setBufStr(statusBuf, a"Started ", 60)
+                var p: ubyte = setBufStr(sb.buf, a"Started ", 60)
                 var k: ubyte = 0
                 while (k < dispLen && p < 60) {
-                    statusBuf[p] = rowDispBuf[k]
+                    sb.buf[p] = rowDispBuf[k]
                     p++; k++
                 }
-                statusBuf[p] = 0
-                statusLen = p
+                sb.buf[p] = 0
+                sb.len = p
                 customStatus = true
             } else if (iecErr != 0) {
                 setStatusStr(a"IEC load error")
@@ -781,7 +770,7 @@ private noinline fun activateSelected() {
             }
             redraw()
         } else {
-            statusLen = iecEntryNameToAscii(dIdx, statusBuf, 40)
+            sb.len = iecEntryNameToAscii(dIdx, sb.buf, 40)
             customStatus = true
             redraw()
         }
@@ -964,7 +953,7 @@ private noinline fun handleEvent(ev: GuiEvent^) {
 
 fun main() {
     // Centered on the 40x25 desktop: cols 5..33, rows 3..20 (leaves left & right icons visible!)
-    win.openColors(col = 5, row = 3, wCols = 29, hRows = 18, title = a"Volumes")
+        win.openColors(col = 5, row = 3, wCols = 29, hRows = WIN_H_ROWS, title = a"Volumes")
     win.menuBar {
         menu(a"File") {
             item(1, a"Open")
