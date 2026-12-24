@@ -16,11 +16,13 @@ import pl.qus.wolin.ast.CharLit
 import pl.qus.wolin.ast.ContinueStmt
 import pl.qus.wolin.ast.Convert
 import pl.qus.wolin.ast.DeferStmt
+import pl.qus.wolin.ast.DestructuringDecl
 import pl.qus.wolin.ast.DynamicAddress
 import pl.qus.wolin.ast.Expr
 import pl.qus.wolin.ast.ExprStmt
 import pl.qus.wolin.ast.ForStmt
 import pl.qus.wolin.ast.FreeClosureExpr
+import pl.qus.wolin.ast.TupleLit
 import pl.qus.wolin.ast.FunDecl
 import pl.qus.wolin.ast.FunctionLit
 import pl.qus.wolin.ast.IfExpr
@@ -181,6 +183,7 @@ object VTablePruner {
                         }
                     }
                 }
+                is DestructuringDecl -> stmt.init?.let { walkExpr(it, returnType) }
                 is ExprStmt -> walkExpr(stmt.expr, returnType)
                 is IfStmt -> {
                     walkExpr(stmt.cond, returnType)
@@ -224,6 +227,7 @@ object VTablePruner {
 
         walkExpr = { expr, returnType ->
             when (expr) {
+                is TupleLit -> expr.elements.forEach { walkExpr(it, returnType) }
                 is Call -> {
                     walkExpr(expr.callee, returnType)
                     expr.args.forEach { walkExpr(it, returnType) }

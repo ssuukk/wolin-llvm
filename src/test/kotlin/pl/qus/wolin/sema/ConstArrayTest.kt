@@ -127,11 +127,9 @@ class ConstArrayTest {
         assertEquals(listOf("0", "1"), v.elements.map { it.spelling })
     }
 
-    @Test fun `const val struct array is rejected`() {
-        assertRejected(
-            "struct P { var x: ubyte }\nconst val A: P[2] = []\nfun main() {}",
-            "A const array must have a scalar element type",
-        )
+    @Test fun `const val struct array is accepted`() {
+        val program = check("struct P { var x: ubyte }\nconst val A: P[2] = []\nfun main() {}")
+        assertTrue(program.globals.single().constValue is ConstValue.StructArrayValue)
     }
 
     @Test fun `generator with wrong parameter count is rejected`() {

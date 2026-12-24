@@ -114,12 +114,17 @@ struct TextBox {
     var len: ubyte = 0
     var pos: ubyte = 0
     var buf: ubyte[28]
+    var focused: bool = true
 }
 
 impl TextBox : Widget {
     fun draw(var b: DrawBatch^) {
         b.box(this.x, this.y, this.w, this.h, GuiBoxStyle.SUNKEN)
-        b.textWithCursorAt(this.x + 5, this.y + 4, this.buf, this.len, this.pos, FontStyle.NORMAL)
+        if (this.focused) {
+            b.textWithCursorAt(this.x + 5, this.y + 4, this.buf, this.len, this.pos, FontStyle.NORMAL)
+        } else {
+            b.textBytes(this.x + 5, this.y + 4, this.buf, 0, this.len, FontStyle.NORMAL)
+        }
     }
 
     fun onEvent(ev: GuiEvent^): bool {
@@ -254,6 +259,60 @@ struct StatusBar {
     var maxChars: ubyte = 40
     var len: ubyte = 0
     var buf: ubyte[64]
+}
+
+private fun statusTextLimit(maxChars: ubyte): ubyte {
+    return if (maxChars > 63) 63 else maxChars
+}
+
+impl StatusBar {
+    fun setText(s: string): ubyte {
+        this.len = guiBufSetStr(this.buf, s, statusTextLimit(this.maxChars))
+        return this.len
+    }
+
+    fun setStatusMsg(s: string): ubyte {
+        return this.setText(s)
+    }
+
+    fun setTextBytes(src: ubyte[], n: ubyte): ubyte {
+        val lim: ubyte = statusTextLimit(this.maxChars)
+        var count: ubyte = if (n > lim) lim else n
+        var i: ubyte = 0
+        while (i < count) {
+            this.buf[i] = src[i]
+            i++
+        }
+        this.buf[count] = 0
+        this.len = count
+        return count
+    }
+
+    fun appendText(s: string): ubyte {
+        val lim: ubyte = statusTextLimit(this.maxChars)
+        val start: ubyte = if (this.len > lim) lim else this.len
+        this.len = guiBufAppendStr(this.buf, start, s, lim)
+        return this.len
+    }
+
+    fun appendDec(value: uword): ubyte {
+        val lim: ubyte = statusTextLimit(this.maxChars)
+        val start: ubyte = if (this.len > lim) lim else this.len
+        this.len = guiBufAppendDec(this.buf, start, value, lim)
+        return this.len
+    }
+
+    fun appendBytes(src: ubyte[], n: ubyte): ubyte {
+        val lim: ubyte = statusTextLimit(this.maxChars)
+        val start: ubyte = if (this.len > lim) lim else this.len
+        this.len = guiBufAppendBytes(this.buf, start, src, n, lim)
+        return this.len
+    }
+
+    fun clear() {
+        this.len = 0
+        this.buf[0] = 0
+    }
 }
 
 impl StatusBar : Widget {

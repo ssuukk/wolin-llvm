@@ -461,6 +461,8 @@ class GuiIecLoadRunTest {
                 stdlib.resolve("wolin/os/syscalls.kt").toString(),
                 stdlib.resolve("wolin/gui/syscalls.kt").toString(),
                 stdlib.resolve("wolin/gui/client/reu_buf.kt").toString(),
+                stdlib.resolve("wolin/gui/client/fmt.kt").toString(),
+                stdlib.resolve("wolin/gui/client/iec_client.kt").toString(),
                 stdlib.resolve("wolin/gui/client/iec_dir.kt").toString(),
                 src.toString(),
             ),
@@ -610,6 +612,8 @@ class GuiIecLoadRunTest {
                 stdlib.resolve("wolin/os/syscalls.kt").toString(),
                 stdlib.resolve("wolin/gui/syscalls.kt").toString(),
                 stdlib.resolve("wolin/gui/client/reu_buf.kt").toString(),
+                stdlib.resolve("wolin/gui/client/fmt.kt").toString(),
+                stdlib.resolve("wolin/gui/client/iec_client.kt").toString(),
                 stdlib.resolve("wolin/gui/client/iec_dir.kt").toString(),
                 browserSrc.toString(),
             ),
@@ -934,6 +938,8 @@ class GuiIecLoadRunTest {
                 stdlib.resolve("wolin/os/syscalls.kt").toString(),
                 stdlib.resolve("wolin/gui/syscalls.kt").toString(),
                 stdlib.resolve("wolin/gui/client/reu_buf.kt").toString(),
+                stdlib.resolve("wolin/gui/client/fmt.kt").toString(),
+                stdlib.resolve("wolin/gui/client/iec_client.kt").toString(),
                 stdlib.resolve("wolin/gui/client/iec_dir.kt").toString(),
                 src.toString(),
             ),
@@ -1040,6 +1046,8 @@ class GuiIecLoadRunTest {
                 stdlib.resolve("wolin/os/syscalls.kt").toString(),
                 stdlib.resolve("wolin/gui/syscalls.kt").toString(),
                 stdlib.resolve("wolin/gui/client/reu_buf.kt").toString(),
+                stdlib.resolve("wolin/gui/client/fmt.kt").toString(),
+                stdlib.resolve("wolin/gui/client/iec_client.kt").toString(),
                 stdlib.resolve("wolin/gui/client/iec_dir.kt").toString(),
                 src.toString(),
             ),
@@ -1117,6 +1125,13 @@ class GuiIecLoadRunTest {
                 out[11] = tmp[0]
                 out[12] = iecEntryNameToAscii(3, tmp, 8)
                 out[13] = tmp[0]
+                // Exhaust the process REU arena, then verify a larger table
+                // request is reported as empty instead of producing blank rows.
+                var guard: uword = 0
+                while (guard < 2000 && procReuAlloc(64) != 0) guard++
+                iecDirParserReset(240, true)
+                out[14] = iecDirCount
+                out[15] = iecDirTable.maxSlots
                 out[63] = 0x66
                 while (true) {}
             }
@@ -1131,6 +1146,8 @@ class GuiIecLoadRunTest {
                 stdlib.resolve("wolin/os/syscalls.kt").toString(),
                 stdlib.resolve("wolin/gui/syscalls.kt").toString(),
                 stdlib.resolve("wolin/gui/client/reu_buf.kt").toString(),
+                stdlib.resolve("wolin/gui/client/fmt.kt").toString(),
+                stdlib.resolve("wolin/gui/client/iec_client.kt").toString(),
                 stdlib.resolve("wolin/gui/client/iec_dir.kt").toString(),
                 src.toString(),
             ),
@@ -1152,5 +1169,7 @@ class GuiIecLoadRunTest {
         assertEquals(1, dump[10], "first file name length is 1; dump=$dump")
         assertEquals('A'.code, dump[11], "first file name is A; dump=$dump")
         assertEquals('C'.code, dump[13], "third file name is C; dump=$dump")
+        assertEquals(0, dump[14], "failed table allocation must leave count at 0; dump=$dump")
+        assertEquals(4, dump[15], "failed resize must keep the previous table size; dump=$dump")
     }
 }

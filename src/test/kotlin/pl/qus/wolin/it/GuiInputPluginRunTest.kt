@@ -40,6 +40,7 @@ class GuiInputPluginRunTest {
                     "--os-gui-drv", "-o", drv1351Prg.toString(),
                     stdlib.resolve("c64/cia.kt").toString(),
                     stdlib.resolve("wolin/gui/syscalls.kt").toString(),
+                    stdlib.resolve("wolin/gui/joystick.kt").toString(),
                     "examples/gui_os/drivers/drv_1351.kt",
                 ),
             ),
@@ -47,6 +48,26 @@ class GuiInputPluginRunTest {
         )
         val drv1351Payload = Files.readAllBytes(drv1351Prg).copyOfRange(2, Files.readAllBytes(drv1351Prg).size)
         assertTrue(drv1351Payload.size in 16..768, "drv_1351 payload=${drv1351Payload.size}")
+
+        // All three drivers share the joystick delta helper and must fit the slot.
+        for (drvName in listOf("drv_joy2", "drv_amiga")) {
+            val drvPrg = dir.resolve("$drvName.prg")
+            assertEquals(
+                0,
+                runCli(
+                    listOf(
+                        "--os-gui-drv", "-o", drvPrg.toString(),
+                        stdlib.resolve("c64/cia.kt").toString(),
+                        stdlib.resolve("wolin/gui/syscalls.kt").toString(),
+                        stdlib.resolve("wolin/gui/joystick.kt").toString(),
+                        "examples/gui_os/drivers/$drvName.kt",
+                    ),
+                ),
+                "$drvName failed to build",
+            )
+            val payload = Files.readAllBytes(drvPrg).copyOfRange(2, Files.readAllBytes(drvPrg).size)
+            assertTrue(payload.size in 16..768, "$drvName payload=${payload.size}")
+        }
 
         val customDrvSrc = dir.resolve("drv_custom.kt")
         customDrvSrc.writeText(
@@ -188,6 +209,14 @@ class GuiInputPluginRunTest {
                 out[33] = guiCursorX.lo // 167
                 out[34] = guiCursorY    // 97
 
+                // Shared joystick mapping: packed word has hi=dy, lo=dx.
+                val jdLeft: uword = joystickDelta(JoystickButton.LEFT, 2)
+                out[35] = jdLeft.lo        // 0xfe (-2)
+                out[36] = jdLeft.hi        // 0
+                val jdDown: uword = joystickDelta(JoystickButton.DOWN, 3)
+                out[37] = jdDown.lo        // 0
+                out[38] = jdDown.hi        // 3
+
                 out[47] = 0xaa
                 while (true) {}
             }
@@ -219,6 +248,7 @@ class GuiInputPluginRunTest {
                 stdlib.resolve("wolin/gui/syscalls.kt"),
                 stdlib.resolve("wolin/gui/events.kt"),
                 stdlib.resolve("wolin/gui/input_driver.kt"),
+                stdlib.resolve("wolin/gui/joystick.kt"),
                 stdlib.resolve("wolin/gui/syscall_impl.kt"),
                 mainSrc,
             )
@@ -275,6 +305,10 @@ class GuiInputPluginRunTest {
             assertEquals('U'.code, d[32], "mouse name[1] == 'U'")
             assertEquals(167, d[33], "cursor X moved 160 + 7 == 167")
             assertEquals(97, d[34], "cursor Y moved 100 - 3 == 97")
+            assertEquals(0xfe, d[35], "joystick LEFT dx packs into low byte")
+            assertEquals(0, d[36], "joystick LEFT dy == 0")
+            assertEquals(0, d[37], "joystick DOWN dx == 0")
+            assertEquals(3, d[38], "joystick DOWN dy packs into high byte")
         } finally {
             workDir.toFile().deleteRecursively()
             dir.toFile().deleteRecursively()

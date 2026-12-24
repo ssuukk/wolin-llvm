@@ -36,17 +36,18 @@ private fun redraw() {
     }
 }
 
+private const val HELLO_MENU: MenuEntry[2] = [
+    [0, a"File"],
+    [1, a"Close"]
+]
+
 fun main() {
     win.openColors(
         col = 4, row = 3, wCols = 30, hRows = 21, title = a"Hello",
         lead = GuiColor.PURPLE, bg = GuiColor.WHITE,
         chromeLead = GuiColor.WHITE, chromeBg = GuiColor.PURPLE
     )
-    win.menuBar {
-        menu(a"File") {
-            item(1, a"Close")
-        }
-    }
+    win.menuBarTable(HELLO_MENU, 2)
     redraw()
 
     win.eventLoop {

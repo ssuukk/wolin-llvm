@@ -22,6 +22,9 @@ class ReuBank0LayoutTest {
 
     private val bamStart = 0x0100
     private val bamEnd = 0x2100          // 32 BAM pages: $0100-$20FF
+    private val filePickReqStart = 0x7E00
+    private val filePickResStart = 0x7E40
+    private val filePickBlockBytes = 64
     private val bootPathStart = 0x7F80
     private val bootPathBytes = 96
     private val fontBase = 0x8000
@@ -68,6 +71,8 @@ class ReuBank0LayoutTest {
 
         val regions = listOf(
             Region("reu_heap BAM", bamStart, bamEnd),
+            Region("FILE_PICK_REQ", filePickReqStart, filePickReqStart + filePickBlockBytes),
+            Region("FILE_PICK_RES", filePickResStart, filePickResStart + filePickBlockBytes),
             Region("BOOT_PATH", bootPathStart, bootPathStart + bootPathBytes),
             Region("SYSFONT", fontBase, fontBase + font.size),
             Region("KEYMAP_US", keymapBase, keymapBase + keymap.size),
@@ -87,6 +92,8 @@ class ReuBank0LayoutTest {
 
     @Test fun `production constants and asset loaders match the Bank 0 layout`() {
         assertEquals(bootPathStart, layoutConst("examples/gui_os/boot.kt", "BOOT_PATH_REU_OFF"))
+        assertEquals(filePickReqStart, layoutConst("stdlib/wolin/gui/syscalls.kt", "GUI_FILE_PICK_REQ_REU_OFF"))
+        assertEquals(filePickResStart, layoutConst("stdlib/wolin/gui/syscalls.kt", "GUI_FILE_PICK_RES_REU_OFF"))
         assertEquals(fontBase, layoutConst("stdlib/wolin/gui/font_reu.kt", "GUI_FONT_REU_BASE"))
         assertEquals(iconsBase, layoutConst("stdlib/wolin/gui/desktop.kt", "GUI_ICON_REU_BASE"))
         assertEquals(iconsBase, layoutConst("examples/gui_os/app_launcher.kt", "ICON_REU_BASE"))

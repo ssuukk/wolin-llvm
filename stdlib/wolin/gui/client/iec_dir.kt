@@ -25,6 +25,7 @@ package wolin.gui
 const val IEC_DIR_MAX_ENTRIES: ubyte = 240
 const val IEC_ENTRY_STRIDE: ubyte = 64  // 56 B raw name (55+NUL) + len + kind + blocks(2) + type(4)
 const val IEC_NAME_MAX: ubyte = 55
+const val IEC_DIR_ERR_ALLOC: ubyte = 0xfe
 
 // Record layout shared by callers that read `iecDirTable` directly from an
 // overlay (the file requester renders rows without crossing overlay windows).
@@ -199,9 +200,7 @@ noinline fun iecEntryNameToAscii(
 // Convert user-typed ASCII into PETSCII matching Wolin's PetsciiConverter
 // ('a'..'z' -> $41-$5A, 'A'..'Z' -> $C1-$DA, punctuation/digits unchanged).
 fun iecAsciiCharToPetscii(c: ubyte): ubyte {
-    if (c >= 0x61 && c <= 0x7a) return c - 0x20
-    if (c >= 0x41 && c <= 0x5a) return c + 0x80
-    return c
+    return iecAsciiToPetscii(c)
 }
 
 // --- Entry classification ---
@@ -233,7 +232,6 @@ noinline fun iecDirParserReset(
     maxEntries: ubyte = IEC_DIR_MAX_ENTRIES,
     includeParent: bool = false
 ) {
-    iecDirTable.ensureAlloc(maxEntries, IEC_ENTRY_STRIDE)
     iecCachedIdx = 0xff
     iecDirCount = 0
     iecDirTotalSeen = 0
@@ -241,13 +239,17 @@ noinline fun iecDirParserReset(
     iecDirHasFreeBlocks = false
     iecDirHeaderLen = 0
     iecDirHeader[0] = 0
-    pCapacity = maxEntries
+    pCapacity = 0
     pState = PARSE_HDR_LO
     pNextLo = 0
     pBlkLo = 0
     pBlocks = 0
     pLineIdx = 0
     pLineLen = 0
+    if (!iecDirTable.ensureAlloc(maxEntries, IEC_ENTRY_STRIDE)) {
+        return
+    }
+    pCapacity = maxEntries
     if (includeParent && maxEntries > 0) {
         var z: ubyte = 0
         while (z < IEC_ENTRY_STRIDE) {
@@ -459,37 +461,15 @@ noinline fun iecDirParserFeed(buf: ubyte[], len: ubyte): bool {
 
 // Read channel 15 DOS/Meatloaf status string into `iecDirStatusBuf` (ASCII).
 noinline fun iecReadStatus(device: ubyte): ubyte {
-    sysGuiBatchLock()
-    val r: uword = guiIecOpRead(device, 15, 63)
-    val n: ubyte = r.lo
-    val err: ubyte = r.hi ushr 4
-    var i: ubyte = 0
-    while (i < n && i < 63) {
-        val b: ubyte = guiSysBatchBuf[i.toUword()]
-        if (b == 0x0d || b == 0x0a) break
-        var ch: ubyte = a' '
-        if (b >= 0xc1 && b <= 0xda) ch = b - 0x80
-        else if (b >= 0x20 && b <= 0x7e) ch = b
-        iecDirStatusBuf[i] = ch
-        i++
-    }
-    iecDirStatusBuf[i] = 0
-    iecDirStatusLen = i
-    sysGuiBatchUnlock()
+    val (err, n) = iecReadCh15Status(device, iecDirStatusBuf, 63)
+    iecDirStatusLen = n
     iecDirLastErr = err
     return err
 }
 
 // Send `CD←` (PETSCII $43 $44 $5F) on channel 15 to ascend one directory/image.
 noinline fun iecCdParent(device: ubyte): ubyte {
-    sysGuiBatchLock()
-    var p: ubyte = 0
-    while (IEC_CMD_CD_PARENT[p] != 0 && p < 8) {
-        guiSysBatchBuf[p.toUword()] = IEC_CMD_CD_PARENT[p]
-        p++
-    }
-    val err: ubyte = guiIecOpWrite(device, 15, p)
-    sysGuiBatchUnlock()
+    val err: ubyte = iecWriteCh15(device, IEC_CMD_CD_PARENT)
     iecDirLastErr = err
     if (err == 0) {
         iecReadStatus(device)
@@ -501,20 +481,7 @@ noinline fun iecCdParent(device: ubyte): ubyte {
 noinline fun iecCdEntry(device: ubyte, idx: ubyte): ubyte {
     if (!loadEntryCache(idx)) return 1
     val argLen: ubyte = iecEntryBuf[REC_OFF_NAMELEN]
-    sysGuiBatchLock()
-    var p: ubyte = 0
-    while (IEC_CMD_CD[p] != 0 && p < 16) {
-        guiSysBatchBuf[p.toUword()] = IEC_CMD_CD[p]
-        p++
-    }
-    var k: ubyte = 0
-    while (k < argLen && p < 250) {
-        guiSysBatchBuf[p.toUword()] = iecEntryBuf[k]
-        p++
-        k++
-    }
-    val err: ubyte = guiIecOpWrite(device, 15, p)
-    sysGuiBatchUnlock()
+    val err: ubyte = iecWriteCh15Prefixed(device, IEC_CMD_CD, iecEntryBuf, argLen, false, true)
     iecDirLastErr = err
     if (err == 0) {
         iecReadStatus(device)
@@ -530,70 +497,14 @@ noinline fun iecCdEntry(device: ubyte, idx: ubyte): ubyte {
 noinline fun iecEnsureUtf8Probed(device: ubyte) {
     if (iecUtf8ProbedDev == device) return
     iecUtf8ProbedDev = device
-    iecDirUtf8Mode = false
-
-    // Step 1: 1541-safe `X?` probe (1541 returns 31,SYNTAX ERROR; Meatloaf returns 09,MEATLOAF...).
-    sysGuiBatchLock()
-    guiSysBatchBuf[0] = IEC_CMD_PROBE_X[0]
-    guiSysBatchBuf[1] = IEC_CMD_PROBE_X[1]
-    val xErr: ubyte = guiIecOpWrite(device, 15, 2)
-    sysGuiBatchUnlock()
-    if (xErr != 0) return
-    if (iecReadStatus(device) != 0) return
-    if (iecDirStatusLen < 3 || iecDirStatusBuf[0] != a'0' || iecDirStatusBuf[1] != a'9') {
-        return
-    }
-
-    // Step 2: Drive is SD2IEC/Meatloaf-class (`09,...`); request `UTF8:1`.
-    sysGuiBatchLock()
-    var p: ubyte = 0
-    while (IEC_CMD_UTF8_ON[p] != 0 && p < 8) {
-        guiSysBatchBuf[p.toUword()] = IEC_CMD_UTF8_ON[p]
-        p++
-    }
-    val err: ubyte = guiIecOpWrite(device, 15, p)
-    sysGuiBatchUnlock()
-    if (err != 0) return
-    if (iecReadStatus(device) != 0) return
-    if (iecDirStatusLen >= 7 && iecDirStatusBuf[0] == a'0' && iecDirStatusBuf[1] == a'0') {
-        var i: ubyte = 2
-        while (i + 3 < iecDirStatusLen) {
-            val c0: ubyte = iecDirStatusBuf[i]
-            val c1: ubyte = iecDirStatusBuf[i + 1]
-            val c2: ubyte = iecDirStatusBuf[i + 2]
-            val c3: ubyte = iecDirStatusBuf[i + 3]
-            if ((c0 == a'U' || c0 == a'u') &&
-                (c1 == a'T' || c1 == a't') &&
-                (c2 == a'F' || c2 == a'f') &&
-                c3 == a'8'
-            ) {
-                iecDirUtf8Mode = true
-                return
-            }
-            i++
-        }
-    }
+    iecDirUtf8Mode = iecEnableUtf8(device)
 }
 
 // Send `CD:<asciiOrUtf8Path>` on channel 15. Sends raw UTF-8 when `iecDirUtf8Mode`
 // is active, or converts ASCII to PETSCII for standard 1541/SD2IEC drives.
 noinline fun iecCdAsciiPath(device: ubyte, asciiBuf: ubyte[], asciiLen: ubyte): ubyte {
     iecEnsureUtf8Probed(device)
-    sysGuiBatchLock()
-    var p: ubyte = 0
-    while (IEC_CMD_CD[p] != 0 && p < 8) {
-        guiSysBatchBuf[p.toUword()] = IEC_CMD_CD[p]
-        p++
-    }
-    var i: ubyte = 0
-    while (i < asciiLen && p < 250) {
-        val ch: ubyte = asciiBuf[i]
-        guiSysBatchBuf[p.toUword()] = if (iecDirUtf8Mode) ch else iecAsciiCharToPetscii(ch)
-        p++
-        i++
-    }
-    val err: ubyte = guiIecOpWrite(device, 15, p)
-    sysGuiBatchUnlock()
+    val err: ubyte = iecWriteCh15Prefixed(device, IEC_CMD_CD, asciiBuf, asciiLen, true, iecDirUtf8Mode)
     iecDirLastErr = err
     if (err == 0) {
         iecReadStatus(device)
@@ -610,10 +521,13 @@ noinline fun iecDirLoad(
 ): ubyte {
     iecEnsureUtf8Probed(device)
     iecDirParserReset(maxEntries, includeParent)
-    sysGuiBatchLock()
-    guiSysBatchBuf[0] = IEC_CMD_DIR[0]
-    val openErr: ubyte = guiIecOpOpen(device, 0, 1)
-    sysGuiBatchUnlock()
+    if (iecDirTable.stride != IEC_ENTRY_STRIDE || iecDirTable.maxSlots < maxEntries) {
+        iecDirLastErr = IEC_DIR_ERR_ALLOC
+        return IEC_DIR_ERR_ALLOC
+    }
+    var dirCmd: ubyte[1]
+    dirCmd[0] = IEC_CMD_DIR[0]
+    val openErr: ubyte = iecStageOpen(device, 0, dirCmd, 1)
     iecDirLastErr = openErr
     if (openErr != 0) {
         return openErr
@@ -621,16 +535,9 @@ noinline fun iecDirLoad(
 
     var err: ubyte = 0
     while (true) {
-        sysGuiBatchLock()
-        val r: uword = guiIecOpRead(device, 0, 128)
+        val r: uword = iecReadChunk(device, 0, 128, pChunkBuf, 128)
         val got: ubyte = r.lo
         val hi: ubyte = r.hi
-        var i: ubyte = 0
-        while (i < got) {
-            pChunkBuf[i] = guiSysBatchBuf[i.toUword()]
-            i++
-        }
-        sysGuiBatchUnlock()
 
         err = hi ushr 4
         val eof: bool = (hi & 1) != 0
@@ -652,13 +559,5 @@ noinline fun iecDirLoad(
 noinline fun iecExecEntry(device: ubyte, idx: ubyte, prio: ubyte = 2): uword {
     if (!loadEntryCache(idx)) return uword(0x10, 0xff)
     val len: ubyte = iecEntryBuf[REC_OFF_NAMELEN]
-    sysGuiBatchLock()
-    var k: ubyte = 0
-    while (k < len) {
-        guiSysBatchBuf[k.toUword()] = iecEntryBuf[k]
-        k++
-    }
-    val res: uword = guiIecOpExec(device, prio, len)
-    sysGuiBatchUnlock()
-    return res
+    return iecStageExec(device, prio, iecEntryBuf, len)
 }

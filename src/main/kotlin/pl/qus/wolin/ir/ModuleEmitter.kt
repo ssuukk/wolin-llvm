@@ -13,6 +13,7 @@ import pl.qus.wolin.ast.BoolLit
 import pl.qus.wolin.ast.BreakStmt
 import pl.qus.wolin.ast.Call
 import pl.qus.wolin.ast.ContinueStmt
+import pl.qus.wolin.ast.DestructuringDecl
 import pl.qus.wolin.ast.CpuRegister
 import pl.qus.wolin.ast.Convert
 import pl.qus.wolin.ast.DeferStmt
@@ -33,6 +34,7 @@ import pl.qus.wolin.ast.JoinWordsExpr
 import pl.qus.wolin.ast.LabelStmt
 import pl.qus.wolin.ast.LocalDecl
 import pl.qus.wolin.ast.Location
+import pl.qus.wolin.ast.TupleLit
 import pl.qus.wolin.ast.MemberAccess
 import pl.qus.wolin.ast.Program
 import pl.qus.wolin.ast.ReturnAtStmt
@@ -55,6 +57,8 @@ import pl.qus.wolin.sema.TypeKind
 import pl.qus.wolin.sema.Types
 import pl.qus.wolin.sema.WolinType
 import pl.qus.wolin.sema.arrayLength
+import pl.qus.wolin.sema.sizeOf
+import pl.qus.wolin.sema.zeroFor as zeroConstFor
 
 /**
  * Emits the whole module: the `target triple` line, the global section and
@@ -111,7 +115,23 @@ class ModuleEmitter(
         emitForeignDeclarations(program, mangledPrefix, constants)
         emitForeignGlobals(program, mangledPrefix, constants)
 
-        for (fn in (program.functions + program.monomorphizedFunctions)) {
+        val allFunctions = program.functions + program.monomorphizedFunctions
+        if (allFunctions.any { it.overlayId != null }) {
+            val enterSym = "wolin.gui.overlay.procOvlEnter\$u8"
+            val leaveSym = "wolin.gui.overlay.procOvlLeave\$u8"
+            if (allFunctions.none { Mangler.functionSymbol(mangledPrefix, it) == enterSym } &&
+                constants.none { it.startsWith("declare i8 @\"$enterSym\"") }
+            ) {
+                constants += "declare i8 @\"$enterSym\"(i8)"
+            }
+            if (allFunctions.none { Mangler.functionSymbol(mangledPrefix, it) == leaveSym } &&
+                constants.none { it.startsWith("declare void @\"$leaveSym\"") }
+            ) {
+                constants += "declare void @\"$leaveSym\"(i8)"
+            }
+        }
+
+        for (fn in allFunctions) {
             if (fn.typeParams.isNotEmpty()) continue
             if (fn.isInline && fn.params.any { it.type.kind == TypeKind.FUNCTION && it.type.receiverType != null }) continue
             val params = functionIrParams(fn)
@@ -145,6 +165,11 @@ class ModuleEmitter(
             }
             if (fn.isInterrupt && fn.returnAt.isNotEmpty() && !canEmitLeafIrq(fn)) {
                 emitInterruptWithReturnAt(fn, params, program, mangledPrefix, constants, stmt)
+                continue
+            }
+            val overlay = fn.overlayId
+            if (overlay != null) {
+                emitOverlayFunction(fn, overlay, params, program, mangledPrefix, stmt)
                 continue
             }
             val attributes = functionAttributes(fn)
@@ -346,6 +371,24 @@ class ModuleEmitter(
             if (g.type.kind == TypeKind.ARRAY) {
                 val ety = g.type.elementType ?: throw error("Array ${g.name} has no element type")
                 val count = arrayCount(g.type)
+                val aggregate = g.constValue
+                if (aggregate is ConstValue.StringArrayValue) {
+                    val entries = (0 until count).joinToString(", ") { i ->
+                        val value = aggregate.elements.getOrNull(i)
+                        if (value is ConstValue.StringValue) "ptr ${stringPointer(value.bytes)}" else "ptr null"
+                    }
+                    val linkage = if (g.isConst) "constant" else "global"
+                    constants += placedGlobal(
+                        g,
+                        isZeroInit = false,
+                        "@\"$prefix.${g.name}\" = $linkage [$count x ptr] [$entries]",
+                    )
+                    continue
+                }
+                if (aggregate is ConstValue.StructArrayValue) {
+                    constants += emitStructTable(prefix, g, count, aggregate, ::stringPointer)
+                    continue
+                }
                 if (ety.kind == TypeKind.STRUCT) {
                     val size = structOf(ety).size
                     constants += placedGlobal(
@@ -389,6 +432,259 @@ class ModuleEmitter(
         }
     }
 
+    private fun structContainsPointer(type: WolinType): Boolean {
+        val decl = structOf(type)
+        return decl.fields.any { field ->
+            field.type.kind == TypeKind.STRING ||
+                (field.type.kind == TypeKind.STRUCT && structContainsPointer(field.type))
+        }
+    }
+
+    private fun structFieldTypeName(type: WolinType): String = when (type.kind) {
+        TypeKind.STRING -> "ptr"
+        TypeKind.STRUCT -> packedStructType(structOf(type))
+        else -> TypeMapper.ir(type).llvmName()
+    }
+
+    private fun packedStructType(decl: StructDecl): String {
+        val parts = mutableListOf<String>()
+        var offset = 0
+        for (member in decl.members) {
+            when (member) {
+                is Ast.StructMember.Pad -> {
+                    parts += "[${member.bytes} x i8]"
+                    offset += member.bytes
+                }
+                is Ast.StructMember.Field -> {
+                    val field = member.decl
+                    val target = decl.fieldOffsets[field.name] ?: offset
+                    if (target > offset) parts += "[${target - offset} x i8]"
+                    parts += structFieldTypeName(field.type)
+                    offset = target + emitterTypeSize(field.type)
+                }
+            }
+        }
+        if (offset < decl.size) parts += "[${decl.size - offset} x i8]"
+        return "<{ ${parts.joinToString(", ")} }>"
+    }
+
+    private fun emitterTypeSize(type: WolinType): Int = when (type.kind) {
+        TypeKind.STRUCT -> structOf(type).size
+        else -> sizeOf(type)
+    }
+
+    private fun emitStructTable(
+        prefix: String,
+        g: GlobalDecl,
+        count: Int,
+        table: ConstValue.StructArrayValue,
+        stringPointer: (ByteArray) -> String,
+    ): String {
+        val decl = structOf(g.type.elementType!!)
+        val linkage = if (g.isConst) "constant" else "global"
+        if (!structContainsPointer(g.type.elementType!!)) {
+            val rows = (0 until count).map { idx ->
+                val element = table.elements.getOrNull(idx)
+                val bytes = ByteArray(decl.size)
+                if (element != null) writeStructBytes(bytes, 0, decl, element)
+                val body = bytes.joinToString(", ") { "i8 ${it.toInt() and 0xff}" }
+                "[${bytes.size} x i8] [$body]"
+            }
+            return placedGlobal(
+                g,
+                isZeroInit = false,
+                "@\"$prefix.${g.name}\" = $linkage [$count x [${decl.size} x i8]] [${rows.joinToString(", ")}]",
+            )
+        }
+        val ty = packedStructType(decl)
+        val rows = (0 until count).map { idx ->
+            val element = table.elements.getOrNull(idx)
+            val value = if (element != null) structValueBody(decl, element, stringPointer) else "<{ ${zeroAggregateFields(decl)} }>"
+            "$ty $value"
+        }
+        return placedGlobal(
+            g,
+            isZeroInit = false,
+            "@\"$prefix.${g.name}\" = $linkage [$count x $ty] [${rows.joinToString(", ")}]",
+        )
+    }
+
+    private fun zeroAggregateFields(decl: StructDecl): String {
+        val parts = mutableListOf<String>()
+        var offset = 0
+        for (member in decl.members) {
+            when (member) {
+                is Ast.StructMember.Pad -> {
+                    parts += "[${member.bytes} x i8] zeroinitializer"
+                    offset += member.bytes
+                }
+                is Ast.StructMember.Field -> {
+                    val field = member.decl
+                    val target = decl.fieldOffsets[field.name] ?: offset
+                    if (target > offset) parts += "[${target - offset} x i8] zeroinitializer"
+                    parts += zeroFieldValue(field.type)
+                    offset = target + emitterTypeSize(field.type)
+                }
+            }
+        }
+        if (offset < decl.size) parts += "[${decl.size - offset} x i8] zeroinitializer"
+        return parts.joinToString(", ")
+    }
+
+    private fun zeroFieldValue(type: WolinType): String = when (type.kind) {
+        TypeKind.STRING -> "ptr null"
+        TypeKind.STRUCT -> {
+            val decl = structOf(type)
+            packedStructType(decl) + " <{ " + zeroAggregateFields(decl) + " }>"
+        }
+        TypeKind.FLOAT -> "float 0.0"
+        TypeKind.BOOL -> "i1 false"
+        else -> "${TypeMapper.ir(type).llvmName()} 0"
+    }
+
+    private fun structValueBody(
+        decl: StructDecl,
+        value: ConstValue.StructValue,
+        stringPointer: (ByteArray) -> String,
+    ): String {
+        val parts = mutableListOf<String>()
+        var offset = 0
+        var fieldIndex = 0
+        for (member in decl.members) {
+            when (member) {
+                is Ast.StructMember.Pad -> {
+                    parts += "[${member.bytes} x i8] zeroinitializer"
+                    offset += member.bytes
+                }
+                is Ast.StructMember.Field -> {
+                    val field = member.decl
+                    val target = decl.fieldOffsets[field.name] ?: offset
+                    if (target > offset) parts += "[${target - offset} x i8] zeroinitializer"
+                    val v = value.fields.getOrNull(fieldIndex) ?: zeroConstFor(field.type)
+                    parts += fieldValueSpelling(field.type, v, stringPointer)
+                    fieldIndex++
+                    offset = target + emitterTypeSize(field.type)
+                }
+            }
+        }
+        if (offset < decl.size) parts += "[${decl.size - offset} x i8] zeroinitializer"
+        return "<{ ${parts.joinToString(", ")} }>"
+    }
+
+    private fun fieldValueSpelling(
+        type: WolinType,
+        value: ConstValue,
+        stringPointer: (ByteArray) -> String,
+    ): String = when (type.kind) {
+        TypeKind.STRING -> when (value) {
+            is ConstValue.StringValue -> "ptr ${stringPointer(value.bytes)}"
+            is ConstValue.NullValue -> "ptr null"
+            else -> error("Bad string const field value $value")
+        }
+        TypeKind.STRUCT -> {
+            val decl = structOf(type)
+            val sv = value as? ConstValue.StructValue
+                ?: error("Bad struct const field value $value")
+            packedStructType(decl) + " " + structValueBody(decl, sv, stringPointer)
+        }
+        TypeKind.FLOAT -> "float ${constSpelling(value)}"
+        TypeKind.BOOL -> "i1 ${constSpelling(value)}"
+        else -> "${TypeMapper.ir(type).llvmName()} ${constSpelling(value)}"
+    }
+
+    private fun constSpelling(value: ConstValue): String = when (value) {
+        is ConstValue.IntValue -> value.spelling
+        is ConstValue.FloatValue -> value.spelling
+        is ConstValue.BoolValue -> value.spelling
+        else -> error("Unsupported const field value $value")
+    }
+
+    private fun writeStructBytes(bytes: ByteArray, base: Int, decl: StructDecl, value: ConstValue.StructValue) {
+        var offset = 0
+        var fieldIndex = 0
+        for (member in decl.members) {
+            when (member) {
+                is Ast.StructMember.Pad -> offset += member.bytes
+                is Ast.StructMember.Field -> {
+                    val field = member.decl
+                    val target = decl.fieldOffsets[field.name] ?: offset
+                    val v = value.fields.getOrNull(fieldIndex) ?: zeroConstFor(field.type)
+                    writeFieldBytes(bytes, base + target, field.type, v)
+                    fieldIndex++
+                    offset = target + emitterTypeSize(field.type)
+                }
+            }
+        }
+    }
+
+    private fun writeFieldBytes(bytes: ByteArray, at: Int, type: WolinType, value: ConstValue) {
+        when (type.kind) {
+            TypeKind.STRUCT -> {
+                val decl = structOf(type)
+                writeStructBytes(bytes, at, decl, value as ConstValue.StructValue)
+            }
+            TypeKind.STRING -> Unit
+            else -> {
+                val size = emitterTypeSize(type)
+                val bits: Long = when (value) {
+                    is ConstValue.IntValue -> value.bits
+                    is ConstValue.BoolValue -> if (value.value) 1L else 0L
+                    is ConstValue.FloatValue -> value.value.toFloat().toRawBits().toLong()
+                    else -> 0L
+                }
+                for (i in 0 until size) {
+                    bytes[at + i] = ((bits ushr (8 * i)) and 0xff).toByte()
+                }
+            }
+        }
+    }
+
+    /**
+     * Emits an overlay function as an internal body in its `.ovlN` section
+     * plus a resident wrapper that enters and leaves the overlay around the
+     * body call. Callers outside the same overlay/module call the wrapper.
+     */
+    private fun emitOverlayFunction(
+        fn: FunDecl,
+        overlay: Int,
+        params: List<IrValue>,
+        program: Program,
+        mangledPrefix: String,
+        stmt: StmtEmitter,
+    ) {
+        val symbol = Mangler.functionSymbol(mangledPrefix, fn)
+        val bodySymbol = "${symbol}__ovl_body"
+        val retTy = TypeMapper.irReturn(fn.retType ?: Types.unit)
+        b.startFunction(
+            bodySymbol,
+            retTy,
+            params,
+            linkage = "internal",
+            attributes = listOf("noinline"),
+            section = fn.section ?: defaultSection,
+        )
+        stmt.startFunction(mangledPrefix, params, program.globals, fn, program.visibleGlobals)
+        b.endFunction()
+
+        b.startFunction(
+            symbol,
+            retTy,
+            params,
+            attributes = listOf("noinline"),
+        )
+        val idValue = IrValue(overlay.toString(), IrType.I8)
+        val prev = b.call(IrType.I8, "wolin.gui.overlay.procOvlEnter\$u8", listOf(idValue))
+        val result = if (retTy == IrType.Void) {
+            b.callVoid(bodySymbol, params)
+            null
+        } else {
+            b.call(retTy, bodySymbol, params)
+        }
+        b.callVoid("wolin.gui.overlay.procOvlLeave\$u8", listOf(prev))
+        b.ret(result)
+        b.endFunction()
+    }
+
     /** Appends `@section`, `@zeropage`, and `@align` attributes to an LLVM global definition. */
     private fun placedGlobal(g: GlobalDecl, isZeroInit: Boolean, decl: String): String {
         val sec = when {
@@ -412,9 +708,16 @@ class ModuleEmitter(
         type.kind == TypeKind.STRUCT -> "[${structOf(type).size} x i8]"
         type.kind == TypeKind.TRAIT || type.kind == TypeKind.FUNCTION -> "[4 x i8]"
         type.kind == TypeKind.ARRAY && type.elementType?.kind == TypeKind.STRUCT -> {
-            val size = structOf(type.elementType!!).size
-            "[${arrayCount(type)} x [$size x i8]]"
+            val ety = type.elementType!!
+            val decl = structOf(ety)
+            if (structContainsPointer(ety)) {
+                "[${arrayCount(type)} x ${packedStructType(decl)}]"
+            } else {
+                "[${arrayCount(type)} x [${decl.size} x i8]]"
+            }
         }
+        type.kind == TypeKind.ARRAY && type.elementType?.kind == TypeKind.STRING ->
+            "[${arrayCount(type)} x ptr]"
         type.kind == TypeKind.ARRAY && (type.elementType?.kind == TypeKind.TRAIT || type.elementType?.kind == TypeKind.FUNCTION) ->
             "[${arrayCount(type)} x [4 x i8]]"
         type.kind == TypeKind.ARRAY ->
@@ -624,6 +927,7 @@ class ModuleEmitter(
             is StringTemplate -> expr.parts.forEach {
                 if (it is Ast.StringTemplate.Value) collectVarRefs(it.expr, out, visitedInlines, visitedDefaults, ownerPrefix, extOut)
             }
+            is TupleLit -> expr.elements.forEach { collectVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix, extOut) }
             else -> Unit
         }
     }
@@ -642,6 +946,7 @@ class ModuleEmitter(
                 (stmt.location as? DynamicAddress)?.expr?.let { collectVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix, extOut) }
                 stmt.init?.let { collectVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix, extOut) }
             }
+            is DestructuringDecl -> stmt.init?.let { collectVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix, extOut) }
             is ExprStmt -> collectVarRefs(stmt.expr, out, visitedInlines, visitedDefaults, ownerPrefix, extOut)
             is DeferStmt -> stmt.body.forEach { collectStmtVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix, extOut) }
             is BlockStmt -> stmt.body.forEach { collectStmtVarRefs(it, out, visitedInlines, visitedDefaults, ownerPrefix, extOut) }
@@ -849,6 +1154,7 @@ class ModuleEmitter(
     private fun usesStack(stmts: List<Stmt>): Boolean = stmts.any { s ->
         when (s) {
             is LocalDecl -> true
+            is DestructuringDecl -> true
             is DeferStmt -> usesStack(s.body)
             is BlockStmt -> usesStack(s.body)
             is IfStmt -> usesStackExpr(s.cond) || usesStack(s.then) || usesStack(s.otherwise)
@@ -898,6 +1204,7 @@ class ModuleEmitter(
             is JoinWordsExpr -> usesStackExpr(e.hi) || usesStackExpr(e.lo)
             is FreeClosureExpr -> usesStackExpr(e.target)
             is ArrayLiteral -> e.elements.any(::usesStackExpr)
+            is TupleLit -> e.elements.any(::usesStackExpr)
             is StringTemplate -> true
             is FunctionLit -> if (e.isInlined) usesStack(e.body) else true
             else -> false
@@ -919,6 +1226,7 @@ class ModuleEmitter(
             is LocalDecl ->
                 (s.location as? DynamicAddress)?.expr?.let { containsReturnInExpr(it) } == true ||
                     s.init?.let { containsReturnInExpr(it) } == true
+            is DestructuringDecl -> s.init?.let { containsReturnInExpr(it) } == true
             is ExprStmt -> containsReturnInExpr(s.expr)
             else -> false
         }
@@ -946,6 +1254,7 @@ class ModuleEmitter(
         is JoinWordsExpr -> containsReturnInExpr(e.hi) || containsReturnInExpr(e.lo)
         is FreeClosureExpr -> containsReturnInExpr(e.target)
         is ArrayLiteral -> e.elements.any { containsReturnInExpr(it) }
+        is TupleLit -> e.elements.any { containsReturnInExpr(it) }
         is FunctionLit -> e.isInlined && containsReturnStmt(e.body)
         is StringTemplate -> e.parts.any {
             it is Ast.StringTemplate.Value && containsReturnInExpr(it.expr)
@@ -1155,9 +1464,14 @@ class ModuleEmitter(
         val selfParam = fn.receiverType?.let {
             listOf(IrValue("%this", TypeMapper.irParam(it, isOut = false, isView = false)))
         }.orEmpty()
+        val tupleOut = if (fn.retType?.kind == TypeKind.TUPLE) {
+            listOf(IrValue("%__tuple_out", IrType.Ptr))
+        } else {
+            emptyList()
+        }
         return selfParam + fn.params.map {
             IrValue("%${it.name}", TypeMapper.irParam(it.type, it.isOut, it.isView))
-        }
+        } + tupleOut
     }
 
     /** The zero value of a type, for an uninitialised global. */

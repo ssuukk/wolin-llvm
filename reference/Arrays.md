@@ -46,6 +46,11 @@ fun main() {
   inner list is not an array value; it initialises fields in declaration
   order. Prefix fill, defaults, and the global constant rule are the same as
   for scalar arrays; a local field without an initialiser stays uninitialised.
+  A `const val` struct array is emitted as static aggregate data and may use
+  scalar, `string`, and nested-struct fields only; omitted fields use their
+  constant defaults. A `const val` string array is a pointer table in
+  `.rodata` (omitted slots are null); neither pointer-bearing construct is
+  allowed in `.reu_rodata`.
 - **Owner elements (`own T[N]`).** A local array may have element type `own T`
   (written `own T[ubyte, 4]` or `own T[4]`). All owner slots are zeroed at
   declaration; a list initialiser moves each listed handle in and leaves the

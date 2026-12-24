@@ -28,6 +28,14 @@ continue@name
 return@name                   // the label form of the tail-jump idiom
 ```
 
+- **Exhaustive enum `when`.** A subject-form `when` whose subject has a named
+  enum type must cover every enum entry value, or provide `else`. Conditions
+  must be compile-time constants for coverage (`Mode.OFF`, numeric literals, or
+  constant expressions). Missing coverage is a compile error naming the missing
+  entries (`when over enum Mode is missing branches: ON`); non-constant
+  conditions without `else` are rejected. `when` expressions still require
+  `else`. Named enums remain integer aliases for assignment and arithmetic;
+  arithmetic/conversion results lose the enum identity.
 - `if` and `when` also work as **expressions**: the value is the last
   expression of the taken branch, or `unit` when the branch does not end in
   an expression. A `when` expression must have an `else` branch; without one

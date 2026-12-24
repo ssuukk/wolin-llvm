@@ -59,6 +59,7 @@ build_drv() {
     -o "$OUT_DIR/${OUT}.prg" \
     "$STD/c64/cia.kt" \
     "$STD/wolin/gui/syscalls.kt" \
+    "$STD/wolin/gui/joystick.kt" \
     "$OUT_DIR/drivers/${SRC}.kt"
 }
 
@@ -89,6 +90,7 @@ java -cp "$CP" pl.qus.wolin.driver.MainKt \
 
 build_app() {
   NAME="$1"
+  shift
   echo "Building ${NAME}.prg (--os-gui-proc + wolin.gui client toolkit + reu_buf)..."
   java -cp "$CP" pl.qus.wolin.driver.MainKt \
     --os-gui-proc \
@@ -98,8 +100,10 @@ build_app() {
     "$STD/wolin/gui/syscalls.kt" \
     "$STD/wolin/gui/client/reu_buf.kt" \
     "$STD/wolin/gui/client/batch.kt" \
+    "$STD/wolin/gui/client/fmt.kt" \
     "$STD/wolin/gui/client/widget.kt" \
     "$STD/wolin/gui/client/controls.kt" \
+    "$@" \
     "$OUT_DIR/${NAME}.kt"
 }
 
@@ -116,8 +120,12 @@ java -cp "$CP" pl.qus.wolin.driver.MainKt \
   "$STD/wolin/gui/syscalls.kt" \
   "$STD/wolin/gui/client/reu_buf.kt" \
   "$STD/wolin/gui/client/batch.kt" \
+  "$STD/wolin/gui/client/fmt.kt" \
+  "$STD/wolin/gui/client/iec_client.kt" \
   "$STD/wolin/gui/client/widget.kt" \
   "$STD/wolin/gui/client/controls.kt" \
+  "$STD/wolin/gui/client/app_launch.kt" \
+  "$STD/wolin/gui/client/app_catalog.kt" \
   "$STD/wolin/gui/client/iec_dir.kt" \
   "$OUT_DIR/app_files.kt"
 echo "Building app_launcher.prg (--os-gui-proc + wolin.gui batch/widget/controls)..."
@@ -128,20 +136,27 @@ java -cp "$CP" pl.qus.wolin.driver.MainKt \
   "$STD/wolin/os/syscalls.kt" \
   "$STD/wolin/gui/syscalls.kt" \
   "$STD/wolin/gui/client/batch.kt" \
+  "$STD/wolin/gui/client/fmt.kt" \
+  "$STD/wolin/gui/client/iec_client.kt" \
   "$STD/wolin/gui/client/widget.kt" \
   "$STD/wolin/gui/client/controls.kt" \
+  "$STD/wolin/gui/client/app_launch.kt" \
+  "$STD/wolin/gui/client/app_catalog.kt" \
   "$OUT_DIR/app_launcher.kt"
 build_app app_tasks
-build_app app_prefs
+build_app app_prefs "$STD/wolin/gui/client/iec_client.kt"
+build_app app_timeprefs "$STD/wolin/gui/client/iec_client.kt"
 
 build_headless() {
   NAME="$1"
-  echo "Building ${NAME}.prg (--os-gui-proc, headless syscalls only)..."
+  echo "Building ${NAME}.prg (--os-gui-proc, headless syscalls + IEC client)..."
   java -cp "$CP" pl.qus.wolin.driver.MainKt \
     --os-gui-proc \
     -o "$OUT_DIR/${NAME}.prg" \
     "$STD/wolin/os/syscalls.kt" \
     "$STD/wolin/gui/syscalls.kt" \
+    "$STD/wolin/gui/client/fmt.kt" \
+    "$STD/wolin/gui/client/iec_client.kt" \
     "$OUT_DIR/${NAME}.kt"
 }
 
@@ -157,6 +172,8 @@ java -cp "$CP" pl.qus.wolin.driver.MainKt \
   "$STD/wolin/gui/client/reu_buf.kt" \
   "$STD/wolin/gui/client/overlay.kt" \
   "$STD/wolin/gui/client/batch.kt" \
+  "$STD/wolin/gui/client/fmt.kt" \
+  "$STD/wolin/gui/client/iec_client.kt" \
   "$STD/wolin/gui/client/widget.kt" \
   "$STD/wolin/gui/client/controls.kt" \
   "$STD/wolin/gui/client/web_url.kt" \
@@ -165,7 +182,6 @@ java -cp "$CP" pl.qus.wolin.driver.MainKt \
 echo "Building app_write.prg (--os-gui-proc + wolin.gui reu_buf + overlay + batch + text_doc)..."
 java -cp "$CP" pl.qus.wolin.driver.MainKt \
   --os-gui-proc \
-  --file-section iec_dir.kt=.ovl6 \
   -o "$OUT_DIR/app_write.prg" \
   "$STD/c64/reu.kt" \
   "$STD/wolin/os/syscalls.kt" \
@@ -173,12 +189,31 @@ java -cp "$CP" pl.qus.wolin.driver.MainKt \
   "$STD/wolin/gui/client/reu_buf.kt" \
   "$STD/wolin/gui/client/overlay.kt" \
   "$STD/wolin/gui/client/batch.kt" \
+  "$STD/wolin/gui/client/fmt.kt" \
+  "$STD/wolin/gui/client/iec_client.kt" \
+  "$STD/wolin/gui/client/widget.kt" \
+  "$STD/wolin/gui/client/controls.kt" \
+  "$STD/wolin/gui/client/file_pick.kt" \
+  "$STD/wolin/gui/client/text_doc.kt" \
+  "$OUT_DIR/app_write.kt"
+echo "Building app_picker.prg (--os-gui-proc + wolin.gui client toolkit + iec_dir + file_req)..."
+java -cp "$CP" pl.qus.wolin.driver.MainKt \
+  --os-gui-proc \
+  -o "$OUT_DIR/app_picker.prg" \
+  "$STD/c64/reu.kt" \
+  "$STD/wolin/os/syscalls.kt" \
+  "$STD/wolin/gui/syscalls.kt" \
+  "$STD/wolin/gui/client/reu_buf.kt" \
+  "$STD/wolin/gui/client/overlay.kt" \
+  "$STD/wolin/gui/client/batch.kt" \
+  "$STD/wolin/gui/client/fmt.kt" \
+  "$STD/wolin/gui/client/iec_client.kt" \
   "$STD/wolin/gui/client/widget.kt" \
   "$STD/wolin/gui/client/controls.kt" \
   "$STD/wolin/gui/client/iec_dir.kt" \
+  "$STD/wolin/gui/client/file_pick.kt" \
   "$STD/wolin/gui/client/file_req.kt" \
-  "$STD/wolin/gui/client/text_doc.kt" \
-  "$OUT_DIR/app_write.kt"
+  "$OUT_DIR/app_picker.kt"
 
 echo "Building boot.prg (BASIC/KERNAL LOAD REU bootstrap)..."
 java -cp "$CP" pl.qus.wolin.driver.MainKt \
@@ -238,8 +273,10 @@ if [ -n "$C1541" ]; then
     -write "$OUT_DIR/app_calc.prg" "calc,p" \
     -write "$OUT_DIR/app_tasks.prg" "tasks,p" \
     -write "$OUT_DIR/app_prefs.prg" "prefs,p" \
+    -write "$OUT_DIR/app_timeprefs.prg" "timeprefs,p" \
     -write "$OUT_DIR/app_web.prg" "web,p" \
     -write "$OUT_DIR/app_write.prg" "write,p" \
+    -write "$OUT_DIR/app_picker.prg" "picker,p" \
     -write "$OUT_DIR/app_bootrun.prg" "start,p" \
     -write "$OUT_DIR/app_timesync.prg" "timesync,p" \
     -write "$OUT_DIR/STARTUP" "startup,s" \
@@ -275,8 +312,10 @@ if [ -n "$C1541" ]; then
     -write "$OUT_DIR/app_launcher.prg" "launcher,p" \
     -write "$OUT_DIR/app_tasks.prg" "tasks,p" \
     -write "$OUT_DIR/app_prefs.prg" "prefs,p" \
+    -write "$OUT_DIR/app_timeprefs.prg" "timeprefs,p" \
     -write "$OUT_DIR/app_web.prg" "web,p" \
     -write "$OUT_DIR/app_write.prg" "write,p" \
+    -write "$OUT_DIR/app_picker.prg" "picker,p" \
     -write "$OUT_DIR/app_bootrun.prg" "start,p" \
     -write "$OUT_DIR/app_timesync.prg" "timesync,p" \
     -write "$OUT_DIR/STARTUP" "startup,s" >/dev/null
@@ -306,8 +345,10 @@ cp "$OUT_DIR/app_files.prg" "$DEPLOY_DIR/FILES"
 cp "$OUT_DIR/app_launcher.prg" "$DEPLOY_DIR/LAUNCHER"
 cp "$OUT_DIR/app_tasks.prg" "$DEPLOY_DIR/TASKS"
 cp "$OUT_DIR/app_prefs.prg" "$DEPLOY_DIR/PREFS"
+cp "$OUT_DIR/app_timeprefs.prg" "$DEPLOY_DIR/TIMEPREFS"
 cp "$OUT_DIR/app_web.prg" "$DEPLOY_DIR/WEB"
 cp "$OUT_DIR/app_write.prg" "$DEPLOY_DIR/WRITE"
+cp "$OUT_DIR/app_picker.prg" "$DEPLOY_DIR/PICKER"
 cp "$OUT_DIR/app_bootrun.prg" "$DEPLOY_DIR/START"
 cp "$OUT_DIR/app_timesync.prg" "$DEPLOY_DIR/TIMESYNC"
 cp "$OUT_DIR/STARTUP" "$DEPLOY_DIR/STARTUP"

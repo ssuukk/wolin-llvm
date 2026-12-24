@@ -272,6 +272,7 @@ typeParameter
 type
     : typeModifierList?
     ( functionType
+    | tupleType
     | parenthesizedType
     | nullableType
     | typeReference)
@@ -279,6 +280,10 @@ type
 
 typeModifierList
     : (annotations | SUSPEND NL*)+
+    ;
+
+tupleType
+    : LPAREN NL* type (NL* COMMA NL* type)+ NL* RPAREN
     ;
 
 parenthesizedType
@@ -437,7 +442,8 @@ postfixUnaryExpression
     ;
 
 atomicExpression
-    : parenthesizedExpression
+    : tupleLiteral
+    | parenthesizedExpression
     | literalConstant
     | functionLiteral
     | thisExpression // THIS labelReference?
@@ -449,6 +455,10 @@ atomicExpression
     | loopExpression
     | collectionLiteral
     | simpleIdentifier
+    ;
+
+tupleLiteral
+    : LPAREN expression (COMMA expression)+ RPAREN
     ;
 
 parenthesizedExpression

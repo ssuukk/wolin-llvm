@@ -77,6 +77,10 @@ object Mangler {
             val ret = typeTag(type.retType ?: Types.unit)
             "F${type.params.size}_$params$ret"
         }
+        TypeKind.TUPLE -> {
+            val elems = type.tupleTypes.joinToString("") { typeTag(it) }
+            "U${type.tupleTypes.size}_$elems"
+        }
     }
 
     /** Parameter signature tag for [decl], with `$`-separated parameter type tags. */

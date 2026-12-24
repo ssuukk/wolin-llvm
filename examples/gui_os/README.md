@@ -20,11 +20,13 @@ loading.
 | `app_notes.prg` (`NOTES`) | Disk / REU Bank 8 | Quick notepad with live `TextBox` keyboard input, cursor keys, and Backspace |
 | `app_calc.prg` (`CALC`) | Disk | Classic Mac desk-accessory pocket calculator |
 | `app_files.prg` (`FILES`) | Disk / REU Bank 10 | `"Volumes"` IEC/Meatloaf directory browser (interactive Path/URL bar, `reu_buf.kt`-backed 240-entry scrollable list with 55-byte filenames, `NFO` skipping, `CD:`/`CD←`, IEC + REU app launcher) |
-| `app_launcher.prg` (`LAUNCHER`) | Disk / REU Bank 9 | Icon-grid application launcher: 3x3 24x16 icon tiles fetched from REU Bank 0, keyboard/mouse selection, double-click/Enter launch via REU bank or IEC EXEC, also listed under Files `/Apps` |
+| `app_launcher.prg` (`LAUNCHER`) | Disk / REU Bank 9 | Icon-grid application launcher: 3-column 24x16 icon tiles from the shared `GUI_APPS` catalogue fetched from REU Bank 0, keyboard/mouse selection, double-click/Enter launch via REU bank or IEC EXEC, also listed under Files `/Apps` |
 | `app_tasks.prg` (`TASKS`) | Disk / REU Bank 11 | Standalone Task Manager & REU memory monitor (launched from `Wolin -> Task Info` or the `Tasks` icon) |
 | `app_web.prg` (`WEB`) | Disk / REU Bank 12 | Meatloaf `hq` HTML5 browser in native UTF-8 (`reu_buf.kt`-backed 16 KiB page buffer + 16-entry Back history + 250-line index, `.reu_rodata` menu blob + `.ovl0`–`.ovl3` overlays, 128 clickable underlined links with lazy `hq[N]@href` lookup, relative URL resolution, instant Reader/Full/Links views, GET search forms) |
-| `app_write.prg` (`WRITE`) | Disk / REU Bank 13 | Classic MacWrite-style word processor (`reu_buf.kt`-backed 10 KiB text + 10 KiB attributes + 2 KiB clipboard + 200-line REU index, `.reu_rodata` menu blob + `.ovl6`–`.ovl7` overlays, full UTF-8 typing/editing, proportional word wrap, Bold/Underline/Mono styles, Left/Center/Right paragraph alignment, selection/Cut/Copy/Paste, Find, and IEC/Meatloaf SEQ file Open & Save via modal file requester with device 8..30 selection; requester shares `iec_dir.kt` with Files via `--file-section iec_dir.kt=.ovl6`) |
+| `app_write.prg` (`WRITE`) | Disk / REU Bank 13 | Classic MacWrite-style word processor (`reu_buf.kt`-backed 10 KiB text + 10 KiB attributes + 2 KiB clipboard + 200-line REU index, `.reu_rodata` menu blob + `.ovl0`–`.ovl2` overlays, full UTF-8 typing/editing, proportional word wrap, Bold/Underline/Mono styles, Left/Center/Right paragraph alignment, selection/Cut/Copy/Paste, Find, and IEC/Meatloaf SEQ file Open & Save via the standalone `PICKER` app) |
+| `app_picker.prg` (`PICKER`) | Disk (own REU bank) | Standalone modal IEC/Meatloaf file picker: receives Open/Save requests through Bank 0 `$7E00/$7E40`, full 240-entry `iec_dir.kt` list in its own 64 KiB REU bank, device 8..30 selection, Manual Path/URL bar, shared `ScrollBar`, directory navigation/UTF-8 names, publishes the chosen filename and exits; loaded from the boot device like other on-demand apps |
 | `app_prefs.prg` (`PREFS`) | Disk / REU Bank 14 | Input Preferences app: shows active `WKM1` keyboard layout and `WMD1` mouse driver, hot-swaps layouts (`US`, `PL`, `DE`) and drivers (`1351`, `JOY2`, `AMIGA`) at runtime, plus a live UTF-8 test `TextBox` |
+| `app_timeprefs.prg` (`TIMEPREFS`) | Disk | Time Preferences applet: edit the shared OS wall clock (`YYYY-MM-DD HH:MM:SS`), set Meatloaf's time zone (`T-WZ:<IANA-or-POSIX>`), read the current Meatloaf time zone (`T-RZ`), and sync the OS clock from Meatloaf `T-RI` |
 | `app_timesync.prg` (`TIMESYNC`) | Disk (headless) | Fire-and-forget clock sync: probes Meatloaf `X?`, runs `T-RI`, writes the shared OS wall clock/date, exits and frees its REU bank |
 | `app_bootrun.prg` (`START`) | Disk (headless) | Boot-time script runner: reads `STARTUP` from the boot path, executes one filename or URL per line via IEC EXEC, then exits; falls back to `HELLO` when the script is missing/empty |
 | `STARTUP` | Disk (SEQ) | Startup command script loaded by `START`. Blank lines and `#`/`;` comments are ignored; each remaining line is a boot-path-relative filename or a URL (`scheme://...`) |
@@ -37,6 +39,8 @@ particular the boot path scratch must stay below the font at `$8000`:
 
 ```text
 $0100-$20FF  reu_heap BAM (32 pages)
+$7E00-$7E3F  file picker request block (64 B; file_pick.kt)
+$7E40-$7E7F  file picker result block (64 B; file_pick.kt)
 $7F80-$7FDF  boot path scratch (96 B; BOOT writes PWD URL/dir here,
              guiIecOpBootPath / sysGuiIec BOOT_PATH reads it)
 $8000-$99AF  SYSFONT payload: WFN1 font + 9 icons at $9800-$99AF
@@ -66,9 +70,9 @@ private, auto-reclaimed REU RAM per app):
   `procOvlEnter`/`procOvlLeave`). `reu_buf.kt` automatically reserves
   `$C000..$C000+reuExtSize` so runtime allocations never overlap static tables
   or overlays. Shared source files can be placed in an overlay per app with
-  `--file-section <file>=<section>` — for example Write compiles
-  `iec_dir.kt` into `.ovl6` so `file_req.kt` reuses the directory parser and
-  CD helpers without growing resident memory. See
+  `--file-section <file>=<section>`. Write no longer links the file requester:
+  the standalone `PICKER` app owns the 240-entry `iec_dir.kt` table and the
+  `file_req` UI overlays, while Write only uses `.ovl0`–`.ovl2`. See
   [Multitasking OS Reference](../../reference/Multitasking%20OS.md).
 
 ## Character Encoding: UTF-8 Everywhere
@@ -103,7 +107,9 @@ examples/gui_os/meatloaf/
   TASKS       Task Manager & REU monitor (REU Bank 11)
   WEB         Meatloaf `hq` HTML5 browser with clickable links (REU Bank 12)
   WRITE       MacWrite-style word processor with UTF-8 editing & disk I/O (REU Bank 13)
+  PICKER      Standalone file picker launched by Write (own REU bank)
   PREFS       Input Prefs app (hot-swap UTF-8 keymaps & mouse drivers, REU Bank 14)
+  TIMEPREFS   Time Prefs app (set OS clock/time zone, sync from Meatloaf)
 ```
 
 Copy the contents of that directory to one directory on device 8 (Meatloaf SD

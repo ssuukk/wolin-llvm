@@ -33,40 +33,37 @@ private const val ACT_BS: ubyte = 18
 //   Row 2 (y=62):  4     5    6    +
 //   Row 3 (y=80):  1     2    3    = (tall, h=32)
 //   Row 4 (y=98):  0     .   <-
-private const val BTN_X: ubyte[19] = [
-    10, 38, 66, 94,
-    10, 38, 66, 94,
-    10, 38, 66, 94,
-    10, 38, 66, 94,
-    10, 38, 66
-]
-private const val BTN_Y: ubyte[19] = [
-    26, 26, 26, 26,
-    44, 44, 44, 44,
-    62, 62, 62, 62,
-    80, 80, 80, 80,
-    98, 98, 98
-]
-private const val BTN_W: ubyte[19] = [
-    24, 24, 24, 24,
-    24, 24, 24, 24,
-    24, 24, 24, 24,
-    24, 24, 24, 24,
-    24, 24, 24
-]
-private const val BTN_H: ubyte[19] = [
-    14, 14, 14, 14,
-    14, 14, 14, 14,
-    14, 14, 14, 14,
-    14, 14, 14, 32,
-    14, 14, 14
-]
-private const val BTN_ACT: ubyte[19] = [
-    ACT_CLR, ACT_SIGN, ACT_DIV, ACT_MUL,
-    7, 8, 9, ACT_SUB,
-    4, 5, 6, ACT_ADD,
-    1, 2, 3, ACT_EQ,
-    0, ACT_DOT, ACT_BS
+struct CalcBtn {
+    var x: ubyte
+    var y: ubyte
+    var w: ubyte
+    var h: ubyte
+    var act: ubyte
+    var lx: ubyte
+    var ly: ubyte
+    var label: string
+}
+
+private const val BTN_TABLE: CalcBtn[19] = [
+    [10, 26, 24, 14, ACT_CLR,   9,  3, a"C"],
+    [38, 26, 24, 14, ACT_SIGN,  3,  3, a"+/-"],
+    [66, 26, 24, 14, ACT_DIV,   9,  3, a"/"],
+    [94, 26, 24, 14, ACT_MUL,   9,  3, a"*"],
+    [10, 44, 24, 14, 7,         9,  3, a"7"],
+    [38, 44, 24, 14, 8,         9,  3, a"8"],
+    [66, 44, 24, 14, 9,         9,  3, a"9"],
+    [94, 44, 24, 14, ACT_SUB,   9,  3, a"-"],
+    [10, 62, 24, 14, 4,         9,  3, a"4"],
+    [38, 62, 24, 14, 5,         9,  3, a"5"],
+    [66, 62, 24, 14, 6,         9,  3, a"6"],
+    [94, 62, 24, 14, ACT_ADD,   9,  3, a"+"],
+    [10, 80, 24, 14, 1,         9,  3, a"1"],
+    [38, 80, 24, 14, 2,         9,  3, a"2"],
+    [66, 80, 24, 14, 3,         9,  3, a"3"],
+    [94, 80, 24, 32, ACT_EQ,    9, 12, a"="],
+    [10, 98, 24, 14, 0,         9,  3, a"0"],
+    [38, 98, 24, 14, ACT_DOT,  10,  3, a"."],
+    [66, 98, 24, 14, ACT_BS,    6,  3, a"<-"]
 ]
 
 var win = GuiWindow()
@@ -274,28 +271,6 @@ private noinline fun triggerAction(act: ubyte) {
     }
 }
 
-private noinline fun btnLabel(i: ubyte): string {
-    if (i == 0) return a"C"
-    if (i == 1) return a"+/-"
-    if (i == 2) return a"/"
-    if (i == 3) return a"*"
-    if (i == 4) return a"7"
-    if (i == 5) return a"8"
-    if (i == 6) return a"9"
-    if (i == 7) return a"-"
-    if (i == 8) return a"4"
-    if (i == 9) return a"5"
-    if (i == 10) return a"6"
-    if (i == 11) return a"+"
-    if (i == 12) return a"1"
-    if (i == 13) return a"2"
-    if (i == 14) return a"3"
-    if (i == 15) return a"="
-    if (i == 16) return a"0"
-    if (i == 17) return a"."
-    return a"<-"
-}
-
 private noinline fun appendU32(start: ubyte, value: udword): ubyte {
     var tmp: ubyte[12]
     var n: ubyte = 0
@@ -495,23 +470,24 @@ private noinline fun redraw() {
         val dx: uword = if (textW < 96) 116 - textW else 20
         textBytes(dx, 12, dispBuf, 0, dlen, FontStyle.BOLD)
 
-        var i: ubyte = 0
-        while (i < BTN_COUNT) {
-            val bx: uword = BTN_X[i].toUword()
-            val by: ubyte = BTN_Y[i]
-            val bw: uword = BTN_W[i].toUword()
-            val bh: ubyte = BTN_H[i]
-            box(bx, by, bw, bh, GuiBoxStyle.RAISED)
-            var lx: uword = bx + 9
-            if (i == 1) lx = bx + 3       // "+/-"
-            else if (i == 17) lx = bx + 10 // "."
-            else if (i == 18) lx = bx + 6  // "<-"
-            val ly: ubyte = if (i == 15) by + 12 else by + 3
-            text(lx, ly, btnLabel(i), FontStyle.NORMAL)
-            i++
+        for (i: ubyte in 0 until BTN_COUNT) {
+            val bx: uword = BTN_TABLE[i].x.toUword()
+            box(bx, BTN_TABLE[i].y, BTN_TABLE[i].w.toUword(), BTN_TABLE[i].h, GuiBoxStyle.RAISED)
+            text(
+                bx + BTN_TABLE[i].lx.toUword(),
+                BTN_TABLE[i].y + BTN_TABLE[i].ly,
+                BTN_TABLE[i].label,
+                FontStyle.NORMAL
+            )
         }
     }
 }
+
+private const val CALC_MENU: MenuEntry[3] = [
+    [0, a"Calc"],
+    [1, a"Clear"],
+    [2, a"Close"]
+]
 
 fun main() {
     clearAll()
@@ -520,12 +496,7 @@ fun main() {
         lead = GuiColor.BLACK, bg = GuiColor.LIGHT_GRAY,
         chromeLead = GuiColor.WHITE, chromeBg = GuiColor.DARK_GRAY
     )
-    win.menuBar {
-        menu(a"Calc") {
-            item(1, a"Clear")
-            item(2, a"Close")
-        }
-    }
+    win.menuBarTable(CALC_MENU, 3)
     redraw()
 
     win.eventLoop {
@@ -536,18 +507,16 @@ fun main() {
         } else if (isMenu(2) || isClose()) {
             win.close()
         } else if (isMouseDown()) {
-            var i: ubyte = 0
-            while (i < BTN_COUNT) {
-                val bx: uword = BTN_X[i].toUword()
-                val by: ubyte = BTN_Y[i]
-                if (this.x >= bx && this.x < bx + BTN_W[i].toUword() &&
-                    this.y >= by && this.y < by + BTN_H[i]
+            for (i: ubyte in 0 until BTN_COUNT) {
+                val bx: uword = BTN_TABLE[i].x.toUword()
+                val by: ubyte = BTN_TABLE[i].y
+                if (this.x >= bx && this.x < bx + BTN_TABLE[i].w.toUword() &&
+                    this.y >= by && this.y < by + BTN_TABLE[i].h
                 ) {
-                    triggerAction(BTN_ACT[i])
+                    triggerAction(BTN_TABLE[i].act)
                     dirty = true
                     break
                 }
-                i++
             }
         } else if (isKeyDown()) {
             val ch: ubyte = keyChar()

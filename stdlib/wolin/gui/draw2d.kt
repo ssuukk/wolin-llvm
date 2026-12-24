@@ -149,11 +149,7 @@ private fun guiSurfDrawBox(winId: ubyte, x: uword, y: ubyte, w: uword, h: ubyte,
     guiSurfHLine(winId, x, x1, y1, GuiDrawMode.SET)
     guiSurfVLine(winId, x, y, y1, GuiDrawMode.SET)
     guiSurfVLine(winId, x1, y, y1, GuiDrawMode.SET)
-    if (style == GuiBoxStyle.RAISED && w >= 4 && h >= 4) {
-        // Subtle 1px drop-shadow accent along bottom and right.
-        guiSurfHLine(winId, x + 1, x1 + 1, y1 + 1, GuiDrawMode.SET)
-        guiSurfVLine(winId, x1 + 1, y + 1, y1 + 1, GuiDrawMode.SET)
-    } else if (style == GuiBoxStyle.SUNKEN && w >= 4 && h >= 4) {
+    if (style == GuiBoxStyle.SUNKEN && w >= 4 && h >= 4) {
         guiSurfHLine(winId, x + 1, x1 - 1, y + 1, GuiDrawMode.SET)
         guiSurfVLine(winId, x + 1, y + 1, y1 - 1, GuiDrawMode.SET)
     }

@@ -33,6 +33,16 @@ fun chrout^0xffd2(c: ubyte^CPU.A)   // fixed-address function: a ROM call (no bo
   storage, so they cannot be assigned either; a `val` array's *elements*
   stay writable, because the `val` is the reference. A parameter is a
   `val`.
+- **Destructuring declarations** bind the components of a call returning a
+  tuple: `val (count, flags) = read2()`. The initialiser must be a call to a
+  tuple-returning function, the number of names must match the return arity,
+  and each name is an ordinary local with the component's scalar type.
+  `var (count, flags) = ...` makes the components mutable; components may be
+  annotated with their exact scalar type (`val (count: ubyte, flags: ubyte)`).
+  Tuple-returning functions are free, non-`inline` functions with 2–4 scalar
+  return values; tuple literals are allowed only as the immediate `return`
+  value. See *Tuple returns and destructuring* in
+  [Functions](Functions.md).
 - **`volatile`** marks a `var` (global, local, or struct field) so every
   load, store, compound assignment, and `++`/`--` emits LLVM `volatile`
   accesses. Use it for flags or buffers shared with an `interrupt fun`
@@ -83,10 +93,17 @@ fun f() {
 - At **file scope**, `const val` also supports **arrays** of scalar element
   types (`ubyte`, `byte`, `uword`, `word`, `udword`, `dword`, `bool`, `float`,
   or a named enum), initialised with `[...]`, `"..."` (for `ubyte` elements),
-  or a generator `{ i -> ... }`. A `const val` array is emitted in `.rodata`
-  (`constant`) and its elements cannot be assigned to, incremented, or
-  decremented. Indexing a `const val` array with a constant index folds at
-  compile time.
+  or a generator `{ i -> ... }`. It also supports `string` arrays and arrays
+  of structs whose fields are scalar, `string`, or nested structs: for
+  example `const val LABELS: string[3] = [a"Files", a"Hello"]` and
+  `const val APPS: App[2] = [[a"HELLO", 15], [a"WEB", 12]]`. A `const val`
+  array is emitted in `.rodata` (`constant`) and its elements cannot be
+  assigned to, incremented, or decremented. Indexing a `const val` array (and
+  reading a field of a folded struct element) with a constant index folds at
+  compile time. Omitted string slots are null pointers; omitted struct fields
+  use their constant field default, or zero/null. `string`/pointer-bearing
+  tables cannot use `@section(".reu_rodata")` because REU tables are copied as
+  raw bytes; scalar-only struct tables are allowed there.
 - A scalar `const val`'s declared type must be `ubyte`, `byte`, `uword`,
   `word`, `udword`, `dword`, `bool`, `float`, or a named enum alias. A
   `string`, a struct, a trait, or a local `const val` array is rejected.
@@ -123,6 +140,11 @@ Every other property modifier — `lateinit`, `open`, `final`, `override`,
 `reified` — is rejected by name, as is an annotation on a property.
 
 ### Enums
+
+A named enum type is also recognized by `when` for exhaustiveness checks: a
+subject-form `when` over an enum without `else` must list every entry value.
+The enum alias remains assignable to and from its underlying integer type; the
+identity is used only for this diagnostic, and arithmetic/conversions clear it.
 
 `enum { … }` (or `enum : IntType { … }`) declares anonymous file-scope
 integer constants (`ubyte` by default):
@@ -176,4 +198,4 @@ var reg: VicReg = VicReg.BG0  // uword alias
 - Named enums work as underlying-type aliases in struct fields (including
   enum-entry and `const val` field initialisers) and trait/impl method
   signatures.
-- No local enums, no `enum class`, and no `when` exhaustiveness check.
+- No local enums and no `enum class`; named enum `when` exhaustiveness is checked as described above.

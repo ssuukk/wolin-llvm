@@ -32,6 +32,8 @@ class TypeChecker {
     private var scope: Scope = Scope()
     private var resolved: MutableMap<VarRef, Symbol> = IdentityHashMap()
     private var currentReturnType: WolinType? = null
+    /** Expression whose tuple result is consumed by a destructuring declaration. */
+    private var tupleValueRoot: Expr? = null
     private var currentFunctionName: String = ""
     /** Labels defined in the function being checked; null outside one. */
     private var currentLabels: Set<String>? = null
@@ -94,6 +96,7 @@ class TypeChecker {
     private val resolvedEnumEntries = IdentityHashMap<EnumDecl, MutableSet<EnumEntry>>()
     private val resolvedConstGlobals = java.util.Collections.newSetFromMap(IdentityHashMap<GlobalDecl, Boolean>())
     private val visitingGlobals = java.util.Collections.newSetFromMap(IdentityHashMap<GlobalDecl, Boolean>())
+    private val checkedFieldInitialisers = IdentityHashMap<StructDecl, MutableSet<GlobalDecl>>()
     private var resolvingConstantsScope: FileScope? = null
     private var currentResolvingEnum: EnumDecl? = null
 
@@ -195,6 +198,7 @@ class TypeChecker {
         resolvedEnumEntries.clear()
         resolvedConstGlobals.clear()
         visitingGlobals.clear()
+        checkedFieldInitialisers.clear()
         resolvingConstantsScope = null
         currentResolvingEnum = null
         methodsByStruct.clear()
@@ -870,12 +874,8 @@ class TypeChecker {
     private fun checkAllStructFieldInitialisers(scopes: List<FileScope>) {
         scopes.forEach { fileScope ->
             if (fileScope.structs.isEmpty()) return@forEach
-            withConstantScope(fileScope) {
-                fileScope.structs.forEach { decl ->
-                    decl.fields.forEach { field ->
-                        checkFieldInitialiser(field, field.type)
-                    }
-                }
+            fileScope.structs.forEach { decl ->
+                ensureStructDefaultsResolved(decl)
             }
         }
     }
@@ -1211,7 +1211,7 @@ class TypeChecker {
             val canHaveView = fn.isInline && fn.fixedAddress == null && !fn.isExternal && !fn.isInterrupt
             fn.receiverType?.let { resolveType(it) }
             fn.params.forEach { resolveType(it.type, allowViewParams = canHaveView) }
-            fn.retType?.let { resolveType(it) }
+            fn.retType?.let { resolveType(it, allowTupleReturn = true) }
         }
         fileScope.impls.forEach { impl ->
             impl.methods.forEach { method ->
@@ -1965,22 +1965,46 @@ class TypeChecker {
 
     private fun resolveConstArrayGlobal(global: GlobalDecl, declared: WolinType) {
         val elem = declared.elementType
-        if (elem == null || !isScalarConstType(elem)) {
-            throw SemaException("A const array must have a scalar element type", global.line)
+        if (elem == null || !(isScalarConstType(elem) || elem.kind == TypeKind.STRING || elem.kind == TypeKind.STRUCT)) {
+            throw SemaException("A const array must have a scalar, string, or struct element type", global.line)
         }
         if (global.location is DynamicAddress) {
             throw SemaException("Dynamic address is only allowed on local declarations", global.line)
         }
         val init = global.init
             ?: throw SemaException("A const array must have an initialiser", global.line)
-        when (init) {
-            is Ast.ArrayLiteral -> global.init = checkArrayInit(init, declared)
-            is StringLit -> global.init = checkArrayInit(init, declared)
-            is FunctionLit -> checkArrayGenerator(init, declared, global.line)
-            else -> throw SemaException(
-                "A const array initialiser must be a list, string, or generator",
-                global.line,
-            )
+        if (elem.kind == TypeKind.STRING || elem.kind == TypeKind.STRUCT) {
+            if (init !is Ast.ArrayLiteral) {
+                throw SemaException(
+                    if (elem.kind == TypeKind.STRING) "A const string array initialiser must be a list"
+                    else "A const struct array initialiser must be a list",
+                    global.line,
+                )
+            }
+            if (global.section == ".reu_rodata" &&
+                (elem.kind == TypeKind.STRING ||
+                    (elem.kind == TypeKind.STRUCT && structContainsString(elem)))
+            ) {
+                throw SemaException("Pointer-bearing const table cannot live in .reu_rodata", global.line)
+            }
+            if (elem.kind == TypeKind.STRUCT) {
+                val decl = structDeclOf(elem) ?: throw SemaException("Unknown struct $elem", global.line)
+                ensureStructDefaultsResolved(decl)
+                val checked = checkArrayInit(init, declared)
+                global.init = normalizeConstStructArray(checked, decl, global.line)
+            } else {
+                global.init = checkArrayInit(init, declared)
+            }
+        } else {
+            when (init) {
+                is Ast.ArrayLiteral -> global.init = checkArrayInit(init, declared)
+                is StringLit -> global.init = checkArrayInit(init, declared)
+                is FunctionLit -> checkArrayGenerator(init, declared, global.line)
+                else -> throw SemaException(
+                    "A const array initialiser must be a list, string, or generator",
+                    global.line,
+                )
+            }
         }
         global.type = declared
         resolveType(declared, global.line)
@@ -1998,6 +2022,78 @@ class TypeChecker {
                 ?: throw SemaException("global initialiser must be a constant expression")
         }
     }
+
+    private fun structContainsString(type: WolinType, seen: MutableSet<String> = mutableSetOf()): Boolean {
+        val name = type.structName ?: return false
+        if (!seen.add(name)) return false
+        val decl = structTypes[name] ?: return false
+        return decl.fields.any { field ->
+            field.type.kind == TypeKind.STRING ||
+                (field.type.kind == TypeKind.STRUCT && structContainsString(field.type, seen))
+        }
+    }
+
+    /** Resolve field defaults for a struct referenced by a const table, once per field. */
+    private fun ensureStructDefaultsResolved(decl: StructDecl) {
+        val owner = structScopes[decl] ?: return
+        val checked = checkedFieldInitialisers.getOrPut(decl) {
+            java.util.Collections.newSetFromMap(IdentityHashMap<GlobalDecl, Boolean>())
+        }
+        withConstantScope(owner) {
+            for (field in decl.fields) {
+                if (!checked.add(field)) continue
+                checkFieldInitialiser(field, field.type)
+            }
+        }
+    }
+
+    private fun normalizeConstStructArray(init: Expr, decl: StructDecl, line: Int?): Expr {
+        val outer = init as? Ast.ArrayLiteral
+            ?: throw SemaException("Struct array initialiser must be a list", line)
+        return Ast.ArrayLiteral(
+            outer.elements.map { element ->
+                val values = (element as? Ast.ArrayLiteral)?.elements
+                    ?: throw SemaException("Struct array initialiser element must be a field list", line)
+                Ast.ArrayLiteral(normalizeConstStructFields(values, decl, line), Types.unit)
+            },
+            init.type,
+        )
+    }
+
+    private fun normalizeConstStructFields(values: List<Expr>, decl: StructDecl, line: Int?): List<Expr> =
+        decl.fields.mapIndexed { index, field ->
+            val explicit = values.getOrNull(index)
+            when (field.type.kind) {
+                TypeKind.ARRAY, TypeKind.TRAIT, TypeKind.FUNCTION, TypeKind.OWN, TypeKind.RC, TypeKind.REU_OWN ->
+                    throw SemaException(
+                        "Const struct table field ${field.name} has unsupported type ${field.type}",
+                        line,
+                    )
+                TypeKind.STRUCT -> {
+                    val nested = structDeclOf(field.type)
+                        ?: throw SemaException("Unknown struct field type ${field.type}", line)
+                    ensureStructDefaultsResolved(nested)
+                    val nestedValues = when (explicit) {
+                        null -> emptyList()
+                        is Ast.ArrayLiteral -> explicit.elements
+                        else -> throw SemaException("Struct field ${field.name} must be a field list", line)
+                    }
+                    Ast.ArrayLiteral(normalizeConstStructFields(nestedValues, nested, line), Types.unit)
+                }
+                TypeKind.STRING -> explicit ?: run {
+                    field.init?.let { return@mapIndexed it }
+                    NullLit(Types.unit)
+                }
+                else -> explicit ?: run {
+                    field.init?.let { return@mapIndexed it }
+                    when (field.type.kind) {
+                        TypeKind.FLOAT -> RealLit(0.0, field.type)
+                        TypeKind.BOOL -> BoolLit(false, field.type)
+                        else -> IntLit(0, field.type)
+                    }
+                }
+            }
+        }
 
     private fun resolveConstScalarGlobal(global: GlobalDecl, declared: WolinType?) {
         if (!global.isVal) throw SemaException("A const declaration must be a val", global.line)
@@ -2125,7 +2221,12 @@ class TypeChecker {
      * trait name to [TypeKind.TRAIT] in place. Rejects a name no visible
      * declaration provides.
      */
-    private fun resolveType(type: WolinType, line: Int? = null, allowViewParams: Boolean = false) {
+    private fun resolveType(
+        type: WolinType,
+        line: Int? = null,
+        allowViewParams: Boolean = false,
+        allowTupleReturn: Boolean = false,
+    ) {
         if (type.nullable && !type.isManagedType) {
             throw SemaException("Only own T, reuOwn T, or Rc<T> can be nullable", line)
         }
@@ -2136,6 +2237,7 @@ class TypeChecker {
                     val enumType = enumTypes.getValue(name).type
                     type.kind = enumType.kind
                     type.structName = null
+                    type.enumName = name
                     return
                 }
                 if (name != null && traitTypes.containsKey(name)) {
@@ -2218,6 +2320,20 @@ class TypeChecker {
                     resolveType(ret, line, false)
                     if (ret.kind == TypeKind.STRUCT) {
                         throw SemaException("A struct value is not first class: return type", line)
+                    }
+                }
+            }
+            TypeKind.TUPLE -> {
+                if (!allowTupleReturn) {
+                    throw SemaException("Tuple type is only allowed as a function return type", line)
+                }
+                if (type.tupleTypes.size !in 2..4) {
+                    throw SemaException("Tuple must have 2 to 4 elements", line)
+                }
+                type.tupleTypes.forEach { element ->
+                    resolveType(element, line, false)
+                    if (!isScalarTupleElement(element)) {
+                        throw SemaException("Tuple element must be a scalar type, not $element", line)
                     }
                 }
             }
@@ -2510,8 +2626,8 @@ class TypeChecker {
         }
         if (global.isConst && declared?.kind == TypeKind.ARRAY) {
             val elem = declared.elementType
-            if (elem == null || !isScalarConstType(elem)) {
-                throw SemaException("A const array must have a scalar element type", global.line)
+            if (elem == null || !(isScalarConstType(elem) || elem.kind == TypeKind.STRING || elem.kind == TypeKind.STRUCT)) {
+                throw SemaException("A const array must have a scalar, string, or struct element type", global.line)
             }
         }
         if (global.init != null) {
@@ -2654,6 +2770,7 @@ class TypeChecker {
             is JoinWordsExpr -> { varRefs(expr.hi, out, shadowed); varRefs(expr.lo, out, shadowed) }
             is FreeClosureExpr -> varRefs(expr.target, out, shadowed)
             is ArrayLiteral -> expr.elements.forEach { varRefs(it, out, shadowed) }
+            is TupleLit -> expr.elements.forEach { varRefs(it, out, shadowed) }
             is MemberAccess -> varRefs(expr.receiver, out, shadowed)
             is StringTemplate -> expr.parts.forEach {
                 if (it is Ast.StringTemplate.Value) varRefs(it.expr, out, shadowed)
@@ -2670,6 +2787,10 @@ class TypeChecker {
                 is LocalDecl -> {
                     stmt.init?.let { varRefs(it, out, localShadowed) }
                     localShadowed += stmt.name
+                }
+                is DestructuringDecl -> {
+                    stmt.init?.let { varRefs(it, out, localShadowed) }
+                    localShadowed += stmt.names
                 }
                 is ExprStmt -> varRefs(stmt.expr, out, localShadowed)
                 is DeferStmt -> walkBodyVarRefs(stmt.body, out, localShadowed)
@@ -2978,10 +3099,18 @@ class TypeChecker {
             }
         }
         fn.retType?.let { ret ->
-            resolveType(ret)
+            resolveType(ret, allowTupleReturn = true)
             rejectOwningArraySignature(ret)
             // A returned closure value is never spliced into the caller.
             validateOwnFunctionType(ret, allow = false)
+            if (ret.kind == TypeKind.TUPLE && (
+                fn.isInline || fn.isExternal || fn.isInterrupt ||
+                    fn.fixedAddress != null || fn.retLocation != null ||
+                    fn.receiverType != null || fn.owner != null || fn.traitName != null
+                )
+            ) {
+                throw SemaException("Tuple return is only supported on free functions")
+            }
             if (ret.isManagedType) ownCleanupFor(ret, null)
             if (ret.isSlice) {
                 throw SemaException("Unsized array type $ret can only be a parameter or local view")
@@ -3045,6 +3174,7 @@ class TypeChecker {
     private fun containsLocalDecl(stmts: List<Stmt>): Boolean = stmts.any { s ->
         when (s) {
             is LocalDecl -> true
+            is DestructuringDecl -> true
             is DeferStmt -> containsLocalDecl(s.body)
             is BlockStmt -> containsLocalDecl(s.body)
             is IfStmt ->
@@ -3083,6 +3213,7 @@ class TypeChecker {
         is JoinWordsExpr -> containsLocalDeclInExpr(e.hi) || containsLocalDeclInExpr(e.lo)
         is FreeClosureExpr -> containsLocalDeclInExpr(e.target)
         is ArrayLiteral -> e.elements.any(::containsLocalDeclInExpr)
+        is TupleLit -> e.elements.any(::containsLocalDeclInExpr)
         is StringTemplate -> e.parts.any { it is Ast.StringTemplate.Value && containsLocalDeclInExpr(it.expr) }
         else -> false
     }
@@ -3621,6 +3752,53 @@ class TypeChecker {
                 }
             }
 
+            is DestructuringDecl -> {
+                val init = stmt.init ?: throw SemaException("Destructuring declaration requires an initializer", stmt.line)
+                if (init !is Call) {
+                    throw SemaException("Destructuring initializer must be a tuple-returning call", stmt.line)
+                }
+                val outerRoot = tupleValueRoot
+                tupleValueRoot = init
+                val initType = try {
+                    checkExpr(init, null)
+                } finally {
+                    tupleValueRoot = outerRoot
+                }
+                if (initType.kind != TypeKind.TUPLE) {
+                    throw SemaException("Destructuring requires a tuple value, not $initType", stmt.line)
+                }
+                val components = initType.tupleTypes
+                if (components.size != stmt.names.size) {
+                    throw SemaException(
+                        "Destructuring declaration binds ${stmt.names.size} names but call returns ${components.size} values",
+                        stmt.line,
+                    )
+                }
+                stmt.componentTypes = components
+                stmt.declaredTypes.forEachIndexed { index, declared ->
+                    if (declared != null) {
+                        resolveType(declared, stmt.line)
+                        if (!sameType(declared, components[index])) {
+                            throw SemaException(
+                                "Destructured type $declared does not match ${components[index]}",
+                                stmt.line,
+                            )
+                        }
+                    }
+                }
+                stmt.names.forEachIndexed { index, name ->
+                    val symbol = Symbol.DataSymbol(
+                        type = components[index],
+                        location = null,
+                        init = null,
+                        isVal = stmt.isVal,
+                        lambdaDepth = currentLambdaDepth,
+                        borrowDepth = currentBorrowDepth,
+                    )
+                    scope.declare(name, symbol)
+                }
+            }
+
             is ExprStmt -> {
                 val type = checkExpr(stmt.expr, null)
                 // An assignment's value is the stored owner, not a temporary:
@@ -3706,6 +3884,9 @@ class TypeChecker {
                         throw SemaException("Function $currentFunctionName must return a value")
                     }
                 } else {
+                    if (expected?.kind == TypeKind.TUPLE && value !is TupleLit) {
+                        throw SemaException("Tuple return requires a tuple literal")
+                    }
                     // A struct that implements the trait is assignable to a
                     // trait-typed position, so the return needs the struct
                     // allowed through `checkExpr`.
@@ -3896,6 +4077,7 @@ class TypeChecker {
                 (s.location as? DynamicAddress)?.expr?.let { visitLabelExpr(it, out) }
                 s.init?.let { visitLabelExpr(it, out) }
             }
+            is DestructuringDecl -> s.init?.let { visitLabelExpr(it, out) }
             is BlockStmt -> s.body.forEach { visitLabelStmts(it, out) }
             is DeferStmt -> s.body.forEach { visitLabelStmts(it, out) }
             is IfStmt -> {
@@ -3940,6 +4122,7 @@ class TypeChecker {
                     entry.body.forEach { visitLabelStmts(it, out) }
                 }
             }
+            is TupleLit -> e.elements.forEach { visitLabelExpr(it, out) }
             is UnaryOp -> visitLabelExpr(e.operand, out)
             is BinaryOp -> {
                 visitLabelExpr(e.left, out)
@@ -3985,7 +4168,9 @@ class TypeChecker {
     }
 
     private fun checkWhen(stmt: WhenStmt) {
-        checkWhenEntries(stmt.subject, stmt.entries) { entry -> checkBranch(entry.body, null) }
+        checkWhenEntries(stmt.subject, stmt.entries, requireEnumExhaustive = true) { entry ->
+            checkBranch(entry.body, null)
+        }
     }
 
     private fun checkWhenExpr(expr: WhenExpr, expected: WolinType?): WolinType {
@@ -4008,6 +4193,7 @@ class TypeChecker {
     private fun checkWhenEntries(
         subject: Expr?,
         entries: List<WhenEntry>,
+        requireEnumExhaustive: Boolean = false,
         checkBranch: (WhenEntry) -> WolinType,
     ): List<WolinType> {
         val subjectType = subject?.let { checkExpr(it, null) }
@@ -4043,7 +4229,7 @@ class TypeChecker {
                         checkExpr(condition, null)
                     }
                     if (subjectType != null) {
-                        if (condType != subjectType) {
+                        if (!sameType(condType, subjectType)) {
                             throw SemaException("when condition type $condType does not match subject type $subjectType")
                         }
                     } else {
@@ -4077,7 +4263,28 @@ class TypeChecker {
             merged
         }
         ownership.restoreNull(mergedNull)
+        if (requireEnumExhaustive) checkEnumWhenExhaustive(subjectType, entries)
         return branchTypes
+    }
+
+    private fun checkEnumWhenExhaustive(subjectType: WolinType?, entries: List<WhenEntry>) {
+        val enumName = subjectType?.enumName ?: return
+        if (entries.any { it.isElse }) return
+        val decl = enumTypes[enumName] ?: return
+        val covered = mutableSetOf<Long>()
+        for (entry in entries) {
+            for (condition in entry.conditions) {
+                val folded = ConstFolder.fold(condition, constMapForExpr(condition), emptyMap()) as? ConstValue.IntValue
+                    ?: throw SemaException("when over enum $enumName requires constant branches or else")
+                covered += ConstOps.signedOrUnsigned(folded)
+            }
+        }
+        val missing = decl.entries.filter { it.value !in covered }
+        if (missing.isNotEmpty()) {
+            throw SemaException(
+                "when over enum $enumName is missing branches: ${missing.joinToString(", ") { it.name }}"
+            )
+        }
     }
 
     /**
@@ -4391,11 +4598,36 @@ class TypeChecker {
             if (expr.isIncbin) "incbin can only initialise a declaration"
             else "Array literal can only initialise a declaration"
         )
+        is TupleLit -> checkTupleLit(expr, expected)
         }
         if (type.kind == TypeKind.STRUCT && !allowStruct) {
             throw SemaException("A struct value is not first class")
         }
+        if (type.kind == TypeKind.TUPLE && tupleValueRoot !== expr &&
+            !(expected?.kind == TypeKind.TUPLE && expr is TupleLit)
+        ) {
+            throw SemaException("A tuple value is not first class")
+        }
         return type
+    }
+
+    private fun checkTupleLit(expr: TupleLit, expected: WolinType?): WolinType {
+        if (expected?.kind != TypeKind.TUPLE) {
+            throw SemaException("Tuple literal is only allowed as a tuple return value")
+        }
+        if (expr.elements.size != expected.tupleTypes.size) {
+            throw SemaException(
+                "Tuple literal has ${expr.elements.size} values but return type needs ${expected.tupleTypes.size}",
+            )
+        }
+        expr.elements.forEachIndexed { index, element ->
+            val elementType = checkExpr(element, expected.tupleTypes[index])
+            if (!sameType(elementType, expected.tupleTypes[index])) {
+                throw SemaException("Tuple element is $elementType, expected ${expected.tupleTypes[index]}")
+            }
+        }
+        expr.type = expected
+        return expected
     }
 
     private fun checkIsCheck(expr: IsCheck): WolinType {
@@ -4615,7 +4847,7 @@ class TypeChecker {
                 } else {
                     val type = checkExpr(operand, null)
                     requireNumeric(type, expr.op)
-                    expr.type = type
+                    expr.type = enumBaseType(type)
                 }
             }
 
@@ -4628,7 +4860,7 @@ class TypeChecker {
                 } else {
                     val type = checkExpr(operand, null)
                     requireNumeric(type, expr.op)
-                    expr.type = type
+                    expr.type = enumBaseType(type)
                 }
             }
 
@@ -4648,7 +4880,7 @@ class TypeChecker {
                     if (!type.isBitwise) {
                         throw SemaException("Operator ~ is not defined for $type")
                     }
-                    expr.type = type
+                    expr.type = enumBaseType(type)
                 }
             }
 
@@ -4658,7 +4890,7 @@ class TypeChecker {
                     throw SemaException("Operator ${expr.op} is not defined for $type")
                 }
                 rejectUpdate(expr.operand, if (expr.op == "++") "increment" else "decrement")
-                expr.type = type
+                expr.type = enumBaseType(type)
             }
 
             else -> throw SemaException("Unknown operator ${expr.op}")
@@ -4809,7 +5041,7 @@ class TypeChecker {
                 }
                 requireNumeric(leftType, expr.op)
                 requireNumeric(rightType, expr.op)
-                expr.type = leftType
+                expr.type = enumBaseType(leftType)
             }
 
             "&", "|", "xor" -> {
@@ -4819,7 +5051,7 @@ class TypeChecker {
                 if (!leftType.isBitwise) {
                     throw SemaException("Operator ${expr.op} is not defined for $leftType")
                 }
-                expr.type = leftType
+                expr.type = enumBaseType(leftType)
             }
 
             "shl", "shr", "ushr" -> {
@@ -4830,7 +5062,7 @@ class TypeChecker {
                     throw SemaException("Operator ${expr.op} is not defined for $leftType")
                 }
                 checkShiftCount(right, leftType)
-                expr.type = leftType
+                expr.type = enumBaseType(leftType)
             }
 
             else -> throw SemaException("Unknown operator ${expr.op}")
@@ -6865,6 +7097,9 @@ class TypeChecker {
         }
     }
 
+    private fun enumBaseType(t: WolinType): WolinType =
+        if (t.enumName != null) t.copy(enumName = null) else t
+
     private fun isScalarConstType(t: WolinType): Boolean = when (t.kind) {
         TypeKind.UBYTE, TypeKind.BYTE, TypeKind.UWORD, TypeKind.WORD,
         TypeKind.UDWORD, TypeKind.DWORD,
@@ -7928,14 +8163,14 @@ class TypeChecker {
                         throw SemaException("Enum entry ${decl.name}.${expr.name} is not yet defined", entry.line)
                     }
                     expr.enumValue = entry.value
-                    expr.type = decl.type
+                    expr.type = decl.type.copy(enumName = decl.name)
                     return expr.type
                 }
                 ensureNamedEnumResolved(decl)
                 val entry = decl.entries.firstOrNull { it.name == expr.name }
                     ?: throw SemaException("Unknown enum entry ${expr.name} in ${decl.name}")
                 expr.enumValue = entry.value
-                expr.type = decl.type
+                expr.type = decl.type.copy(enumName = decl.name)
                 return expr.type
             }
         }

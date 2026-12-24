@@ -30,6 +30,8 @@ object TypeMapper {
             throw IllegalArgumentException("Struct $t is addressed as storage, not loaded as a value")
         TypeKind.TYPE_PARAM ->
             throw IllegalArgumentException("Uninstantiated type parameter $t cannot be lowered to IR")
+        TypeKind.TUPLE ->
+            throw IllegalArgumentException("Tuple $t is not a first-class value")
     }
 
     /**
@@ -43,8 +45,11 @@ object TypeMapper {
      *
      * Every other type maps as [ir] does.
      */
-    fun irReturn(t: WolinType): IrType =
-        if (t.kind == TypeKind.TRAIT || t.kind == TypeKind.FUNCTION) IrType.I32 else ir(t)
+    fun irReturn(t: WolinType): IrType = when (t.kind) {
+        TypeKind.TRAIT, TypeKind.FUNCTION -> IrType.I32
+        TypeKind.TUPLE -> IrType.Void
+        else -> ir(t)
+    }
 
     /**
      * The IR type of a parameter: `out` parameters, pass-by-reference struct
@@ -52,5 +57,6 @@ object TypeMapper {
      * the caller's storage.
      */
     fun irParam(t: WolinType, isOut: Boolean = false, isView: Boolean = false): IrType =
-        if (isOut || isView || t.kind == TypeKind.STRUCT) IrType.Ptr else ir(t)
+        if (t.kind == TypeKind.TUPLE) throw IllegalArgumentException("Tuple parameters are not supported")
+        else if (isOut || isView || t.kind == TypeKind.STRUCT) IrType.Ptr else ir(t)
 }

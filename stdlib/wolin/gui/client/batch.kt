@@ -52,6 +52,9 @@ fun GuiEvent.isMenu(itemId: ubyte): bool {
 }
 fun GuiEvent.isClose(): bool { return this.type == GuiEventType.CLOSE }
 
+// Synthetic event delivered by GuiWindow.eventLoop when the wait timeout expires.
+fun GuiEvent.isTimeout(): bool { return this.type == GuiEventType.TIMER }
+
 // --- Fluent / Receiver-DSL DrawBatch ---
 
 struct DrawBatch {
@@ -300,6 +303,12 @@ noinline fun guiScrollBarClick(
 
 // --- Declarative Top Menu Bar DSL ---
 
+// Flat menu entry: id 0 starts a menu (label = title); other ids add items.
+struct MenuEntry {
+    var id: ubyte
+    var label: string
+}
+
 struct MenuBuilder {
     var pos: uword = 0
     var itemCount: ubyte = 0
@@ -373,6 +382,9 @@ impl MenuBarBuilder {
 // apps; otherwise one app can overwrite another's in-progress batch and the
 // victim flushes a mixed batch to its own window surface. GuiWindow methods
 // acquire the kernel `guiBatchMutex` via sysGuiBatchLock/Unlock directly.
+
+// Explicit lock sections below span several syscalls (or return early on
+// error) and therefore unlock explicitly on every path.
 
 // --- Window lifecycle & event-loop wrapper ---
 
@@ -467,10 +479,55 @@ impl GuiWindow {
         sysGuiBatchUnlock()
     }
 
+    // Compact table-driven equivalent of `menuBar { ... }` for fixed menus.
+    noinline fun menuBarTable(entries: MenuEntry[], entryCount: ubyte): bool {
+        // Explicit lock spans the whole wire buffer build plus sysGuiSetMenu;
+        // batch.kt stays independent of fmt.kt's withBatch helper.
+        sysGuiBatchLock()
+        var p: uword = 1
+        var menuCount: ubyte = 0
+        var itemCount: ubyte = 0
+        var countSlot: uword = 0
+        var i: ubyte = 0
+        while (i < entryCount) {
+            val id: ubyte = entries[i].id
+            val label: string = entries[i].label
+            val len: ubyte = guiStrLen(label)
+            if (id == 0) {
+                if (menuCount != 0) guiSysBatchBuf[countSlot] = itemCount
+                itemCount = 0
+            } else {
+                guiSysBatchBuf[p] = id; p++
+            }
+            guiSysBatchBuf[p] = len; p++
+            var j: ubyte = 0
+            while (j < len) {
+                guiSysBatchBuf[p] = label[j]; p++
+                j++
+            }
+            if (id == 0) {
+                countSlot = p
+                guiSysBatchBuf[p] = 0; p++
+                menuCount++
+            } else {
+                itemCount++
+            }
+            i++
+        }
+        if (menuCount != 0) guiSysBatchBuf[countSlot] = itemCount
+        guiSysBatchBuf[0] = menuCount
+        val ok: bool = sysGuiSetMenu(this.id, p)
+        sysGuiBatchUnlock()
+        return ok
+    }
+
     inline fun eventLoop(timeout: uword = 0, body: GuiEvent.() -> unit) {
         var ev: GuiEvent
         while (this.running) {
             if (guiWaitEvent(ev, timeout)) {
+                ev.body()
+            } else if (timeout != 0) {
+                ev.type = GuiEventType.TIMER
                 ev.body()
             }
         }

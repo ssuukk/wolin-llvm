@@ -289,10 +289,20 @@ no `$0314` vector, and no KERNAL `LOAD`/`CHROUT`.
   synchronous RPC (`$02C4-$02CB` header + `$0300-$04FF` staging buffer) and
   server syscalls `$0948-$0951`.
 - **GUI apps (`.wproc`, REU Banks 6+, `prio 1..3`):** linked with
-  `--os-gui-proc` at `$6000`, block in `guiWaitEvent(ev, timeout)` loops, and
-  use the client toolkit in `stdlib/wolin/gui/client/` (`GuiWindow`,
-  `DrawBatch`, `MenuBarBuilder`, `Label`, `Button`, `CheckBox`, `TextBox`,
-  `ListView`, `ScrollBar`, `Canvas`). Vertical scrollbars share the server-side
+  `--os-gui-proc` at `$6000` and use the client toolkit in
+  `stdlib/wolin/gui/client/`: `GuiWindow`, `DrawBatch`, `MenuBarBuilder`,
+  `Label`, `Button`, `CheckBox`, `TextBox`, `ListView`, `ScrollBar`,
+  `StatusBar`, `Canvas`, plus shared `fmt.kt` (bounded ASCII buffer and
+  zero-padded date/time formatting), `iec_client.kt` (channel-2/channel-15
+  staging, chunk reads, Meatloaf/UTF-8 probes, path joins, and consistent
+  status/load-error messages), and `app_catalog.kt` (`GUI_APPS` const table
+  shared by Launcher and Files). `StatusBar.setText/setStatusMsg/appendText/
+  appendDec/appendBytes/clear` own status text mutation and enforce
+  `maxChars`/64-byte bounds with NUL termination. `GuiWindow.eventLoop(timeout)`
+  delivers a `GuiEventType.TIMER` event (`GuiEvent.isTimeout()`) when the wait
+  expires; `app_clock`, `app_tasks`, and `app_timeprefs` use this form.
+  `withBatch { ... }` scopes short `guiSysBatchLock` sections with `defer`.
+  Vertical scrollbars share the server-side
   `GuiDrawOp.DRAW_SCROLLBAR` (`8`) primitive via `DrawBatch.scrollBar(...)` and
   `guiScrollBarClick(...)` (8-byte batch op rendering a 10 px Classic Mac
   scrollbar with pixel arrows, 50% dither track, and proportional thumb).
@@ -355,6 +365,8 @@ GUI REU bank layout (window `winId` `0..11`, 12 windows max):
 ```text
 Bank 0       OS-owned layout (single owner per range; no overlaps):
                $0100-$20FF  reu_heap BAM (32 pages)
+               $7E00-$7E3F  standalone file picker request block (64 B)
+               $7E40-$7E7F  standalone file picker result block (64 B)
                $7F80-$7FDF  boot path scratch (96 B; PWD URL/dir written by BOOT,
                             read via guiIecOpBootPath / sysGuiIec BOOT_PATH)
                $8000-$99AF  SYSFONT payload: WFN1 font + 9 icons at $9800-$99AF
@@ -376,11 +388,19 @@ Banks 6+     user GUI .wproc apps (64 KiB bank per app):
 ```
 
 Bank 0 is a fixed, single-owner map. Asset payloads must never overlap the
-boot path scratch at `$7F80-$7FDF`; the heap BAM ends at `$20FF` and SYSFONT
-starts at `$8000`. Any change to an asset size or Bank 0 address must keep the
-ranges above disjoint. `ReuBank0LayoutTest` guards the overlap and production
-constants, and `ReuBank0BootPathRunTest` loads real `SYSFONT`, `KEYMAP_US`, and
-`M1351` into Bank 0 and verifies the boot URL survives.
+file-picker blocks or boot path scratch at `$7E00-$7FDF`; the heap BAM ends at
+`$20FF` and SYSFONT starts at `$8000`. Any change to an asset size or Bank 0
+address must keep the ranges above disjoint. `ReuBank0LayoutTest` guards the
+overlap and production constants, and `ReuBank0BootPathRunTest` loads real
+`SYSFONT`, `KEYMAP_US`, and `M1351` into Bank 0 and verifies the boot URL
+survives.
+
+The standalone picker protocol uses two 64-byte blocks in Bank 0:
+`[0..1]` magic `'F','P'`, `[2]` mode or status, `[3]` device, `[4]` name
+length, `[5..52]` filename bytes. `file_pick.kt` stages them through `$0300`
+under `guiBatchMutex` and copies with direct REU DMA (`swapOut`/`swapIn`);
+Write launches `PICKER`, polls the result block and task state, then consumes
+the accepted filename.
 
 #### Large App Buffers in Process REU (`stdlib/wolin/gui/client/reu_buf.kt`)
 
@@ -439,10 +459,9 @@ in the process's own REU bank (`+$C000..+$FF7F`, 16,256 B combined):
   into resident `.text`.
   - **Per-file default section (`--file-section <file>=<section>`):** Place
     every function from one source file in a section without editing shared
-    library source. Example: `app_write` compiles `wolin/gui/client/iec_dir.kt`
-    with `--file-section iec_dir.kt=.ovl6`, so both the file browser and the
-    file requester use the same parser/CD library while Write keeps the code in
-    its `.ovl6` overlay.
+    library source. This keeps a single shared source file usable both
+    resident (file browser/picker) and in an overlay (tight apps) without
+    copying code.
   - All 8 overlays share the 4 KiB C64 RAM window at `__ovl_win_base` (default
     `$B000–$BFFF`, overridable via `--defsym __ovl_win_base_param=...`), using
     distinct 24-bit LLD `MEMORY` origins (`__ovl_win_base + 0x010000` ..

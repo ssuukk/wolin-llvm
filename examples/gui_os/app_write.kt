@@ -51,47 +51,38 @@ private const val PROMPT_VIS_CHARS: ubyte = 21
 // Inline top-bar prompt mode (Find only; Open/Save use the modal requester)
 private const val PROMPT_NONE: ubyte = 0
 private const val PROMPT_FIND: ubyte = 1
-private const val REQ_PANEL_X: uword = 10
-private const val REQ_PANEL_Y: ubyte = 8
-private const val REQ_PANEL_W: uword = 236
-private const val REQ_PANEL_H: ubyte = 144
 
 private const val FNAME_MAX: ubyte = 40
 private const val FIND_MAX: ubyte = 30
 
-private const val POW10: uword[5] = [10000, 1000, 100, 10, 1]
-
-// Wire-format menu bar blob (174 B, stored in process REU .reu_rodata!):
-//   File   : 1 New, 2 Open..., 3 Save, 4 Save As..., 5 Close
-//   Edit   : 10 Mark, 11 Cut, 12 Copy, 13 Paste, 14 Find..., 15 Select All
-//   Format : 20 Bold, 21 Underline, 22 Mono, 23 Plain, 24 Align Left, 25 Align Center, 26 Align Right
-@section(".reu_rodata")
-private const val WRITE_MENU_BLOB: ubyte[174] = [
-    3,
-    4, 0x46,0x69,0x6c,0x65, 5,                                          // "File" (5)
-      1, 3,  0x4e,0x65,0x77,                                            //   1: New
-      2, 7,  0x4f,0x70,0x65,0x6e,0x2e,0x2e,0x2e,                        //   2: Open...
-      3, 4,  0x53,0x61,0x76,0x65,                                       //   3: Save
-      4, 10, 0x53,0x61,0x76,0x65,0x20,0x41,0x73,0x2e,0x2e,0x2e,         //   4: Save As...
-      5, 5,  0x43,0x6c,0x6f,0x73,0x65,                                  //   5: Close
-    4, 0x45,0x64,0x69,0x74, 6,                                          // "Edit" (6)
-      10, 4,  0x4d,0x61,0x72,0x6b,                                      //  10: Mark
-      11, 3,  0x43,0x75,0x74,                                           //  11: Cut
-      12, 4,  0x43,0x6f,0x70,0x79,                                      //  12: Copy
-      13, 5,  0x50,0x61,0x73,0x74,0x65,                                 //  13: Paste
-      14, 7,  0x46,0x69,0x6e,0x64,0x2e,0x2e,0x2e,                       //  14: Find...
-      15, 10, 0x53,0x65,0x6c,0x65,0x63,0x74,0x20,0x41,0x6c,0x6c,        //  15: Select All
-    6, 0x46,0x6f,0x72,0x6d,0x61,0x74, 7,                                // "Format" (7)
-      20, 4,  0x42,0x6f,0x6c,0x64,                                      //  20: Bold
-      21, 9,  0x55,0x6e,0x64,0x65,0x72,0x6c,0x69,0x6e,0x65,             //  21: Underline
-      22, 4,  0x4d,0x6f,0x6e,0x6f,                                      //  22: Mono
-      23, 5,  0x50,0x6c,0x61,0x69,0x6e,                                 //  23: Plain
-      24, 10, 0x41,0x6c,0x69,0x67,0x6e,0x20,0x4c,0x65,0x66,0x74,        //  24: Align Left
-      25, 12, 0x41,0x6c,0x69,0x67,0x6e,0x20,0x43,0x65,0x6e,0x74,0x65,0x72, // 25: Align Center
-      26, 11, 0x41,0x6c,0x69,0x67,0x6e,0x20,0x52,0x69,0x67,0x68,0x74    //  26: Align Right
+private const val WRITE_MENU: MenuEntry[21] = [
+    [0, a"File"],
+    [1, a"New"],
+    [2, a"Open..."],
+    [3, a"Save"],
+    [4, a"Save As..."],
+    [5, a"Close"],
+    [0, a"Edit"],
+    [10, a"Mark"],
+    [11, a"Cut"],
+    [12, a"Copy"],
+    [13, a"Paste"],
+    [14, a"Find..."],
+    [15, a"Select All"],
+    [0, a"Format"],
+    [20, a"Bold"],
+    [21, a"Underline"],
+    [22, a"Mono"],
+    [23, a"Plain"],
+    [24, a"Align Left"],
+    [25, a"Align Center"],
+    [26, a"Align Right"]
 ]
 
 // --- App state (.bss) ---
+// Deliberate file-scope globals: 6502 absolute addressing is cheaper and
+// smaller than struct-pointer indirection, and these are touched in render,
+// layout, and event hot paths. Group only cold state if size/ZP stays neutral.
 
 var win = GuiWindow()
 var sb = StatusBar(x = 1, y = STATUS_Y, w = WIN_W_PX - 2, maxChars = 40)
@@ -132,53 +123,16 @@ var sb = StatusBar(x = 1, y = STATUS_Y, w = WIN_W_PX - 2, maxChars = 40)
 
 // --- Compact string & number helpers (no 16-bit division!) ---
 
-private noinline fun appendBufStr(var dst: ubyte[], start: ubyte, s: string, maxLen: ubyte): ubyte {
-    var p: ubyte = start
-    var i: ubyte = 0
-    while (p < maxLen && s[i] != 0) {
-        dst[p] = s[i]
-        p++; i++
-    }
-    dst[p] = 0
-    return p
-}
-
-private inline fun setBufStr(var dst: ubyte[], s: string, maxLen: ubyte): ubyte {
-    return appendBufStr(dst, 0, s, maxLen)
-}
-
-private noinline fun appendBufDec(var dst: ubyte[], start: ubyte, value: uword, maxLen: ubyte): ubyte {
-    var p: ubyte = start
-    var v: uword = value
-    var started: bool = false
-    var i: ubyte = 0
-    while (i < 5 && p < maxLen) {
-        val d: uword = POW10[i]
-        var digit: ubyte = 0
-        while (v >= d) {
-            v = v - d
-            digit++
-        }
-        if (digit != 0 || started || i == 4) {
-            dst[p] = a'0' + digit
-            p++
-            started = true
-        }
-        i++
-    }
-    dst[p] = 0
-    return p
-}
-
 private noinline fun setStatusMsg(s: string) {
-    sb.len = setBufStr(sb.buf, s, 46)
+    sb.setStatusMsg(s)
     showStatusMsg = true
 }
 
 private noinline fun setStatusCount(prefix: string, n: uword, suffix: string) {
-    var p: ubyte = setBufStr(sb.buf, prefix, 46)
-    p = appendBufDec(sb.buf, p, n, 46)
-    sb.len = appendBufStr(sb.buf, p, suffix, 46)
+    sb.clear()
+    sb.appendText(prefix)
+    sb.appendDec(n)
+    sb.appendText(suffix)
     showStatusMsg = true
 }
 
@@ -194,13 +148,7 @@ private noinline fun setActiveFilename(nameBuf: ubyte[], nameLen: ubyte) {
 }
 
 private noinline fun showIoBufError(stLen: ubyte) {
-    var sp: ubyte = 0
-    while (sp < stLen && sp < 44) {
-        sb.buf[sp] = ioBuf[sp]
-        sp++
-    }
-    sb.buf[sp] = 0
-    sb.len = sp
+    sb.setTextBytes(ioBuf, stLen)
     showStatusMsg = true
 }
 
@@ -209,7 +157,7 @@ private noinline fun clearStatusMsg() {
 }
 
 private noinline fun drawStr(var b: DrawBatch^, x: uword, y: ubyte, s: string, style: ubyte) {
-    val n: ubyte = setBufStr(runBuf, s, 60)
+    val n: ubyte = guiBufSetStr(runBuf, s, 60)
     b.textBytes(x, y, runBuf, 0, n, style)
 }
 
@@ -230,79 +178,28 @@ private noinline fun ensureCursorVisible() {
 
 // --- IEC / Meatloaf file I/O (1541-safe UTF-8 probe, SEQ read/write — Overlay 0) ---
 
-private const val OVL_IO: ubyte = 0
-private const val OVL_CMD: ubyte = 1
-private const val OVL_DRAW: ubyte = 2
-
-@section(".ovl0")
-private fun asciiToPetscii(c: ubyte): ubyte {
-    if (c >= 0x61 && c <= 0x7a) return c - 0x20
-    if (c >= 0x41 && c <= 0x5a) return c + 0x80
-    return c
-}
-
-@section(".ovl0")
-private fun iecWriteCh15Str(s: string): ubyte {
-    sysGuiBatchLock()
-    var i: ubyte = 0
-    while (s[i] != 0 && i < 16) {
-        guiSysBatchBuf[i.toUword()] = s[i]
-        i++
-    }
-    val err: ubyte = guiIecOpWrite(iecDevice, 15, i)
-    sysGuiBatchUnlock()
-    return err
-}
-
-@section(".ovl0")
-private fun iecReadCh15Status(): ubyte {
-    sysGuiBatchLock()
-    val r: uword = guiIecOpRead(iecDevice, 15, 48)
-    val n: ubyte = r.lo
-    var i: ubyte = 0
-    while (i < n && i < 46) {
-        val b: ubyte = guiSysBatchBuf[i.toUword()]
-        if (b == 0x0d || b == 0x0a) break
-        var ch: ubyte = a' '
-        if (b >= 0xc1 && b <= 0xda) ch = b - 0x80
-        else if (b >= 0x20 && b <= 0x7e) ch = b
-        ioBuf[i] = ch
-        i++
-    }
-    ioBuf[i] = 0
-    sysGuiBatchUnlock()
-    return i
-}
-
 @section(".ovl0")
 private fun probeMeatloafUtf8() {
     if (iecUtf8Probed) return
     iecUtf8Probed = true
-    iecUtf8Mode = false
-    if (iecWriteCh15Str(a"X?") != 0) return
-    val n: ubyte = iecReadCh15Status()
-    if (n < 3 || ioBuf[0] != a'0' || ioBuf[1] != a'9') return
-    if (iecWriteCh15Str(a"UTF8:1") != 0) return
-    val n2: ubyte = iecReadCh15Status()
-    if (n2 >= 2 && ioBuf[0] == a'0' && ioBuf[1] == a'0') {
-        iecUtf8Mode = true
-    }
+    iecUtf8Mode = iecEnableUtf8(iecDevice)
 }
 
 @section(".ovl0")
-private fun stageFilename(nameBuf: ubyte[], nameLen: ubyte, suffix: string): ubyte {
+private fun stageFilename(var dst: ubyte[], nameBuf: ubyte[], nameLen: ubyte, suffix: string): ubyte {
     var p: ubyte = 0
     var i: ubyte = 0
     while (i < nameLen && p < 60) {
         val c: ubyte = nameBuf[i]
-        guiSysBatchBuf[p.toUword()] = if (iecUtf8Mode) c else asciiToPetscii(c)
+        dst[p] = if (iecUtf8Mode) c else iecAsciiToPetscii(c)
         p++; i++
     }
     var j: ubyte = 0
-    while (suffix[j] != 0 && p < 68) {
-        guiSysBatchBuf[p.toUword()] = suffix[j]
+    while (suffix[j] != 0 && p < 63) {
+        dst[p] = suffix[j]
         p++; j++
     }
+    dst[p] = 0
     return p
 }
 
@@ -314,10 +211,8 @@ private fun doOpenFileOvl(nameBuf: ubyte[], nameLen: ubyte) {
     probeMeatloafUtf8()
 
     // Try "<name>,S,R" first (standard 1541/SD2IEC/Meatloaf SEQ read)
-    sysGuiBatchLock()
-    val openLen: ubyte = stageFilename(nameBuf, nameLen, a",S,R")
-    val openErr: ubyte = guiIecOpOpen(iecDevice, 2, openLen)
-    sysGuiBatchUnlock()
+    val openLen: ubyte = stageFilename(ioBuf, nameBuf, nameLen, a",S,R")
+    val openErr: ubyte = iecStageOpen(iecDevice, 2, ioBuf, openLen)
     if (openErr != 0) {
         setStatusMsg(a"IEC open error")
         redraw()
@@ -328,16 +223,9 @@ private fun doOpenFileOvl(nameBuf: ubyte[], nameLen: ubyte) {
     var totalRead: uword = 0
     var err: ubyte = 0
     while (true) {
-        sysGuiBatchLock()
-        val r: uword = guiIecOpRead(iecDevice, 2, 64)
+        val r: uword = iecReadChunk(iecDevice, 2, 64, ioBuf, 64)
         val got: ubyte = r.lo
         val hi: ubyte = r.hi
-        var i: ubyte = 0
-        while (i < got) {
-            ioBuf[i] = guiSysBatchBuf[i.toUword()]
-            i++
-        }
-        sysGuiBatchUnlock()
 
         err = hi ushr 4
         val eof: bool = (hi & 1) != 0
@@ -349,7 +237,7 @@ private fun doOpenFileOvl(nameBuf: ubyte[], nameLen: ubyte) {
     }
     guiIecOpClose(iecDevice, 2)
 
-    val stLen: ubyte = iecReadCh15Status()
+    val (stErr, stLen) = iecReadCh15Status(iecDevice, ioBuf, 46)
     if (totalRead == 0 && stLen >= 2 && !(ioBuf[0] == a'0' && ioBuf[1] == a'0')) {
         tdocLoadFinish()
         scrollPos = 0
@@ -374,24 +262,20 @@ private fun doSaveFileOvl(nameBuf: ubyte[], nameLen: ubyte) {
     probeMeatloafUtf8()
 
     // Scratch any existing file first (`S:<name>`) — avoids 1541 `@0:` save-replace bugs.
-    sysGuiBatchLock()
-    guiSysBatchBuf[0] = 0x53 // 'S'
-    guiSysBatchBuf[1] = 0x3a // ':'
+    ioBuf[0] = a'S'
+    ioBuf[1] = a':'
     var k: ubyte = 0
     while (k < nameLen && k < 60) {
         val c: ubyte = nameBuf[k]
-        guiSysBatchBuf[(2 + k).toUword()] = if (iecUtf8Mode) c else asciiToPetscii(c)
+        ioBuf[(2 + k).toUword()] = if (iecUtf8Mode) c else iecAsciiToPetscii(c)
         k++
     }
-    guiIecOpWrite(iecDevice, 15, 2 + k)
-    sysGuiBatchUnlock()
-    iecReadCh15Status()
+    iecWriteCh15Bytes(iecDevice, ioBuf, 2 + k)
+    val (scratchErr, scratchLen) = iecReadCh15Status(iecDevice, ioBuf, 46)
 
     // Open SEQ file for writing: "<name>,S,W"
-    sysGuiBatchLock()
-    val openLen: ubyte = stageFilename(nameBuf, nameLen, a",S,W")
-    val openErr: ubyte = guiIecOpOpen(iecDevice, 2, openLen)
-    sysGuiBatchUnlock()
+    val openLen: ubyte = stageFilename(ioBuf, nameBuf, nameLen, a",S,W")
+    val openErr: ubyte = iecStageOpen(iecDevice, 2, ioBuf, openLen)
     if (openErr != 0) {
         setStatusMsg(a"IEC save open error")
         redraw()
@@ -404,20 +288,13 @@ private fun doSaveFileOvl(nameBuf: ubyte[], nameLen: ubyte) {
     while (true) {
         val n: ubyte = tdocSaveReadChunk(ioBuf, 64)
         if (n == 0) break
-        sysGuiBatchLock()
-        var i: ubyte = 0
-        while (i < n) {
-            guiSysBatchBuf[i.toUword()] = ioBuf[i]
-            i++
-        }
-        writeErr = guiIecOpWrite(iecDevice, 2, n)
-        sysGuiBatchUnlock()
+        writeErr = iecStageWrite(iecDevice, 2, ioBuf, n)
         if (writeErr != 0) break
         totalOut = totalOut + n.toUword()
     }
     guiIecOpClose(iecDevice, 2)
 
-    val stLen: ubyte = iecReadCh15Status()
+    val (stErr, stLen) = iecReadCh15Status(iecDevice, ioBuf, 46)
     if (writeErr != 0) {
         setStatusMsg(a"IEC write error")
         redraw()
@@ -436,14 +313,10 @@ private fun doSaveFileOvl(nameBuf: ubyte[], nameLen: ubyte) {
 }
 
 private noinline fun doOpenFile(nameBuf: ubyte[], nameLen: ubyte) {
-    val prev: ubyte = procOvlEnter(OVL_IO)
-    defer { procOvlLeave(prev) }
     doOpenFileOvl(nameBuf, nameLen)
 }
 
 private noinline fun doSaveFile(nameBuf: ubyte[], nameLen: ubyte) {
-    val prev: ubyte = procOvlEnter(OVL_IO)
-    defer { procOvlLeave(prev) }
     doSaveFileOvl(nameBuf, nameLen)
 }
 
@@ -452,45 +325,31 @@ private noinline fun doSaveFile(nameBuf: ubyte[], nameLen: ubyte) {
 private noinline fun beginFileReq(mode: ubyte) {
     promptMode = PROMPT_NONE
     clearStatusMsg()
-    fileReqBegin(
-        mode, iecDevice, fnameBuf, fnameLen,
-        REQ_PANEL_X, REQ_PANEL_Y, REQ_PANEL_W, REQ_PANEL_H
+    val res: ubyte = filePickRun(
+        mode, iecDevice, fnameBuf, fnameLen, guiBootDevice,
+        promptBuf, FNAME_MAX
     )
-    redraw()
-}
-
-private noinline fun finishFileReq(res: ubyte) {
     if (res == FILE_REQ_ACCEPT) {
-        val dev: ubyte = fileReqDevice()
+        val dev: ubyte = filePickLastDevice
         if (dev != iecDevice) {
             iecDevice = dev
             iecUtf8Probed = false
             iecUtf8Mode = false
         }
-        val mode: ubyte = fileReqMode()
-        val n: ubyte = fileReqCopyName(promptBuf, FNAME_MAX)
-        fileReqEnd()
+        val n: ubyte = filePickLastLen
         if (n > 0) {
             if (mode == FILE_REQ_OPEN) doOpenFile(promptBuf, n)
             else doSaveFile(promptBuf, n)
         } else {
             redraw()
         }
-    } else if (res == FILE_REQ_CANCEL) {
-        fileReqEnd()
+    } else if (res == FILE_REQ_ERROR) {
+        setStatusMsg(a"File picker launch failed")
+        redraw()
+    } else {
         clearStatusMsg()
         redraw()
-    } else if (res == FILE_REQ_CHANGED) {
-        redraw()
     }
-}
-
-private noinline fun handleFileReqKey(cp: uword, mods: ubyte) {
-    finishFileReq(fileReqKey(cp, mods))
-}
-
-private noinline fun handleFileReqMouse(mx: uword, my: ubyte) {
-    finishFileReq(fileReqMouse(mx, my))
 }
 
 // --- Rendering (Overlay 2: stays cached in $B000 while typing/scrolling!) ---
@@ -522,7 +381,7 @@ private fun drawToolbar(var b: DrawBatch^) {
 
     if (promptMode != PROMPT_NONE) {
         b.box(FNAME_BOX_X, 1, FNAME_BOX_W, 13, GuiBoxStyle.SUNKEN)
-        var p: ubyte = setBufStr(runBuf, a"F:", 60)
+        var p: ubyte = guiBufSetStr(runBuf, a"F:", 60)
         var start: ubyte = if (promptPos > PROMPT_VIS_CHARS) promptPos - PROMPT_VIS_CHARS else 0
         var visLen: ubyte = promptLen - start
         if (visLen > PROMPT_VIS_CHARS) visLen = PROMPT_VIS_CHARS
@@ -632,18 +491,18 @@ private fun drawStatusBar(var b: DrawBatch^, curLine: ubyte) {
     if (!showStatusMsg) {
         val col: uword = (tdocCursor - tdocLineStartAt(curLine)) + 1
         val words: uword = tdocWordCount()
-        var p: ubyte = setBufStr(sb.buf, a"Ln ", 46)
-        p = appendBufDec(sb.buf, p, (curLine + 1).toUword(), 46)
-        p = appendBufStr(sb.buf, p, a" Col ", 46)
-        p = appendBufDec(sb.buf, p, col, 46)
-        p = appendBufStr(sb.buf, p, a"  W:", 46)
-        p = appendBufDec(sb.buf, p, words, 46)
-        p = appendBufStr(sb.buf, p, a" Ch:", 46)
-        p = appendBufDec(sb.buf, p, tdocLen, 46)
+        sb.clear()
+        sb.appendText(a"Ln ")
+        sb.appendDec((curLine + 1).toUword())
+        sb.appendText(a" Col ")
+        sb.appendDec(col)
+        sb.appendText(a"  W:")
+        sb.appendDec(words)
+        sb.appendText(a" Ch:")
+        sb.appendDec(tdocLen)
         if (tdocMark != TDOC_NONE) {
-            p = appendBufStr(sb.buf, p, a" [SEL]", 46)
+            sb.appendText(a" [SEL]")
         }
-        sb.len = p
     }
     sb.draw(b)
 }
@@ -667,13 +526,10 @@ private fun redrawOvl() {
         }
         scrollBar(SB_X, SB_Y, SB_H, tdocLineCount, VISIBLE_LINES, scrollPos)
         drawStatusBar(this, curLine)
-        if (fileReqActive()) fileReqDraw(this)
     }
 }
 
 private noinline fun redraw() {
-    val prev: ubyte = procOvlEnter(OVL_DRAW)
-    defer { procOvlLeave(prev) }
     redrawOvl()
 }
 
@@ -773,7 +629,7 @@ private fun handlePromptKeyOvl(cp: uword): bool {
 private fun actionNewOvl() {
     promptMode = PROMPT_NONE
     tdocClear(VIEW_W)
-    fnameLen = setBufStr(fnameBuf, a"untitled.txt", FNAME_MAX)
+    fnameLen = guiBufSetStr(fnameBuf, a"untitled.txt", FNAME_MAX)
     hasSavedName = false
     scrollPos = 0
     hasDesiredPx = false
@@ -870,30 +726,23 @@ private fun handleMenuOvl(id: ubyte) {
 }
 
 private noinline fun beginPrompt() {
-    val prev: ubyte = procOvlEnter(OVL_CMD)
-    defer { procOvlLeave(prev) }
     beginPromptOvl()
 }
 
 private noinline fun handlePromptKey(cp: uword): bool {
-    val prev: ubyte = procOvlEnter(OVL_CMD)
-    defer { procOvlLeave(prev) }
     return handlePromptKeyOvl(cp)
 }
 
 private noinline fun actionFindNext() {
-    val prev: ubyte = procOvlEnter(OVL_CMD)
-    defer { procOvlLeave(prev) }
     actionFindNextOvl()
 }
 
 private noinline fun handleMenu(id: ubyte) {
-    val prev: ubyte = procOvlEnter(OVL_CMD)
-    defer { procOvlLeave(prev) }
     handleMenuOvl(id)
 }
 
-private noinline fun handleKey(cp: uword, mods: ubyte) {
+@section(".ovl3")
+private fun handleKey(cp: uword, mods: ubyte) {
     if (promptMode != PROMPT_NONE) {
         if (handlePromptKey(cp)) redraw()
         return
@@ -968,7 +817,8 @@ private noinline fun handleKey(cp: uword, mods: ubyte) {
     }
 }
 
-private noinline fun handleMouse(mx: uword, my: ubyte, mods: ubyte) {
+@section(".ovl3")
+private fun handleMouse(mx: uword, my: ubyte, mods: ubyte) {
     clearStatusMsg()
 
     // Top toolbar (y = 0..14)
@@ -1048,22 +898,17 @@ private fun loadStarterDocOvl() {
 }
 
 private noinline fun loadStarterDoc() {
-    val prev: ubyte = procOvlEnter(OVL_IO)
-    defer { procOvlLeave(prev) }
     loadStarterDocOvl()
 }
 
 private noinline fun registerMenu() {
-    sysGuiBatchLock()
-    procReuRead(addrOf(WRITE_MENU_BLOB), addrOf(guiSysBatchBuf), 174)
-    sysGuiSetMenu(win.id, 174)
-    sysGuiBatchUnlock()
+    win.menuBarTable(WRITE_MENU, 21)
 }
 
 fun main() {
     val bd: ubyte = guiBootDevice
     iecDevice = if (bd >= 8 && bd <= 30) bd else 8
-    fnameLen = setBufStr(fnameBuf, a"untitled.txt", FNAME_MAX)
+    fnameLen = guiBufSetStr(fnameBuf, a"untitled.txt", FNAME_MAX)
     hasSavedName = false
 
     win.openColors(
@@ -1079,9 +924,6 @@ fun main() {
     win.eventLoop {
         if (isClose()) {
             win.close()
-        } else if (fileReqActive()) {
-            if (isKeyDown()) handleFileReqKey(this.param, this.mods)
-            else if (isMouseDown()) handleFileReqMouse(this.x, this.y)
         } else if (this.type == GuiEventType.MENU_ACTION) {
             handleMenu(this.y)
         } else if (isKeyDown()) {

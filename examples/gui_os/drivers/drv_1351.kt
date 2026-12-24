@@ -55,11 +55,10 @@ fun drvPoll() {
     val joy2: ubyte = guiDrvInJoy2
     if ((joy2 & 0x0f) != 0) {
         if (joyHoldTicks < 255) joyHoldTicks++
-        val step: word = if (joyHoldTicks > 10) 4 else 2
-        if ((joy2 & JoystickButton.LEFT) != 0) dx = dx - step
-        if ((joy2 & JoystickButton.RIGHT) != 0) dx = dx + step
-        if ((joy2 & JoystickButton.UP) != 0) dy = dy - step
-        if ((joy2 & JoystickButton.DOWN) != 0) dy = dy + step
+        val step: byte = if (joyHoldTicks > 10) 4 else 2
+        val jd: uword = joystickDelta(joy2, step)
+        dx = dx + jd.lo.toByte().toWord()
+        dy = dy + jd.hi.toByte().toWord()
     } else {
         joyHoldTicks = 0
     }

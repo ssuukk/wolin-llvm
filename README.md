@@ -34,6 +34,7 @@ Wolin looks like Kotlin, but it compiles for a 6502. The syntax is Kotlin-shaped
 ## Goodies
 
 - **Compile-time tables and typed enums.** `const val` scalars and arrays fold at compile time, global arrays can use `{ i -> ... }` generators, and enums take an underlying integer type, autonumber, and constant-expression entries. `@zeropage`, `@align(n)`, and `@section("name")` control placement.
+- **Multi-value returns.** Free functions can return 2–4 scalar values as `(ubyte, ubyte)` and callers destructure them with `val (count, flags) = read2()`. The ABI is a packed stack out-parameter (no heap, no tuple values).
 - **Flexible array initializers.** initialisers may be lists, strings, compile-time generators `{ i -> ... }`, or `incbin("file.bin")`. Declare a sprite at a specific address and load its shape from a file? No problem!
 - **Rust interop.** `external fun` declares a symbol from a linked Rust archive; a symbol map (`--rust-map`) bridges Wolin's mangled names and the Rust exports.
 - **A C64 standard library.** KERNAL calls, VIC-II, SID, CIA, Ultimate 64 turbo registers, REU DMA, hi-res graphics, screen/keyboard, bounded string functions, trait-based I/O, Meatloaf HTTP/DOS clients, and a `pico]OS`-inspired REU-backed preemptive multitasking kernel (`wolin.os`).

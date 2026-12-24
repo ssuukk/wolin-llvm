@@ -398,8 +398,43 @@ private fun compileFiles(
         System.err.println("error: $msg")
         return null
     }
+    applyFileOverlayIds(program, fileSections)
+    if (hasOverlayFunctions(program) &&
+        (program.functions.none { it.name == "procOvlEnter" } ||
+            program.functions.none { it.name == "procOvlLeave" })
+    ) {
+        System.err.println(
+            "error: overlay functions require procOvlEnter/procOvlLeave (link stdlib/wolin/gui/client/overlay.kt)"
+        )
+        return null
+    }
     return emitFiles(program, stackInterp, optSize, fileSections)
 }
+
+private fun overlayIdForSection(section: String?): Int? {
+    if (section == null) return null
+    val match = Regex("""^\.ovl([0-7])$""").matchEntire(section) ?: return null
+    return match.groupValues[1].toInt()
+}
+
+private fun applyFileOverlayIds(program: Ast.Program, fileSections: Map<String, String>) {
+    for (scope in program.files) {
+        val section = fileSections.entries.firstOrNull {
+            it.key == scope.fileName ||
+                Path.of(it.key).fileName.toString() == scope.fileName
+        }?.value
+        val id = overlayIdForSection(section) ?: continue
+        for (fn in scope.functions) {
+            if (fn.overlayId == null) fn.overlayId = id
+        }
+    }
+}
+
+private fun hasOverlayFunctions(program: Ast.Program): Boolean =
+    program.files.any { scope ->
+        scope.functions.any { it.overlayId != null } ||
+            scope.monomorphizedFunctions.any { it.overlayId != null }
+    }
 
 /**
  * Emits one module per file from the whole-program view.
@@ -410,6 +445,7 @@ private fun emitFiles(
     optSize: Boolean = false,
     fileSections: Map<String, String> = emptyMap(),
 ): List<CompiledFile>? {
+    applyFileOverlayIds(program, fileSections)
     val compiled = mutableListOf<CompiledFile>()
     val fnAttrs = if (optSize) listOf("optsize", "minsize") else emptyList()
     for (scope in program.files) {

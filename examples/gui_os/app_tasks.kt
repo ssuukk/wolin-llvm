@@ -22,11 +22,9 @@ private fun stateLabel(st: ubyte): string {
 
 private fun redraw() {
     var active: ubyte = 0
-    var t: ubyte = 0
-    while (t < TM_MAX_TASKS) {
+    for (t: ubyte in 0 until TM_MAX_TASKS) {
         val info: uword = sysGuiTaskInfo(t)
         if ((info.lo & 0x0f) != 0) active++
-        t++
     }
     val totalBanks: uword = sysGuiMemInfo(0)
     val usedBanks: uword = sysGuiMemInfo(1)
@@ -75,29 +73,27 @@ private fun redraw() {
     }
 }
 
+private const val TASKS_MENU: MenuEntry[3] = [
+    [0, a"Tasks"],
+    [1, a"Refresh"],
+    [2, a"Close"]
+]
+
 fun main() {
     win.openColors(
         col = 5, row = 4, wCols = 30, hRows = 18, title = a"Task Manager",
         lead = GuiColor.LIGHT_GREEN, bg = GuiColor.BLACK
     )
-    win.menuBar {
-        menu(a"Tasks") {
-            item(1, a"Refresh")
-            item(2, a"Close")
-        }
-    }
+    win.menuBarTable(TASKS_MENU, 3)
     redraw()
 
-    var ev: GuiEvent
-    while (win.running) {
-        if (guiWaitEvent(ev, 150)) {
-            if (ev.isMenu(1)) {
-                redraw()
-            } else if (ev.isMenu(2) || ev.isClose()) {
-                win.close()
-            }
-        } else {
+    win.eventLoop(150) {
+        if (isTimeout()) {
             redraw()
+        } else if (isMenu(1)) {
+            redraw()
+        } else if (isMenu(2) || isClose()) {
+            win.close()
         }
     }
     sysExit()

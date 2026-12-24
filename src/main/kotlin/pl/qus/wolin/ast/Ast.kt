@@ -301,6 +301,8 @@ sealed interface Ast {
         /** Explicit linker section name (`@section("...")`), or null for default `.text`. */
         val section: String? = null,
     ) : Ast {
+        /** REU code overlay id (0..7) when this function lives in `.ovlN`; null otherwise. */
+        var overlayId: Int? = null
         /** Trait qualifier added to mangled symbol when two trait impls on one struct share a signature. */
         var mangledTraitQualifier: String? = null
         /** Concrete type arguments on a monomorphised copy of a generic [FunDecl]. */
@@ -537,6 +539,16 @@ sealed interface Ast {
         /** The cleanup of an `own T` local, resolved by the checker. */
         var ownCleanup: OwnCleanup? = null
     }
+    /** `val (a, b) = call()` destructuring declaration. */
+    data class DestructuringDecl(
+        val names: List<String>,
+        val declaredTypes: List<WolinType?>,
+        var init: Expr?,
+        val isVal: Boolean,
+        val line: Int? = null,
+        var componentTypes: List<WolinType> = emptyList(),
+    ) : Stmt
+
     data class ExprStmt(val expr: Expr) : Stmt
     data class IfStmt(val cond: Expr, val then: List<Stmt>, val otherwise: List<Stmt>) : Stmt
     data class WhileStmt(val cond: Expr, val body: List<Stmt>, val isDoWhile: Boolean) : Stmt
@@ -624,6 +636,9 @@ sealed interface Ast {
         val entries: List<WhenEntry>,
         override var type: WolinType
     ) : Expr
+
+    /** `(a, b)` tuple literal, valid only as an immediate tuple return value. */
+    data class TupleLit(val elements: List<Expr>, override var type: WolinType) : Expr
 
     /** `array[index]`. The result type is the element type of the array. */
     data class ArrayAccess(val array: Expr, val index: Expr, override var type: WolinType) : Expr
@@ -742,6 +757,7 @@ typealias CaptureInfo = Ast.CaptureInfo
 typealias FunctionLit = Ast.FunctionLit
 typealias Stmt = Ast.Stmt
 typealias LocalDecl = Ast.LocalDecl
+typealias DestructuringDecl = Ast.DestructuringDecl
 typealias ExprStmt = Ast.ExprStmt
 typealias IfStmt = Ast.IfStmt
 typealias WhileStmt = Ast.WhileStmt
@@ -761,6 +777,7 @@ typealias IfExpr = Ast.IfExpr
 typealias WhenExpr = Ast.WhenExpr
 typealias ArrayAccess = Ast.ArrayAccess
 typealias ArrayLiteral = Ast.ArrayLiteral
+typealias TupleLit = Ast.TupleLit
 typealias Convert = Ast.Convert
 typealias NullLit = Ast.NullLit
 typealias AsmExpr = Ast.AsmExpr

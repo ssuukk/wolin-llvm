@@ -120,6 +120,12 @@ class GuiOverlayRunTest {
                 return acc
             }
 
+            @overlay(3)
+            private fun autoAddImpl(v: ubyte): ubyte {
+                acc = v + 3
+                return acc
+            }
+
             private noinline fun runOvl0(start: ubyte): ubyte {
                 val prev: ubyte = procOvlEnter(0)
                 defer { procOvlLeave(prev) }
@@ -155,8 +161,10 @@ class GuiOverlayRunTest {
                 // 3. Nested overlay call + preemptive sleep mid-overlay + second overlay
                 val r0: ubyte = runOvl0(5)     // 5 + 30 + 7 = 42
                 val r2: ubyte = runOvl2(r0)    // 42 * 2 = 84
+                val r3: ubyte = autoAddImpl(9) // automatic wrapper: 9 + 3 = 12
                 out[6] = r0
                 out[7] = r2
+                out[17] = r3
                 out[16] = 0x55
                 sysSend(5, uword(0, r2))
                 while (true) {
@@ -392,6 +400,7 @@ class GuiOverlayRunTest {
             assertEquals(0xc000 + app1ExtSize, hiOff, "Region B allocation must start right after $0xC000 + extSize")
             assertEquals(42, dump[6], "nested .ovl0 -> .ovl1 -> sleep -> return == 42")
             assertEquals(84, dump[7], ".ovl2 doubled 42 -> 84")
+            assertEquals(12, dump[17], "@overlay automatic wrapper returned 12")
             assertEquals(0x55, dump[16], "ovl_app1 sentinel missing")
 
             // disk_ovl ($0220..$022F)

@@ -28,10 +28,9 @@ fun drvPoll() {
     if ((joy2 & 0x0f) != 0) {
         if (holdTicks < 255) holdTicks++
         val step: byte = if (holdTicks > 18) 5 else if (holdTicks > 6) 3 else 1
-        if ((joy2 & JoystickButton.LEFT) != 0) dx = dx - step
-        if ((joy2 & JoystickButton.RIGHT) != 0) dx = dx + step
-        if ((joy2 & JoystickButton.UP) != 0) dy = dy - step
-        if ((joy2 & JoystickButton.DOWN) != 0) dy = dy + step
+        val jd: uword = joystickDelta(joy2, step)
+        dx = jd.lo.toByte()
+        dy = jd.hi.toByte()
     } else {
         holdTicks = 0
     }

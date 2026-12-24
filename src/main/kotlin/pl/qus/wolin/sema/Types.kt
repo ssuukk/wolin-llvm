@@ -3,7 +3,7 @@ package pl.qus.wolin.sema
 import pl.qus.wolin.ast.StructDecl
 
 enum class TypeKind {
-    UBYTE, BYTE, UWORD, WORD, UDWORD, DWORD, BOOL, UNIT, FLOAT, STRING, ARRAY, FUNCTION, STRUCT, TRAIT, TYPE_PARAM, OWN, REU_OWN, RC,
+    UBYTE, BYTE, UWORD, WORD, UDWORD, DWORD, BOOL, UNIT, FLOAT, STRING, ARRAY, FUNCTION, STRUCT, TRAIT, TYPE_PARAM, OWN, REU_OWN, RC, TUPLE,
 }
 
 /** True for either owning handle kind (`own T` or `reuOwn T`). */
@@ -56,6 +56,10 @@ data class WolinType(
     val paramModes: List<FunctionParamSpec> = emptyList(),
     /** Optional receiver type `R.(...) -> T` for [TypeKind.FUNCTION] on `inline fun` parameters. */
     val receiverType: WolinType? = null,
+    /** Named enum identity for exhaustiveness checks; enums remain integer aliases. */
+    var enumName: String? = null,
+    /** Ordered component types of a return tuple. */
+    val tupleTypes: List<WolinType> = emptyList(),
 ) {
     /** True for the six integer types, which take part in arithmetic. */
     val isInteger: Boolean
@@ -85,6 +89,7 @@ data class WolinType(
         TypeKind.STRUCT -> structName ?: "struct?"
         TypeKind.TRAIT -> traitName ?: "trait?"
         TypeKind.TYPE_PARAM -> typeParamName ?: "?"
+        TypeKind.TUPLE -> "(${tupleTypes.joinToString(", ")})"
         else -> kind.name.lowercase() + if (nullable) "?" else ""
     }
 }
@@ -177,9 +182,18 @@ fun arrayLength(t: WolinType): Int =
     t.count ?: if (t.indexType?.kind == TypeKind.UWORD || t.indexType?.kind == TypeKind.WORD) 65536 else 256
 
 /** The size in bytes of a scalar type. */
+fun tupleByteSize(t: WolinType): Int = t.tupleTypes.sumOf { sizeOf(it) }
+
+fun isScalarTupleElement(t: WolinType): Boolean = when (t.kind) {
+    TypeKind.UBYTE, TypeKind.BYTE, TypeKind.UWORD, TypeKind.WORD,
+    TypeKind.UDWORD, TypeKind.DWORD, TypeKind.BOOL, TypeKind.FLOAT, TypeKind.STRING -> true
+    else -> false
+}
+
 fun sizeOf(t: WolinType): Int = when (t.kind) {
     TypeKind.UBYTE, TypeKind.BYTE, TypeKind.BOOL -> 1
     TypeKind.UWORD, TypeKind.WORD, TypeKind.STRING -> 2
+    TypeKind.TUPLE -> tupleByteSize(t)
     // A heap owner is a 2-byte pointer; a REU owner is a 4-byte udword handle.
     TypeKind.OWN -> 2
     TypeKind.REU_OWN -> 4
@@ -223,6 +237,8 @@ fun sameType(a: WolinType, b: WolinType): Boolean =
         TypeKind.STRUCT -> a.structName == b.structName
         TypeKind.TRAIT -> a.traitName == b.traitName
         TypeKind.TYPE_PARAM -> a.typeParamName == b.typeParamName
+        TypeKind.TUPLE -> a.tupleTypes.size == b.tupleTypes.size &&
+            a.tupleTypes.zip(b.tupleTypes).all { (x, y) -> sameType(x, y) }
         else -> true
     }
 

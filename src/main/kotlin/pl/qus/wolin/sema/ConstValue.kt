@@ -86,6 +86,39 @@ sealed interface ConstValue {
      * `float`); the type name is spelled from the element [WolinType]'s kind
      * so the sema package does not depend on the `ir` package.
      */
+    /**
+     * A constant `string` array: pointer slots. Missing elements are
+     * [NullValue] entries; the emitter resolves each [StringValue] to a
+     * private NUL-terminated global and emits the pointer table.
+     */
+    data class StringArrayValue(
+        val elements: List<ConstValue>,
+        val count: Int,
+    ) : ConstValue {
+        override val spelling: String
+            get() = throw IllegalArgumentException("StringArrayValue has no scalar spelling")
+    }
+
+    /** One folded struct field value in declaration order. */
+    data class StructValue(
+        val fields: List<ConstValue>,
+        val structName: String,
+    ) : ConstValue {
+        override val spelling: String
+            get() = throw IllegalArgumentException("StructValue has no scalar spelling")
+    }
+
+    /** A constant array of structs, padded logically to [count] slots. */
+    data class StructArrayValue(
+        val elements: List<StructValue>,
+        val elementType: WolinType,
+        val indexType: WolinType,
+        val count: Int? = null,
+    ) : ConstValue {
+        override val spelling: String
+            get() = throw IllegalArgumentException("StructArrayValue has no scalar spelling")
+    }
+
     data class ArrayValue(
         val elements: List<ConstValue>,
         val elementType: WolinType,

@@ -72,6 +72,8 @@ class TmpAppWebGuiTest {
             stdlib.resolve("wolin/gui/client/reu_buf.kt").toString(),
             stdlib.resolve("wolin/gui/client/overlay.kt").toString(),
             stdlib.resolve("wolin/gui/client/batch.kt").toString(),
+            stdlib.resolve("wolin/gui/client/fmt.kt").toString(),
+            stdlib.resolve("wolin/gui/client/iec_client.kt").toString(),
             stdlib.resolve("wolin/gui/client/widget.kt").toString(),
             stdlib.resolve("wolin/gui/client/controls.kt").toString(),
             stdlib.resolve("wolin/gui/client/web_url.kt").toString(),

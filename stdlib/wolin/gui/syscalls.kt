@@ -382,6 +382,13 @@ fun sysGuiBatchLock^0x095a()
 
 fun sysGuiBatchUnlock^0x095d()
 
+// Shared REU Bank 0 blocks used by the standalone file picker IPC.
+// Request/result blocks sit in the free gap between the heap BAM and the
+// boot path scratch ($7F80).
+const val GUI_FILE_PICK_REQ_REU_OFF: uword = 0x7e00
+const val GUI_FILE_PICK_RES_REU_OFF: uword = 0x7e40
+const val GUI_FILE_PICK_BLOCK_SIZE: ubyte = 64
+
 // Multiplexed no-KERNAL IEC / Meatloaf syscall ($0960).
 //   opDevChan.lo = (GuiIecOp << 5) | (device & 0x1F)
 //   opDevChan.hi = channel (0..15) or priority (for EXEC)
@@ -408,6 +415,12 @@ inline fun guiIecOpClose(device: ubyte, channel: ubyte): ubyte {
 
 inline fun guiIecOpRead(device: ubyte, channel: ubyte, maxLen: ubyte): uword {
     return sysGuiIec(uword(channel, (GuiIecOp.READ shl 5) | (device & 0x1f)), maxLen)
+}
+
+// Tuple-returning wrapper for READ: (bytesRead, (IecStatus << 4) | eofBit).
+fun guiIecOpReadPair(device: ubyte, channel: ubyte, maxLen: ubyte): (ubyte, ubyte) {
+    val r: uword = guiIecOpRead(device, channel, maxLen)
+    return (r.lo, r.hi)
 }
 
 inline fun guiIecOpWrite(device: ubyte, channel: ubyte, len: ubyte): ubyte {

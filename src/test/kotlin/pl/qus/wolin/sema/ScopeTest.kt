@@ -25,6 +25,7 @@ class ScopeTest {
                 is Ast.Call -> { walkExpr(e.callee); e.args.forEach(::walkExpr) }
                 is Ast.Assign -> { walkExpr(e.target); walkExpr(e.value) }
                 is Ast.ArrayAccess -> { walkExpr(e.array); walkExpr(e.index) }
+                is Ast.TupleLit -> e.elements.forEach(::walkExpr)
                 is Ast.FunctionLit -> e.body.forEach { walkStmt(it) }
                 is Ast.IfExpr -> {
                     walkExpr(e.cond); e.then.forEach { walkStmt(it) }; e.otherwise.forEach { walkStmt(it) }
@@ -35,6 +36,7 @@ class ScopeTest {
         walkStmt = { s ->
             when (s) {
                 is Ast.LocalDecl -> s.init?.let(::walkExpr)
+                is Ast.DestructuringDecl -> s.init?.let(::walkExpr)
                 is Ast.ExprStmt -> walkExpr(s.expr)
                 is Ast.BlockStmt -> s.body.forEach { walkStmt(it) }
                 is Ast.DeferStmt -> s.body.forEach { walkStmt(it) }

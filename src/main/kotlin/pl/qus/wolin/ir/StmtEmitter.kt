@@ -22,6 +22,7 @@ import pl.qus.wolin.ast.CaptureMode
 import pl.qus.wolin.ast.ContinueStmt
 import pl.qus.wolin.ast.Convert
 import pl.qus.wolin.ast.DeferStmt
+import pl.qus.wolin.ast.DestructuringDecl
 import pl.qus.wolin.ast.Expr
 import pl.qus.wolin.ast.ExprStmt
 import pl.qus.wolin.ast.ForeignGlobal
@@ -52,6 +53,7 @@ import pl.qus.wolin.ast.StrBytesExpr
 import pl.qus.wolin.ast.SliceExpr
 import pl.qus.wolin.ast.Stmt
 import pl.qus.wolin.ast.StructDecl
+import pl.qus.wolin.ast.TupleLit
 import pl.qus.wolin.ast.UnaryOp
 import pl.qus.wolin.ast.VarRef
 import pl.qus.wolin.ast.WhenEntry
@@ -108,6 +110,9 @@ class StmtEmitter(
     /** The receiver pointer of the impl method being emitted, or null. */
     var thisValue: IrValue? = null
 
+    /** Overlay id of the function currently being emitted, or null. */
+    internal var currentOverlayId: Int? = null
+
     /** Variable storage for the function being emitted. */
     val vars = VarScope()
 
@@ -125,6 +130,7 @@ class StmtEmitter(
 
     internal class SlotFrame(val parent: SlotFrame? = null) {
         val localSlots = IdentityHashMap<LocalDecl, IrValue>()
+        val destructSlots = IdentityHashMap<DestructuringDecl, List<IrValue>>()
         val heapBoxSlots = IdentityHashMap<LocalDecl, IrValue>()
         val forVarSlots = IdentityHashMap<ForStmt, IrValue>()
         val forEndSlots = IdentityHashMap<ForStmt, IrValue>()
@@ -160,6 +166,8 @@ class StmtEmitter(
      * vtable of `(struct, trait)`.
      */
     private var currentReturnTrait: String? = null
+    private var currentTupleOut: IrValue? = null
+    private var currentTupleElements: List<WolinType>? = null
 
     /**
      * The entry-block cell each trait-returning call site unpacks into.
@@ -383,7 +391,14 @@ class StmtEmitter(
         inlineKinds.clear()
         inlineLambdas.clear()
         currentModulePrefix = activePrefixOverride?.ifEmpty { prefix } ?: prefix
+        currentOverlayId = fn.overlayId
         currentReturnTrait = fn.retType?.takeIf { it.kind == TypeKind.TRAIT }?.traitName
+        currentTupleElements = fn.retType?.takeIf { it.kind == TypeKind.TUPLE }?.tupleTypes
+        currentTupleOut = if (currentTupleElements != null) {
+            params.lastOrNull() ?: error("Tuple-returning function ${fn.name} has no out parameter")
+        } else {
+            null
+        }
 
         // A global of another file lives under that file's prefix, so the
         // reference names the file that declares it. These are declared
@@ -534,6 +549,44 @@ class StmtEmitter(
     /** Emits [value] in return position, packing struct/subtrait values into trait returns. */
     private fun emitReturnValue(value: Expr): IrValue = emitCoercedReturnValue(value, currentReturnTrait)
 
+    private fun emitTupleReturn(value: TupleLit, out: IrValue, elements: List<WolinType>) {
+        var offset = 0
+        value.elements.forEachIndexed { index, element ->
+            val elementType = elements[index]
+            val irType = TypeMapper.ir(elementType)
+            val address = if (offset == 0) {
+                out
+            } else {
+                b.instr(IrType.Ptr, "getelementptr i8, ptr ${out.name}, i16 $offset")
+            }
+            val emitted = expr.emit(element)
+            b.instr(IrType.Void, "store ${irType.llvmName()} ${emitted.name}, ptr ${address.name}")
+            offset += sizeOf(elementType)
+        }
+    }
+
+    private fun emitDestructuring(s: DestructuringDecl) {
+        val init = s.init ?: error("Destructuring declaration has no initializer")
+        val tuplePtr = expr.emit(init)
+        val slots = activeSlotFrame.destructSlots[s]
+            ?: error("No slots for destructuring declaration")
+        var offset = 0
+        s.names.forEachIndexed { index, name ->
+            val componentType = s.componentTypes[index]
+            val irType = TypeMapper.ir(componentType)
+            val address = if (offset == 0) {
+                tuplePtr
+            } else {
+                b.instr(IrType.Ptr, "getelementptr i8, ptr ${tuplePtr.name}, i16 $offset")
+            }
+            val loaded = b.instr(irType, "load ${irType.llvmName()}, ptr ${address.name}")
+            val slot = slots[index]
+            b.instr(IrType.Void, "store ${irType.llvmName()} ${loaded.name}, ptr ${slot.name}")
+            vars.declare(name, VarStorage.Local(slot))
+            offset += sizeOf(componentType)
+        }
+    }
+
     private fun emitCoercedReturnValue(value: Expr, targetTrait: String?): IrValue = when {
         value.type.isOwnerType ->
             // A return moves the handle: the callee must not drop it.
@@ -605,6 +658,7 @@ class StmtEmitter(
         if (terminated) return
         when (s) {
             is LocalDecl -> emitLocalDecl(s)
+            is DestructuringDecl -> emitDestructuring(s)
             is ExprStmt -> {
                 expr.emit(s.expr)
             }
@@ -654,6 +708,16 @@ class StmtEmitter(
                 }
                 if (isNaked) {
                     emitNakedRti()
+                    terminated = true
+                    return
+                }
+                val tupleOut = currentTupleOut
+                if (tupleOut != null) {
+                    val tuple = s.value as? TupleLit
+                        ?: error("Tuple return requires a tuple literal")
+                    emitTupleReturn(tuple, tupleOut, currentTupleElements ?: error("Missing tuple return types"))
+                    emitAllDefers()
+                    b.ret(null)
                     terminated = true
                     return
                 }
@@ -1581,6 +1645,12 @@ class StmtEmitter(
                 is LocalDecl -> {
                     allocLocal(s)
                     (s.location as? DynamicAddress)?.expr?.let(::walkExpr)
+                    s.init?.let(::walkExpr)
+                }
+                is DestructuringDecl -> {
+                    if (s !in frame.destructSlots) {
+                        frame.destructSlots[s] = s.componentTypes.map { ty -> b.alloca(TypeMapper.ir(ty)) }
+                    }
                     s.init?.let(::walkExpr)
                 }
                 is DeferStmt -> allocateFrameSlots(s.body, frame, activeInlines)

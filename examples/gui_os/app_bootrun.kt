@@ -27,15 +27,7 @@ private fun bootDevice(): ubyte {
 }
 
 private noinline fun readBootPath() {
-    sysGuiBatchLock()
-    val n: ubyte = guiIecOpBootPath(0)
-    var i: ubyte = 0
-    while (i < n && i < 95) {
-        bootPath[i] = guiSysBatchBuf[i.toUword()]
-        i++
-    }
-    sysGuiBatchUnlock()
-    bootPathLen = i
+    bootPathLen = iecReadBootPath(bootPath, 95)
     if (bootPathLen > 0 && bootPath[bootPathLen - 1] != 0x2f && bootPathLen < 95) {
         bootPath[bootPathLen] = 0x2f
         bootPathLen++
@@ -45,67 +37,21 @@ private noinline fun readBootPath() {
 
 // Build bootPath + [name] into nameBuf; returns length.
 private noinline fun buildPath(name: ubyte[], nameLen: ubyte): ubyte {
-    var p: ubyte = 0
-    var i: ubyte = 0
-    while (i < bootPathLen && p < 120) {
-        nameBuf[p] = bootPath[i]
-        p++
-        i++
-    }
-    i = 0
-    while (i < nameLen && p < 120) {
-        nameBuf[p] = name[i]
-        p++
-        i++
-    }
-    return p
+    return iecPathCopy(nameBuf, 120, bootPath, bootPathLen, name, nameLen)
 }
 
 private noinline fun execStaged(dev: ubyte, len: ubyte): bool {
     if (len == 0 || len > 127) return false
-    sysGuiBatchLock()
-    var k: ubyte = 0
-    while (k < len) {
-        guiSysBatchBuf[k.toUword()] = nameBuf[k]
-        k++
-    }
-    val res: uword = guiIecOpExec(dev, 2, len)
-    sysGuiBatchUnlock()
+    val res: uword = iecStageExec(dev, 2, nameBuf, len)
     return res.lo != 0xff
 }
 
 private noinline fun loadScript(dev: ubyte): bool {
-    var p: ubyte = 0
-    var i: ubyte = 0
-    while (i < bootPathLen && p < 120) {
-        nameBuf[p] = bootPath[i]
-        p++
-        i++
-    }
-    i = 0
-    while (i < 7 && p < 123) {
-        nameBuf[p] = fnStartup[i]
-        p++
-        i++
-    }
+    var p: ubyte = iecPathCopy(nameBuf, 120, bootPath, bootPathLen, fnStartup, 7)
     // ",S,R" requests a sequential read on 1541/SD2IEC/Meatloaf.
-    nameBuf[p] = 0x2c
-    p++
-    nameBuf[p] = 0x53
-    p++
-    nameBuf[p] = 0x2c
-    p++
-    nameBuf[p] = 0x52
-    p++
+    p = iecPathAppendStr(nameBuf, p, a",S,R", 127)
 
-    sysGuiBatchLock()
-    var c: ubyte = 0
-    while (c < p) {
-        guiSysBatchBuf[c.toUword()] = nameBuf[c]
-        c++
-    }
-    val openErr: ubyte = guiIecOpOpen(dev, 2, p)
-    sysGuiBatchUnlock()
+    val openErr: ubyte = iecStageOpen(dev, 2, nameBuf, p)
     if (openErr != 0) {
         guiIecOpClose(dev, 2)
         return false
@@ -114,19 +60,15 @@ private noinline fun loadScript(dev: ubyte): bool {
     var total: uword = 0
     var done: bool = false
     while (!done) {
-        sysGuiBatchLock()
-        val r: uword = guiIecOpRead(dev, 2, 64)
+        val r: uword = iecReadChunk(dev, 2, 64, nameBuf, 64)
         val got: ubyte = r.lo
         val hi: ubyte = r.hi
-        var k: ubyte = 0
-        while (k < got) {
+        for (k: ubyte in 0 until got) {
             if (total < STARTUP_BUF_MAX) {
-                scriptBuf[total] = guiSysBatchBuf[k.toUword()]
+                scriptBuf[total] = nameBuf[k]
                 total++
             }
-            k++
         }
-        sysGuiBatchUnlock()
         val err: ubyte = hi ushr 4
         val eof: bool = (hi & 1) != 0
         if (err != 0 || eof || got == 0 || total >= STARTUP_BUF_MAX) done = true
@@ -158,20 +100,10 @@ private noinline fun launchLine(dev: ubyte, start: uword, end: uword): bool {
     if (e <= s) return false
 
     var p: ubyte = 0
-    var i: ubyte = 0
     if (!hasUrlScheme(s, e)) {
-        while (i < bootPathLen && p < 120) {
-            nameBuf[p] = bootPath[i]
-            p++
-            i++
-        }
+        p = iecPathCopySlice(nameBuf, 0, bootPath, 0, bootPathLen.toUword(), 120)
     }
-    var idx: uword = s
-    while (idx < e && p < 127) {
-        nameBuf[p] = scriptBuf[idx]
-        p++
-        idx++
-    }
+    p = iecPathCopySlice(nameBuf, p, scriptBuf, s, e - s, 127)
     return execStaged(dev, p)
 }
 

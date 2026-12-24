@@ -61,7 +61,9 @@ internal fun substituteFunDecl(
     typeParams = emptyList(),
     visibility = decl.visibility,
     receiverType = decl.receiverType?.let { substituteType(it, typeMap) },
+    section = decl.section,
 ).apply {
+    overlayId = decl.overlayId
     monomorphizedTypeArgs = concreteTypeArgs
 }
 
@@ -89,6 +91,8 @@ private fun copyType(t: WolinType, typeMap: Map<String, WolinType> = emptyMap())
     typeParamName = t.typeParamName,
     paramModes = t.paramModes.toList(),
     receiverType = t.receiverType?.let { substituteType(it, typeMap) },
+    enumName = t.enumName,
+    tupleTypes = t.tupleTypes.map { substituteType(it, typeMap) },
 )
 
 private fun copyEntry(e: WhenEntry, typeMap: Map<String, WolinType>, replaceThis: String? = null): WhenEntry = WhenEntry(
@@ -114,6 +118,14 @@ private fun copyStmt(s: Stmt, typeMap: Map<String, WolinType>, replaceThis: Stri
             isVolatile = s.isVolatile,
         )
     }
+    is DestructuringDecl -> DestructuringDecl(
+        names = s.names,
+        declaredTypes = s.declaredTypes.map { it?.let { t -> substituteType(t, typeMap) } },
+        init = s.init?.let { copyExpr(it, typeMap, replaceThis) },
+        isVal = s.isVal,
+        line = s.line,
+        componentTypes = s.componentTypes.map { substituteType(it, typeMap) },
+    )
     is ExprStmt -> ExprStmt(copyExpr(s.expr, typeMap, replaceThis))
     is IfStmt -> IfStmt(copyExpr(s.cond, typeMap, replaceThis), s.then.map { copyStmt(it, typeMap, replaceThis) }, s.otherwise.map { copyStmt(it, typeMap, replaceThis) })
     is WhileStmt -> WhileStmt(copyExpr(s.cond, typeMap, replaceThis), s.body.map { copyStmt(it, typeMap, replaceThis) }, s.isDoWhile)
@@ -195,6 +207,7 @@ private fun copyExpr(e: Expr, typeMap: Map<String, WolinType>, replaceThis: Stri
     )
     is ArrayAccess -> ArrayAccess(copyExpr(e.array, typeMap, replaceThis), copyExpr(e.index, typeMap, replaceThis), substituteType(e.type, typeMap))
     is ArrayLiteral -> ArrayLiteral(e.elements.map { copyExpr(it, typeMap, replaceThis) }, substituteType(e.type, typeMap), e.isIncbin)
+    is TupleLit -> TupleLit(e.elements.map { copyExpr(it, typeMap, replaceThis) }, substituteType(e.type, typeMap))
     is Convert -> Convert(copyExpr(e.value, typeMap, replaceThis), substituteType(e.to, typeMap), substituteType(e.type, typeMap))
     is NullLit -> NullLit(substituteType(e.type, typeMap))
     is AsmExpr -> AsmExpr(e.template, e.constraints, e.args.map { copyExpr(it, typeMap, replaceThis) }, substituteType(e.type, typeMap))

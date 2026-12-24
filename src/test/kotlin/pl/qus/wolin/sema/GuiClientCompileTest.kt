@@ -106,6 +106,7 @@ class GuiClientCompileTest {
                 stdlib.resolve("wolin/os/syscalls.kt").toString(),
                 stdlib.resolve("wolin/gui/syscalls.kt").toString(),
                 stdlib.resolve("wolin/gui/client/batch.kt").toString(),
+                stdlib.resolve("wolin/gui/client/fmt.kt").toString(),
                 stdlib.resolve("wolin/gui/client/widget.kt").toString(),
                 stdlib.resolve("wolin/gui/client/controls.kt").toString(),
                 appSrc.toString(),
@@ -126,11 +127,16 @@ class GuiClientCompileTest {
                 "-o", outPrg.toString(),
                 stdlib.resolve("c64/reu.kt").toString(),
                 stdlib.resolve("wolin/os/syscalls.kt").toString(),
+                stdlib.resolve("wolin/strbuf.kt").toString(),
                 stdlib.resolve("wolin/gui/syscalls.kt").toString(),
                 stdlib.resolve("wolin/gui/client/reu_buf.kt").toString(),
                 stdlib.resolve("wolin/gui/client/batch.kt").toString(),
+                stdlib.resolve("wolin/gui/client/fmt.kt").toString(),
                 stdlib.resolve("wolin/gui/client/widget.kt").toString(),
+                stdlib.resolve("wolin/gui/client/iec_client.kt").toString(),
                 stdlib.resolve("wolin/gui/client/controls.kt").toString(),
+                stdlib.resolve("wolin/gui/client/app_launch.kt").toString(),
+                stdlib.resolve("wolin/gui/client/app_catalog.kt").toString(),
                 stdlib.resolve("wolin/gui/client/iec_dir.kt").toString(),
                 Path.of("examples/gui_os/app_files.kt").toString(),
             ),
@@ -147,7 +153,6 @@ class GuiClientCompileTest {
         val rc = runCli(
             listOf(
                 "--os-gui-proc",
-                "--file-section", "iec_dir.kt=.ovl6",
                 "-o", outPrg.toString(),
                 stdlib.resolve("c64/reu.kt").toString(),
                 stdlib.resolve("wolin/os/syscalls.kt").toString(),
@@ -155,10 +160,11 @@ class GuiClientCompileTest {
                 stdlib.resolve("wolin/gui/client/reu_buf.kt").toString(),
                 stdlib.resolve("wolin/gui/client/overlay.kt").toString(),
                 stdlib.resolve("wolin/gui/client/batch.kt").toString(),
+                stdlib.resolve("wolin/gui/client/fmt.kt").toString(),
                 stdlib.resolve("wolin/gui/client/widget.kt").toString(),
+                stdlib.resolve("wolin/gui/client/iec_client.kt").toString(),
                 stdlib.resolve("wolin/gui/client/controls.kt").toString(),
-                stdlib.resolve("wolin/gui/client/iec_dir.kt").toString(),
-                stdlib.resolve("wolin/gui/client/file_req.kt").toString(),
+                stdlib.resolve("wolin/gui/client/file_pick.kt").toString(),
                 stdlib.resolve("wolin/gui/client/text_doc.kt").toString(),
                 Path.of("examples/gui_os/app_write.kt").toString(),
             ),
@@ -188,7 +194,9 @@ class GuiClientCompileTest {
                 stdlib.resolve("wolin/gui/client/reu_buf.kt").toString(),
                 stdlib.resolve("wolin/gui/client/overlay.kt").toString(),
                 stdlib.resolve("wolin/gui/client/batch.kt").toString(),
+                stdlib.resolve("wolin/gui/client/fmt.kt").toString(),
                 stdlib.resolve("wolin/gui/client/widget.kt").toString(),
+                stdlib.resolve("wolin/gui/client/iec_client.kt").toString(),
                 stdlib.resolve("wolin/gui/client/controls.kt").toString(),
                 stdlib.resolve("wolin/gui/client/web_url.kt").toString(),
                 stdlib.resolve("wolin/gui/client/web_doc.kt").toString(),
@@ -219,6 +227,8 @@ class GuiClientCompileTest {
                 stdlib.resolve("wolin/gui/syscalls.kt").toString(),
                 stdlib.resolve("wolin/gui/client/reu_buf.kt").toString(),
                 stdlib.resolve("wolin/gui/client/batch.kt").toString(),
+                stdlib.resolve("wolin/gui/client/fmt.kt").toString(),
+                stdlib.resolve("wolin/gui/client/iec_client.kt").toString(),
                 stdlib.resolve("wolin/gui/client/widget.kt").toString(),
                 stdlib.resolve("wolin/gui/client/controls.kt").toString(),
                 Path.of("examples/gui_os/app_prefs.kt").toString(),
@@ -265,6 +275,7 @@ class GuiClientCompileTest {
                 stdlib.resolve("wolin/os/syscalls.kt").toString(),
                 stdlib.resolve("wolin/gui/syscalls.kt").toString(),
                 stdlib.resolve("wolin/gui/client/batch.kt").toString(),
+                stdlib.resolve("wolin/gui/client/fmt.kt").toString(),
                 stdlib.resolve("wolin/gui/client/widget.kt").toString(),
                 stdlib.resolve("wolin/gui/client/controls.kt").toString(),
                 appSrc.toString(),
@@ -306,6 +317,7 @@ class GuiClientCompileTest {
                 stdlib.resolve("wolin/os/syscalls.kt").toString(),
                 stdlib.resolve("wolin/gui/syscalls.kt").toString(),
                 stdlib.resolve("wolin/gui/client/batch.kt").toString(),
+                stdlib.resolve("wolin/gui/client/fmt.kt").toString(),
                 appSrc.toString(),
             ),
         )
@@ -324,8 +336,12 @@ class GuiClientCompileTest {
                 stdlib.resolve("wolin/os/syscalls.kt").toString(),
                 stdlib.resolve("wolin/gui/syscalls.kt").toString(),
                 stdlib.resolve("wolin/gui/client/batch.kt").toString(),
+                stdlib.resolve("wolin/gui/client/fmt.kt").toString(),
+                stdlib.resolve("wolin/gui/client/iec_client.kt").toString(),
                 stdlib.resolve("wolin/gui/client/widget.kt").toString(),
                 stdlib.resolve("wolin/gui/client/controls.kt").toString(),
+                stdlib.resolve("wolin/gui/client/app_launch.kt").toString(),
+                stdlib.resolve("wolin/gui/client/app_catalog.kt").toString(),
                 Path.of("examples/gui_os/app_launcher.kt").toString(),
             ),
         )
@@ -334,49 +350,13 @@ class GuiClientCompileTest {
         assertTrue(size in 100 until 24576, "launcher should fit in 24 KiB window, got $size bytes")
     }
 
-    @Test fun `file requester library exposes modal API and compiles into ovl7`() {
-        val dir = Files.createTempDirectory("wolinc-file-req-test")
+    @Test fun `standalone picker app compiles cleanly within 24 KiB window`() {
+        val dir = Files.createTempDirectory("wolinc-picker-app-test")
         val stdlib = Path.of("stdlib")
-        val appSrc = dir.resolve("freq_demo.kt")
-        appSrc.writeText(
-            """
-            package demo.freq
-            import wolin.gui.*
-            import wolin.os.*
-
-            var win = GuiWindow()
-            var nameBuf: ubyte[48]
-
-            fun main() {
-                nameBuf[0] = a'T'
-                fileReqBegin(FILE_REQ_SAVE, 8, nameBuf, 1, 10, 8, 236, 144)
-                if (fileReqActive()) {
-                    win.draw {
-                        clear(win.fgBg)
-                        fileReqDraw(this)
-                    }
-                    val r1: ubyte = fileReqKey(0x000d, 0)
-                    val r2: ubyte = fileReqMouse(10, 10)
-                    val dev: ubyte = fileReqDevice()
-                    val mode: ubyte = fileReqMode()
-                    val n: ubyte = fileReqCopyName(nameBuf, 40)
-                    fileReqEnd()
-                    nameBuf[0] = r1
-                    nameBuf[1] = r2
-                    nameBuf[2] = dev
-                    nameBuf[3] = mode
-                    nameBuf[4] = n
-                }
-                sysExit()
-                while (true) {}
-            }
-            """.trimIndent(),
-        )
-        val outPrg = dir.resolve("freq_demo.prg")
+        val outPrg = dir.resolve("app_picker.prg")
         val rc = runCli(
             listOf(
                 "--os-gui-proc",
-                "--file-section", "iec_dir.kt=.ovl6",
                 "-o", outPrg.toString(),
                 stdlib.resolve("c64/reu.kt").toString(),
                 stdlib.resolve("wolin/os/syscalls.kt").toString(),
@@ -384,13 +364,24 @@ class GuiClientCompileTest {
                 stdlib.resolve("wolin/gui/client/reu_buf.kt").toString(),
                 stdlib.resolve("wolin/gui/client/overlay.kt").toString(),
                 stdlib.resolve("wolin/gui/client/batch.kt").toString(),
+                stdlib.resolve("wolin/gui/client/fmt.kt").toString(),
                 stdlib.resolve("wolin/gui/client/widget.kt").toString(),
+                stdlib.resolve("wolin/gui/client/iec_client.kt").toString(),
                 stdlib.resolve("wolin/gui/client/controls.kt").toString(),
                 stdlib.resolve("wolin/gui/client/iec_dir.kt").toString(),
+                stdlib.resolve("wolin/gui/client/file_pick.kt").toString(),
                 stdlib.resolve("wolin/gui/client/file_req.kt").toString(),
-                appSrc.toString(),
+                Path.of("examples/gui_os/app_picker.kt").toString(),
             ),
         )
-        assertEquals(0, rc, "file requester library should compile cleanly")
+        assertEquals(0, rc, "standalone picker app should compile cleanly")
+        val bytes = outPrg.readBytes()
+        val flags = bytes[5].toInt() and 0xff
+        val loadEnd = (bytes[8].toInt() and 0xff) or ((bytes[9].toInt() and 0xff) shl 8)
+        val extSize = (bytes[16].toInt() and 0xff) or ((bytes[17].toInt() and 0xff) shl 8)
+        assertEquals(0x18, flags, "picker app should set GUI | REU_EXT flags")
+        assertTrue(loadEnd in 0x6010..0xC000, "picker resident loadEnd=$loadEnd should fit in .wproc window")
+        assertTrue(extSize in 1..0x3F80, "picker REU extSize=$extSize should fit in Region B")
+        assertEquals(2 + (loadEnd - 0x6000) + extSize, bytes.size, "picker PRG length mismatch")
     }
 }

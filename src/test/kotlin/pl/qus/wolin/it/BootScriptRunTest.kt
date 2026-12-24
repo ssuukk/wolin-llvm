@@ -76,6 +76,8 @@ class BootScriptRunTest {
                 "-o", timesyncPrg.toString(),
                 stdlib.resolve("wolin/os/syscalls.kt").toString(),
                 stdlib.resolve("wolin/gui/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/client/fmt.kt").toString(),
+                stdlib.resolve("wolin/gui/client/iec_client.kt").toString(),
                 Path.of("examples/gui_os/app_timesync.kt").toString(),
             ),
         )
@@ -89,6 +91,8 @@ class BootScriptRunTest {
                 "-o", startPrg.toString(),
                 stdlib.resolve("wolin/os/syscalls.kt").toString(),
                 stdlib.resolve("wolin/gui/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/client/fmt.kt").toString(),
+                stdlib.resolve("wolin/gui/client/iec_client.kt").toString(),
                 Path.of("examples/gui_os/app_bootrun.kt").toString(),
             ),
         )

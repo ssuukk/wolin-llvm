@@ -37,6 +37,7 @@ import pl.qus.wolin.ast.StrBytesExpr
 import pl.qus.wolin.ast.SliceExpr
 import pl.qus.wolin.ast.StringLit
 import pl.qus.wolin.ast.StringTemplate
+import pl.qus.wolin.ast.TupleLit
 import pl.qus.wolin.ast.StructDecl
 import pl.qus.wolin.ast.TraitDecl
 import pl.qus.wolin.ast.ThisRef
@@ -54,6 +55,7 @@ import pl.qus.wolin.sema.arrayLength
 import pl.qus.wolin.sema.isManagedType
 import pl.qus.wolin.sema.isOwnerType
 import pl.qus.wolin.sema.isRcType
+import pl.qus.wolin.sema.tupleByteSize
 
 /**
  * Where a variable lives.
@@ -354,6 +356,7 @@ class ExprEmitter(
     }
 
     fun emit(e: Expr): IrValue = when (e) {
+        is TupleLit -> error("Tuple literal is only valid as a return value")
         is IntLit -> IrValue(e.value.toString(), TypeMapper.ir(e.type))
         is BoolLit -> IrValue(e.value.toString(), TypeMapper.ir(e.type))
         is CharLit -> IrValue(e.value.toString(), TypeMapper.ir(e.type))
@@ -2445,6 +2448,11 @@ class ExprEmitter(
      * result behaves like any other trait/closure value.
      */
     private fun callWithResult(e: Call, target: String, args: List<IrValue>): IrValue {
+        if (e.type.kind == TypeKind.TUPLE) {
+            val temp = b.entryAlloca(IrType.Array(IrType.I8, tupleByteSize(e.type)))
+            b.callVoid(target, args + temp)
+            return temp
+        }
         if (e.type.kind == TypeKind.TRAIT || e.type.kind == TypeKind.FUNCTION) {
             val cell = stmt.traitCellFor(e)
                 ?: error("No cell for a trait/closure-returning call")
@@ -2727,6 +2735,14 @@ class ExprEmitter(
 
     private fun emitCall(e: Call): IrValue = withReuCallPins { emitCallInner(e) }
 
+    private fun functionCallTarget(symbol: Symbol.FunSymbol): String {
+        val targetPrefix = symbol.prefix.ifEmpty { stmt.activeModulePrefix() }
+        val base = Mangler.functionSymbol(targetPrefix, symbol.decl)
+        val overlay = symbol.decl.overlayId ?: return base
+        val sameModule = targetPrefix == stmt.activeModulePrefix()
+        return if (sameModule && stmt.currentOverlayId == overlay) "${base}__ovl_body" else base
+    }
+
     private fun emitCallInner(e: Call): IrValue {
         e.inlinedCallee?.let { inlined ->
             return emitInlinedHigherOrderCall(e, inlined)
@@ -2853,7 +2869,7 @@ class ExprEmitter(
         return when (symbol) {
             is Symbol.FunSymbol -> callWithResult(
                 e,
-                Mangler.functionSymbol(symbol.prefix.ifEmpty { stmt.activeModulePrefix() }, symbol.decl),
+                functionCallTarget(symbol),
                 args,
             )
             // A typed function variable holds a 4-byte `(fn_ptr, env_ptr)` cell;

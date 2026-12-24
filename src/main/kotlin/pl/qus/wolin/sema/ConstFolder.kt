@@ -58,14 +58,7 @@ object ConstFolder {
                 else -> constSoFar[expr.name]
             }
         }
-        is MemberAccess -> expr.enumValue?.let { ConstValue.IntValue(it, expr.type) }
-            ?: if (expr.owner == null && (expr.name == "lo" || expr.name == "hi")) {
-                fold(expr.receiver, constSoFar, functionNames)?.let {
-                    ConstOps.evalExtractPart(expr.name, it, expr.type)
-                }
-            } else {
-                null
-            }
+        is MemberAccess -> foldMemberAccess(expr, constSoFar, functionNames)
         is UnaryOp -> foldUnary(expr, constSoFar, functionNames)
         is BinaryOp -> foldBinary(expr, constSoFar, functionNames)
         is Convert -> foldConvert(expr, constSoFar, functionNames)
@@ -123,14 +116,47 @@ object ConstFolder {
         return ConstOps.evalConvert(v, e.to)
     }
 
+    private fun foldMemberAccess(
+        e: MemberAccess,
+        constSoFar: Map<String, ConstValue>,
+        functionNames: Map<String, List<Symbol.FunSymbol>>,
+    ): ConstValue? {
+        e.enumValue?.let { return ConstValue.IntValue(it, e.type) }
+        if (e.owner != null) {
+            val recv = fold(e.receiver, constSoFar, functionNames) as? ConstValue.StructValue
+                ?: return null
+            val idx = e.owner!!.fields.indexOfFirst { it.name == e.name }
+            return if (idx >= 0 && idx < recv.fields.size) recv.fields[idx] else null
+        }
+        if (e.name == "lo" || e.name == "hi") {
+            return fold(e.receiver, constSoFar, functionNames)?.let {
+                ConstOps.evalExtractPart(e.name, it, e.type)
+            }
+        }
+        return null
+    }
+
     private fun foldArrayAccess(
         e: ArrayAccess,
         constSoFar: Map<String, ConstValue>,
         functionNames: Map<String, List<Symbol.FunSymbol>>,
     ): ConstValue? {
-        val arr = fold(e.array, constSoFar, functionNames) as? ConstValue.ArrayValue ?: return null
+        val arr = fold(e.array, constSoFar, functionNames) ?: return null
         val idx = fold(e.index, constSoFar, functionNames) as? ConstValue.IntValue ?: return null
-        return ConstOps.evalArrayRead(arr, idx)
+        val i = ConstOps.signedOrUnsigned(idx).toInt()
+        return when (arr) {
+            is ConstValue.ArrayValue -> ConstOps.evalArrayRead(arr, idx)
+            is ConstValue.StringArrayValue -> {
+                if (i < 0 || i >= arr.count) null
+                else arr.elements.getOrNull(i) ?: ConstValue.NullValue
+            }
+            is ConstValue.StructArrayValue -> {
+                val count = arr.count ?: 256
+                if (i < 0 || i >= count) null
+                else arr.elements.getOrNull(i)?.let { ConstValue.StructValue(it.fields, it.structName) }
+            }
+            else -> null
+        }
     }
 
     /**
@@ -146,8 +172,41 @@ object ConstFolder {
         if (e.type.kind != TypeKind.ARRAY) return null
         val ety = e.type.elementType ?: return null
         val ity = e.type.indexType ?: return null
+        val count = arrayLength(e.type)
+        if (ety.kind == TypeKind.STRING) {
+            val elements = e.elements.map { element ->
+                val folded = fold(element, constSoFar, functionNames) ?: return null
+                if (folded !is ConstValue.StringValue) return null
+                folded
+            }
+            if (elements.size > count) return null
+            return ConstValue.StringArrayValue(elements, count)
+        }
+        if (ety.kind == TypeKind.STRUCT) {
+            val elements = e.elements.map { element ->
+                val fieldList = (element as? ArrayLiteral)?.elements ?: return null
+                foldStructFields(fieldList, constSoFar, functionNames) ?: return null
+            }
+            if (elements.size > count) return null
+            return ConstValue.StructArrayValue(elements, ety, ity, e.type.count)
+        }
         val elements = e.elements.map { fold(it, constSoFar, functionNames) ?: return null }
         if (elements.any { it is ConstValue.FunctionValue || it is ConstValue.NullValue }) return null
         return ConstValue.ArrayValue(elements, ety, ity, e.type.count)
+    }
+
+    private fun foldStructFields(
+        values: List<Expr>,
+        constSoFar: Map<String, ConstValue>,
+        functionNames: Map<String, List<Symbol.FunSymbol>>,
+    ): ConstValue.StructValue? {
+        val fields = values.map { value ->
+            if (value is ArrayLiteral) {
+                foldStructFields(value.elements, constSoFar, functionNames) ?: return null
+            } else {
+                fold(value, constSoFar, functionNames) ?: return null
+            }
+        }
+        return ConstValue.StructValue(fields, "")
     }
 }

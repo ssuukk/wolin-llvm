@@ -12,36 +12,29 @@ import wolin.os.*
 //   - Open/Save and Cancel buttons, keyboard and double-click activation
 //
 // Directory parsing, UTF-8 probing and CD helpers come from `iec_dir.kt`.
-// Code is split across `.ovl6` (shared directory core + requester device I/O)
-// and `.ovl7` (UI input/rendering) to fit overlays; callers must leave both
-// free. Compile `iec_dir.kt` into `.ovl6` for apps with this requester:
-//   --file-section iec_dir.kt=.ovl6
-// Directory entries are held in the app's private REU via `ReuSlotTable`
-// (64 entries x 64 B). Link `reu.kt`, `reu_buf.kt`, `overlay.kt`, `batch.kt`,
-// `widget.kt`, `controls.kt`, `iec_dir.kt`, then this file.
+// Code is split across `.ovl6` (requester directory I/O) and `.ovl7`
+// (UI input/rendering) to fit overlays; callers must leave both free.
+// Used by the standalone `PICKER` app (own 64 KiB REU bank). Directory entries
+// are held in that bank via `ReuSlotTable` (240 entries x 64 B = 15 KiB).
+// Link `reu.kt`, `reu_buf.kt`, `overlay.kt`, `batch.kt`,
+// `widget.kt`, `controls.kt`, `iec_dir.kt`, `file_pick.kt`, then this file.
 
-const val FILE_REQ_OPEN: ubyte = 0
-const val FILE_REQ_SAVE: ubyte = 1
-
-const val FILE_REQ_NONE: ubyte = 0
-const val FILE_REQ_CHANGED: ubyte = 1
-const val FILE_REQ_ACCEPT: ubyte = 2
-const val FILE_REQ_CANCEL: ubyte = 3
 
 private const val FREQ_CORE_OVL: ubyte = 6
 private const val FREQ_UI_OVL: ubyte = 7
-private const val FREQ_MAX_ENTRIES: ubyte = 64
-private const val FREQ_STRIDE: ubyte = 64
+private const val FREQ_MAX_ENTRIES: ubyte = IEC_DIR_MAX_ENTRIES
+private const val FREQ_STRIDE: ubyte = IEC_ENTRY_STRIDE
 private const val FREQ_VIS_ROWS: ubyte = 9
 private const val FREQ_ROW_H: ubyte = 9
 private const val FREQ_NAME_MAX: ubyte = 48
 private const val FREQ_DEV_MIN: ubyte = 8
 private const val FREQ_DEV_MAX: ubyte = 30
+private const val FREQ_PATH_MAX: ubyte = 63
+private const val FREQ_PATH_VIS: ubyte = 30
 
 // Records use the shared `iec_dir.kt` layout (name 0..55, len@56, kind@57).
 private const val REC_NAME_LEN: ubyte = IEC_REC_OFF_NAMELEN
 private const val REC_KIND: ubyte = IEC_REC_OFF_KIND
-private const val FREQ_STRIDE: ubyte = IEC_ENTRY_STRIDE
 
 // --- Resident state (.bss) ---
 
@@ -64,6 +57,12 @@ private const val FREQ_STRIDE: ubyte = IEC_ENTRY_STRIDE
 @section(".bss") private var freqLastTick: uword
 @section(".bss") private var freqLastIdx: ubyte
 @section(".bss") private var freqRec: ubyte[64]
+@section(".bss") private var freqPath: ubyte[64]
+@section(".bss") private var freqPathLen: ubyte
+@section(".bss") private var freqPathEdit: bool
+@section(".bss") private var freqEditBuf: ubyte[64]
+@section(".bss") private var freqEditLen: ubyte
+@section(".bss") private var freqEditPos: ubyte
 
 // --- Overlay 6 core + Overlay 7 UI ---
 
@@ -75,6 +74,7 @@ private noinline fun freqClampDevice(d: ubyte): ubyte {
 
 @section(".ovl6")
 private noinline fun freqLoadDir(dev: ubyte) {
+    freqPathEdit = false
     freqErr = 0
     freqSel = 0
     freqScroll = 0
@@ -85,7 +85,181 @@ private noinline fun freqLoadDir(dev: ubyte) {
     }
 }
 
-@section(".ovl7")
+@section(".ovl6")
+private noinline fun freqSetRootPath(dev: ubyte) {
+    var t: ubyte = dev
+    var tens: ubyte = 0
+    while (t >= 10) { t = t - 10; tens++ }
+    var p: ubyte = 0
+    if (tens > 0) {
+        freqPath[p] = a'0' + tens
+        p++
+    }
+    freqPath[p] = a'0' + t
+    p++
+    freqPath[p] = a':'
+    p++
+    freqPath[p] = a'/'
+    p++
+    freqPath[p] = 0
+    freqPathLen = p
+}
+
+@section(".ovl6")
+private noinline fun freqPathSetFromEdit(dev: ubyte, src: ubyte[], n: ubyte) {
+    var t: ubyte = dev
+    var tens: ubyte = 0
+    while (t >= 10) { t = t - 10; tens++ }
+    var p: ubyte = 0
+    if (tens > 0) {
+        freqPath[p] = a'0' + tens
+        p++
+    }
+    freqPath[p] = a'0' + t
+    p++
+    freqPath[p] = a':'
+    p++
+    var i: ubyte = 0
+    while (i < n && p < FREQ_PATH_MAX) {
+        freqPath[p] = src[i]
+        p++
+        i++
+    }
+    freqPath[p] = 0
+    freqPathLen = p
+}
+
+@section(".ovl6")
+private noinline fun freqPathAppend(src: ubyte[], n: ubyte) {
+    if (freqPathLen > 0 && freqPath[freqPathLen - 1] != a'/' && freqPathLen < FREQ_PATH_MAX) {
+        freqPath[freqPathLen] = a'/'
+        freqPathLen++
+    }
+    var i: ubyte = 0
+    while (i < n && freqPathLen < FREQ_PATH_MAX) {
+        freqPath[freqPathLen] = src[i]
+        freqPathLen++
+        i++
+    }
+    freqPath[freqPathLen] = 0
+}
+
+@section(".ovl6")
+private noinline fun freqPathTrimParent() {
+    if (freqPathLen <= 3) return
+    var lastSlash: ubyte = 0xff
+    var i: ubyte = 0
+    while (i < freqPathLen) {
+        if (freqPath[i] == a'/') lastSlash = i
+        i++
+    }
+    if (lastSlash == 0xff) return
+    if (lastSlash <= 2) {
+        freqPathLen = 3
+        freqPath[3] = 0
+    } else {
+        freqPathLen = lastSlash
+        freqPath[lastSlash] = 0
+    }
+}
+
+@section(".ovl6")
+private noinline fun freqGoParent() {
+    val we: ubyte = iecCdParent(freqDevice)
+    if (we == 0) {
+        freqPathTrimParent()
+        freqLoadDir(freqDevice)
+    } else {
+        freqErr = 3
+    }
+}
+
+@section(".ovl6")
+private noinline fun freqOpenDevice(d: ubyte) {
+    freqDevice = freqClampDevice(d)
+    freqNameLen = 0
+    freqNamePos = 0
+    freqDevEdit = false
+    freqSetRootPath(freqDevice)
+    freqLoadDir(freqDevice)
+}
+
+@section(".ovl6")
+private noinline fun freqSubmitManualPath() {
+    freqPathEdit = false
+    var s: ubyte = 0
+    var e: ubyte = freqEditLen
+    while (s < e && freqEditBuf[s] == a' ') s++
+    while (e > s && freqEditBuf[e - 1] == a' ') e--
+    if (e == s) {
+        freqSetRootPath(freqDevice)
+        freqLoadDir(freqDevice)
+        return
+    }
+    if (s > 0) {
+        var k: ubyte = 0
+        while (k < e - s) {
+            freqEditBuf[k] = freqEditBuf[s + k]
+            k++
+        }
+        freqEditBuf[e - s] = 0
+    }
+    val trimmedLen: ubyte = e - s
+    var off: ubyte = 0
+    var newDev: ubyte = freqDevice
+    if (trimmedLen >= 2 && freqEditBuf[0] >= a'8' && freqEditBuf[0] <= a'9' && freqEditBuf[1] == a':') {
+        newDev = freqEditBuf[0] - a'0'
+        off = 2
+    } else if (trimmedLen >= 3 &&
+        freqEditBuf[0] >= a'1' && freqEditBuf[0] <= a'3' &&
+        freqEditBuf[1] >= a'0' && freqEditBuf[1] <= a'9' &&
+        freqEditBuf[2] == a':'
+    ) {
+        val parsedDev: ubyte = ((freqEditBuf[0] - a'0') * 10) + (freqEditBuf[1] - a'0')
+        if (parsedDev >= FREQ_DEV_MIN && parsedDev <= FREQ_DEV_MAX) {
+            newDev = parsedDev
+            off = 3
+        }
+    }
+    if (trimmedLen >= off + 3 &&
+        (freqEditBuf[off] == a'c' || freqEditBuf[off] == a'C') &&
+        (freqEditBuf[off + 1] == a'd' || freqEditBuf[off + 1] == a'D') &&
+        freqEditBuf[off + 2] == a':'
+    ) {
+        off = off + 3
+    }
+    if (newDev != freqDevice) {
+        freqDevice = newDev
+        freqNameLen = 0
+        freqNamePos = 0
+        freqDevEdit = false
+    }
+    val remLen: ubyte = trimmedLen - off
+    if (off > 0) {
+        var k: ubyte = 0
+        while (k < remLen) {
+            freqEditBuf[k] = freqEditBuf[off + k]
+            k++
+        }
+        freqEditBuf[remLen] = 0
+    }
+    if (remLen == 0) {
+        freqSetRootPath(freqDevice)
+        freqLoadDir(freqDevice)
+        return
+    }
+    if (remLen == 1 && freqEditBuf[0] == a'/') {
+        iecCdAsciiPath(freqDevice, freqEditBuf, 1)
+        freqSetRootPath(freqDevice)
+        freqLoadDir(freqDevice)
+        return
+    }
+    val err: ubyte = iecCdAsciiPath(freqDevice, freqEditBuf, remLen)
+    freqPathSetFromEdit(freqDevice, freqEditBuf, remLen)
+    freqLoadDir(freqDevice)
+    if (err != 0) freqErr = 3
+}
+
 private noinline fun freqDecodeUi(var buf: ubyte[], n: ubyte): ubyte {
     var shifted: bool = false
     if (!iecDirUtf8Mode) {
@@ -112,7 +286,6 @@ private noinline fun freqDecodeUi(var buf: ubyte[], n: ubyte): ubyte {
     return n
 }
 
-@section(".ovl7")
 private noinline fun freqSetNameFromSelected() {
     if (freqSel >= iecDirCount) return
     iecDirTable.readSlot(freqSel, freqRec, FREQ_STRIDE)
@@ -138,11 +311,7 @@ private noinline fun freqChangeDevice(up: bool) {
     } else {
         if (d <= FREQ_DEV_MIN) d = FREQ_DEV_MAX else d--
     }
-    freqDevice = d
-    freqNameLen = 0
-    freqNamePos = 0
-    freqDevEdit = false
-    freqLoadDir(d)
+    freqOpenDevice(d)
 }
 
 @section(".ovl6")
@@ -151,12 +320,7 @@ private noinline fun freqActivateSelected(): ubyte {
     iecDirTable.readSlot(freqSel, freqRec, FREQ_STRIDE)
     val kind: ubyte = freqRec[REC_KIND]
     if (kind == IecEntryKind.PARENT) {
-        val we: ubyte = iecCdParent(freqDevice)
-        if (we == 0) {
-            freqLoadDir(freqDevice)
-        } else {
-            freqErr = 3
-        }
+        freqGoParent()
         return FILE_REQ_CHANGED
     }
     if (kind == IecEntryKind.DIR) {
@@ -166,6 +330,7 @@ private noinline fun freqActivateSelected(): ubyte {
         freqName[n] = 0
         val we: ubyte = iecCdEntry(freqDevice, freqSel)
         if (we == 0) {
+            freqPathAppend(freqName, n)
             freqLoadDir(freqDevice)
         } else {
             freqErr = 3
@@ -183,14 +348,12 @@ private noinline fun freqActivateSelected(): ubyte {
     return FILE_REQ_ACCEPT
 }
 
-@section(".ovl7")
 private noinline fun freqAccept(): ubyte {
     if (freqNameLen == 0) return FILE_REQ_NONE
     freqIsActive = false
     return FILE_REQ_ACCEPT
 }
 
-@section(".ovl7")
 private noinline fun freqEnsureSelVisible() {
     if (freqSel < freqScroll) freqScroll = freqSel
     if (freqSel >= (freqScroll + FREQ_VIS_ROWS).toUbyte()) freqScroll = (freqSel - FREQ_VIS_ROWS + 1).toUbyte()
@@ -203,14 +366,33 @@ private noinline fun freqDrawOvl(var b: DrawBatch^) {
     val py: ubyte = freqY
     val pw: uword = freqW
     val ph: ubyte = freqH
-    // Panel background + raised border.
-    b.fillRect(px, py, pw, ph, GuiDrawMode.CLEAR)
-    b.box(px, py, pw, ph, GuiBoxStyle.RAISED)
+
+    // Path / URL bar (same interaction as the file browser).
+    if (freqPathEdit) {
+        b.box(px, py, pw, 13, GuiBoxStyle.SUNKEN)
+        var pstart: ubyte = 0
+        if (freqEditPos > FREQ_PATH_VIS) pstart = freqEditPos - FREQ_PATH_VIS
+        var pvis: ubyte = freqEditLen - pstart
+        if (pvis > FREQ_PATH_VIS) pvis = FREQ_PATH_VIS
+        b.textWithCursorSlice(px + 3, py + 3, freqEditBuf, pstart, pvis, freqEditPos, FontStyle.NORMAL)
+    } else {
+        b.box(px, py, 15, 13, GuiBoxStyle.RAISED)
+        b.text(px + 5, py + 3, a"<", FontStyle.BOLD)
+        var pstart: ubyte = 0
+        var plen: ubyte = freqPathLen
+        if (plen > FREQ_PATH_VIS) {
+            pstart = plen - FREQ_PATH_VIS
+            plen = FREQ_PATH_VIS
+        }
+        b.textBytes(px + 18, py + 3, freqPath, pstart, plen, FontStyle.NORMAL)
+    }
+    b.line(px, py + 15, px + pw - 1, py + 15, GuiDrawMode.SET)
 
     // Device row.
-    b.text(px + 4, py + 4, a"Dev:", FontStyle.BOLD)
+    val dy: ubyte = py + 18
+    b.text(px + 4, dy + 3, a"Dev:", FontStyle.BOLD)
     val dbx: uword = px + 28
-    val dby: ubyte = py + 2
+    val dby: ubyte = dy
     b.box(dbx, dby, 18, 13, GuiBoxStyle.SUNKEN)
     if (freqDevEdit) {
         if (freqDevDigits == 0) {
@@ -246,13 +428,13 @@ private noinline fun freqDrawOvl(var b: DrawBatch^) {
     b.text(dbx + 25, dby + 3, a"-", FontStyle.BOLD)
     b.box(dbx + 34, dby, 13, 13, GuiBoxStyle.RAISED)
     b.text(dbx + 39, dby + 3, a"+", FontStyle.BOLD)
-    b.text(px + 82, py + 4, a"Dev F3/F5 (8-30)", FontStyle.NORMAL)
+    b.text(px + 82, dy + 3, a"Dev F3/F5 (8-30)", FontStyle.NORMAL)
 
-    // List box + rows.
-    val lx: uword = px + 4
-    val ly: ubyte = py + 19
-    val lw: uword = pw - 8
-    val lh: ubyte = 83
+    // List box + rows, with the shared 10px GUI ScrollBar on the right.
+    val lx: uword = px
+    val ly: ubyte = py + 34
+    val lw: uword = pw - 14
+    val lh: ubyte = 84
     b.box(lx, ly, lw, lh, GuiBoxStyle.SUNKEN)
     if (freqErr != 0 && iecDirCount <= 1) {
         b.text(lx + 8, ly + 10, a"No directory / drive error", FontStyle.BOLD)
@@ -276,24 +458,12 @@ private noinline fun freqDrawOvl(var b: DrawBatch^) {
             b.textBytes(lx + 5, ry, freqRec, 0, nlen, if (isSel) FontStyle.NORMAL | FontStyle.INVERT else FontStyle.NORMAL)
             row++
         }
-        if (iecDirCount > FREQ_VIS_ROWS) {
-            val trackX: uword = lx + lw - 4
-            val trackY: ubyte = ly + 3
-            val trackH: ubyte = 77
-            var thumbH: ubyte = (trackH.toUword() * FREQ_VIS_ROWS.toUword() / iecDirCount.toUword()).toUbyte()
-            if (thumbH < 4) thumbH = 4
-            var thumbY: ubyte = trackY
-            if (iecDirCount > FREQ_VIS_ROWS) {
-                val span: ubyte = trackH - thumbH
-                thumbY = (trackY.toUword() + (span.toUword() * freqScroll.toUword() / (iecDirCount - FREQ_VIS_ROWS).toUword())).toUbyte()
-            }
-            b.fillRect(trackX, thumbY, 2, thumbH, GuiDrawMode.SET)
-        }
     }
+    b.scrollBar(px + pw - 10, ly, lh, iecDirCount, FREQ_VIS_ROWS, freqScroll)
 
     // Name row.
-    val ny: ubyte = py + 106
-    b.text(px + 4, py + 109, a"Name:", FontStyle.BOLD)
+    val ny: ubyte = ly + lh + 4
+    b.text(px + 4, ny + 3, a"Name:", FontStyle.BOLD)
     val nx: uword = px + 36
     val nw: uword = pw - 42
     b.box(nx, ny, nw, 13, GuiBoxStyle.SUNKEN)
@@ -321,7 +491,7 @@ private noinline fun freqDrawOvl(var b: DrawBatch^) {
     b.textBytes(nx + 4, ny + 3, out, 0, oi, FontStyle.NORMAL)
 
     // Buttons.
-    val by: ubyte = py + 123
+    val by: ubyte = ny + 17
     val okW: uword = 48
     val okX: uword = px + pw - 98
     b.box(okX, by, okW, 14, GuiBoxStyle.RAISED)
@@ -332,9 +502,73 @@ private noinline fun freqDrawOvl(var b: DrawBatch^) {
     b.text(cnX + 5, by + 4, a"Cancel", FontStyle.BOLD)
 }
 
-@section(".ovl7")
+private noinline fun freqPathBeginEdit() {
+    var i: ubyte = 0
+    while (i < freqPathLen && i < FREQ_PATH_MAX) {
+        freqEditBuf[i] = freqPath[i]
+        i++
+    }
+    freqEditBuf[i] = 0
+    freqEditLen = i
+    freqEditPos = i
+    freqDevEdit = false
+    freqPathEdit = true
+}
+
+private noinline fun freqPathKeyOvl(ch: ubyte): ubyte {
+    if (ch == GuiKey.ESC) {
+        freqPathEdit = false
+        return FILE_REQ_CHANGED
+    }
+    if (ch == GuiKey.RETURN) {
+        freqBridgeSubmitPath()
+        return FILE_REQ_CHANGED
+    }
+    if (ch == GuiKey.LEFT && freqEditPos > 0) {
+        freqEditPos--
+        return FILE_REQ_CHANGED
+    }
+    if (ch == GuiKey.RIGHT && freqEditPos < freqEditLen) {
+        freqEditPos++
+        return FILE_REQ_CHANGED
+    }
+    if (ch == GuiKey.HOME) {
+        freqEditPos = 0
+        return FILE_REQ_CHANGED
+    }
+    if (ch == GuiKey.BACKSPACE && freqEditPos > 0) {
+        var i: ubyte = freqEditPos - 1
+        while (i + 1 < freqEditLen) {
+            freqEditBuf[i] = freqEditBuf[i + 1]
+            i++
+        }
+        freqEditLen--
+        freqEditPos--
+        freqEditBuf[freqEditLen] = 0
+        return FILE_REQ_CHANGED
+    }
+    if (ch >= 0x20 && ch <= 0x7e && freqEditLen < FREQ_PATH_MAX) {
+        var i: ubyte = freqEditLen
+        while (i > freqEditPos) {
+            freqEditBuf[i] = freqEditBuf[i - 1]
+            i--
+        }
+        freqEditBuf[freqEditPos] = ch
+        freqEditLen++
+        freqEditPos++
+        freqEditBuf[freqEditLen] = 0
+        return FILE_REQ_CHANGED
+    }
+    return FILE_REQ_NONE
+}
+
 private noinline fun freqKeyOvl(cp: uword, mods: ubyte): ubyte {
     val ch: ubyte = if (cp.hi == 0) cp.lo else 0
+    if (freqPathEdit) return freqPathKeyOvl(ch)
+    if (ch == GuiKey.F1) {
+        freqPathBeginEdit()
+        return FILE_REQ_CHANGED
+    }
     if (freqDevEdit) {
         if (ch == GuiKey.ESC) {
             freqDevEdit = false
@@ -399,12 +633,6 @@ private noinline fun freqKeyOvl(cp: uword, mods: ubyte): ubyte {
         freqEnsureSelVisible()
         return FILE_REQ_CHANGED
     }
-    if (ch == GuiKey.F1) {
-        if (freqSel > FREQ_VIS_ROWS) freqSel = (freqSel - FREQ_VIS_ROWS).toUbyte()
-        else freqSel = 0
-        freqEnsureSelVisible()
-        return FILE_REQ_CHANGED
-    }
     if (ch == GuiKey.F7) {
         if ((freqSel + FREQ_VIS_ROWS).toUbyte() < iecDirCount) freqSel = (freqSel + FREQ_VIS_ROWS).toUbyte()
         else if (iecDirCount > 0) freqSel = (iecDirCount - 1).toUbyte()
@@ -459,9 +687,25 @@ private noinline fun freqMouseOvl(mx: uword, my: ubyte): ubyte {
     val px: uword = freqX
     val py: ubyte = freqY
     val pw: uword = freqW
+    // Path / URL bar.
+    if (my < py + 17) {
+        if (!freqPathEdit) {
+            if (mx < px + 15) {
+                freqBridgeGoParent()
+                return FILE_REQ_CHANGED
+            }
+            freqPathBeginEdit()
+            return FILE_REQ_CHANGED
+        }
+        return FILE_REQ_NONE
+    }
+    if (freqPathEdit) {
+        freqPathEdit = false
+        return FILE_REQ_CHANGED
+    }
     // Device controls.
     val dbx: uword = px + 28
-    val dby: ubyte = py + 2
+    val dby: ubyte = py + 18
     if (my >= dby && my < dby + 13) {
         if (mx >= dbx && mx < dbx + 18) {
             freqDevEdit = true
@@ -480,8 +724,26 @@ private noinline fun freqMouseOvl(mx: uword, my: ubyte): ubyte {
             return FILE_REQ_CHANGED
         }
     }
+    // List box, scrollbar and buttons geometry.
+    val lx: uword = px
+    val ly: ubyte = py + 34
+    val lw: uword = pw - 14
+    val lh: ubyte = 84
+    val sbx: uword = px + pw - 10
+    val nextScr: ubyte = guiScrollBarClick(
+        mx, my, sbx, ly, lh, iecDirCount, FREQ_VIS_ROWS, freqScroll
+    )
+    if (nextScr != freqScroll) {
+        freqScroll = nextScr
+        if (freqSel < freqScroll) {
+            freqSel = freqScroll
+        } else if (iecDirCount > 0 && freqSel >= (freqScroll + FREQ_VIS_ROWS).toUbyte()) {
+            freqSel = (freqScroll + FREQ_VIS_ROWS - 1).toUbyte()
+        }
+        return FILE_REQ_CHANGED
+    }
     // Buttons.
-    val by: ubyte = py + 123
+    val by: ubyte = (ly + lh + 21).toUbyte()
     if (my >= by && my < by + 14) {
         val okX: uword = px + pw - 98
         if (mx >= okX && mx < okX + 48) {
@@ -494,9 +756,6 @@ private noinline fun freqMouseOvl(mx: uword, my: ubyte): ubyte {
         }
     }
     // List rows.
-    val lx: uword = px + 4
-    val ly: ubyte = py + 19
-    val lw: uword = pw - 8
     val listEnd: ubyte = (ly + 3 + FREQ_VIS_ROWS * FREQ_ROW_H).toUbyte()
     if (mx >= lx && mx < lx + lw && my >= (ly + 3).toUbyte() && my < listEnd) {
         var row: ubyte = ((my - (ly + 3)) / FREQ_ROW_H).toUbyte()
@@ -549,6 +808,8 @@ private noinline fun freqBeginOvl(
     freqNameLen = 0
     freqNamePos = 0
     freqName[0] = 0
+    freqPathEdit = false
+    freqSetRootPath(freqDevice)
     if (mode == FILE_REQ_SAVE) {
         var i: ubyte = 0
         while (i < nameLen && i < FREQ_NAME_MAX) {
@@ -567,11 +828,19 @@ private noinline fun freqBeginOvl(
 noinline fun freqBridgeSetDevice(d: ubyte) {
     val prev: ubyte = procOvlEnter(FREQ_CORE_OVL)
     defer { procOvlLeave(prev) }
-    freqDevice = freqClampDevice(d)
-    freqNameLen = 0
-    freqNamePos = 0
-    freqDevEdit = false
-    freqLoadDir(freqDevice)
+    freqOpenDevice(d)
+}
+
+noinline fun freqBridgeGoParent() {
+    val prev: ubyte = procOvlEnter(FREQ_CORE_OVL)
+    defer { procOvlLeave(prev) }
+    freqGoParent()
+}
+
+noinline fun freqBridgeSubmitPath() {
+    val prev: ubyte = procOvlEnter(FREQ_CORE_OVL)
+    defer { procOvlLeave(prev) }
+    freqSubmitManualPath()
 }
 
 noinline fun freqBridgeChangeDevice(up: bool) {

@@ -40,6 +40,15 @@ and `util/screen_code.kt`.
   - `pokeWord(addr: uword, value: uword)` — volatile 16-bit write
   All four are `inline fun`, so they compile to zero call overhead.
 
+- `strbuf.kt` (`package wolin`) — `StrBuf` bounded byte/UTF-8 buffer helper:
+  `struct StrBuf { var addr: uword; var len: ubyte; var cap: ubyte }` attaches
+  to a caller buffer with `attach(volatile var buf: ubyte[], capacity)` (total
+  byte capacity including NUL; max data length `cap - 1`). Methods:
+  `clear`, `set`, `setBytes`, `append`, `appendByte`, `appendBytes`,
+  `appendDec` (POW10 subtraction, no 16-bit division), `appendHex` (4 digits),
+  `appendByteHex` (2 digits), `truncate`, `truncateUtf8` (never splits a UTF-8
+  sequence), `byteAt`, `isFull`. All mutators enforce the capacity and
+  NUL-terminate when `cap > 0`.
 - `string.kt` — safe, length-bounded operations for NUL-terminated PETSCII
   strings (`string` and `ubyte[]` views/buffers). Because `string` converts
   implicitly to read-only `ubyte[]`, each operation is a single function

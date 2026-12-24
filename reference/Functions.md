@@ -302,6 +302,48 @@ cargo build --target mos-c64-none --release
 The archive must not export a `main` symbol: the driver's `main` would
 collide with it.
 
+## Tuple returns and destructuring
+
+A free, non-`inline` function may return 2–4 scalar values as a tuple:
+
+```kotlin
+fun read2(a: ubyte): (ubyte, ubyte) {
+    var n: ubyte = a + 1
+    var flags: ubyte = 0x80
+    return (n, flags)
+}
+
+fun main() {
+    val (n, flags) = read2(4)          // n: ubyte, flags: ubyte
+    var (count, status) = read2(10)    // mutable components
+}
+```
+
+- Tuple element types are scalar: `byte`, `ubyte`, `word`, `uword`, `udword`,
+  `dword`, `bool`, `float`, or `string`. Struct, array, trait, function,
+  `own`, `reuOwn`, `Rc`, and nested tuple elements are rejected.
+- Tuple types are allowed only as the return type of a free function. They
+  are rejected on parameters, locals, fields, globals, arrays, function
+  types, lambdas, and trait/extension methods. Tuple-returning functions
+  cannot be `inline`, `external`, `interrupt`, fixed-address, or have an
+  `out`/register return location.
+- A tuple literal `(a, b)` is allowed only as the immediate value of a
+  `return` statement in a tuple-returning function. Its arity and element
+  types must match the declared return type. A tuple value is not
+  first-class: it cannot be stored, passed, printed, or used in another
+  expression.
+- Destructuring declarations are local-only: `val (a, b) = f()` or
+  `var (a, b) = f()`, where `f` returns a tuple of matching arity. Type
+  annotations on names, when present, must match the component types. The
+  initialiser must be a direct call; tuple assignment and nested
+  destructuring are not supported.
+- ABI: the function receives a hidden trailing output pointer
+  (`ptr %__tuple_out`) and returns `void`; components are stored at packed
+  byte offsets. The caller allocates a stack temporary and loads the named
+  locals from it. No heap allocation is involved.
+- Across files, an importing module declares the same hidden pointer in its
+  foreign declaration.
+
 ## Calling Rust from Wolin
 
 A Wolin program can call a function whose body is in a Rust archive. The

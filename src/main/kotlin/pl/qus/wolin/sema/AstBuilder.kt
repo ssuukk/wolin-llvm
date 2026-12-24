@@ -300,7 +300,9 @@ class AstBuilder(private val baseDir: Path? = null) {
         return TraitDecl(
             name = name,
             methods = funcs.map { function ->
-                buildFunction(function, allowNonPublicVisibility = false, allowExtension = false).copy(
+                buildFunction(
+                    function, allowNonPublicVisibility = false, allowExtension = false, allowOverlay = false,
+                ).copy(
                     isAbstract = function.functionBody() == null,
                     traitName = name,
                 )
@@ -318,13 +320,43 @@ class AstBuilder(private val baseDir: Path? = null) {
             structName = names[0].text,
             traitNames = names.drop(1).map { it.text },
             methods = funcs.map { function ->
-                buildFunction(function, allowExtension = false).copy(isAbstract = function.functionBody() == null)
+                buildFunction(function, allowExtension = false, allowOverlay = false).copy(
+                    isAbstract = function.functionBody() == null,
+                )
             },
             line = ctx.start.line,
         )
     }
 
-    private fun buildLocal(ctx: KotlinParser.PropertyDeclarationContext): LocalDecl {
+    private fun buildLocal(ctx: KotlinParser.PropertyDeclarationContext): Stmt {
+        val multi = ctx.multiVariableDeclaration()
+        if (multi != null) {
+            val mods = checkPropertyModifiers(ctx, allowVisibility = false)
+            if (mods.isConst || mods.isVolatile || mods.hasPlacement || mods.offset != null) {
+                throw SemaException("Destructuring declarations cannot use modifiers or placement annotations", ctx.start.line)
+            }
+            checkAccessors(ctx)
+            val init = ctx.expression()?.let { buildExpression(it) }
+                ?: throw SemaException("Destructuring declaration requires an initializer", ctx.start.line)
+            val decls = multi.variableDeclaration()
+            if (decls.size < 2 || decls.size > 4) {
+                throw SemaException("Destructuring declaration must bind 2 to 4 names", ctx.start.line)
+            }
+            val names = decls.map { it.simpleIdentifier().text }
+            if (names.toSet().size != names.size) {
+                throw SemaException("Duplicate name in destructuring declaration", ctx.start.line)
+            }
+            val types = decls.map { d ->
+                d.type()?.let { t ->
+                    val info = buildType(t)
+                    if (info.location != null) {
+                        throw SemaException("Destructured names cannot have fixed addresses", ctx.start.line)
+                    }
+                    info.type
+                }
+            }
+            return DestructuringDecl(names, types, init, ctx.VAL() != null, ctx.start.line)
+        }
         val decl = ctx.variableDeclaration() ?: unsupported("multiple variable declaration")
         val info = decl.type()?.let { buildType(it) }
         if (info?.isView == true) {
@@ -366,6 +398,7 @@ class AstBuilder(private val baseDir: Path? = null) {
         ctx: KotlinParser.FunctionDeclarationContext,
         allowNonPublicVisibility: Boolean = true,
         allowExtension: Boolean = true,
+        allowOverlay: Boolean = true,
     ): FunDecl {
         if (ctx.DOT() != null && !allowExtension) {
             throw SemaException("Extension functions are only allowed at file scope", ctx.start.line)
@@ -373,6 +406,7 @@ class AstBuilder(private val baseDir: Path? = null) {
         val name = ctx.identifier()?.let { qualifiedName(it) } ?: unsupported("anonymous function")
         val modifiers = ctx.modifierList()?.modifier().orEmpty()
         var fnSection: String? = null
+        var fnOverlay: Int? = null
         for (annGroup in ctx.modifierList()?.annotations().orEmpty()) {
             val ann = annGroup.annotation() ?: unsupported("annotation")
             val labelRef = ann.LabelReference() ?: unsupported("annotation")
@@ -391,9 +425,29 @@ class AstBuilder(private val baseDir: Path? = null) {
                     }
                     fnSection = sec
                 }
+                "overlay" -> {
+                    if (ann.typeArguments() != null || valueArgs.size != 1) {
+                        throw SemaException("@overlay requires 1 integer argument in 0..7", annLine)
+                    }
+                    val value = (buildExpression(valueArgs[0].expression()) as? IntLit)?.value
+                        ?: throw SemaException("@overlay requires 1 integer argument in 0..7", annLine)
+                    if (value !in 0L..7L) {
+                        throw SemaException("@overlay id must be in 0..7", annLine)
+                    }
+                    val sec = ".ovl$value"
+                    if (fnSection != null && fnSection != sec) {
+                        throw SemaException("@overlay($value) conflicts with @section(\"$fnSection\")", annLine)
+                    }
+                    fnSection = sec
+                    fnOverlay = value.toInt()
+                }
                 else -> unsupported("annotation '@$annName' on function")
             }
         }
+        if (fnOverlay != null && fnSection != ".ovl$fnOverlay") {
+            throw SemaException("@overlay($fnOverlay) conflicts with @section(\"$fnSection\")", ctx.start.line)
+        }
+        val derivedOverlay = fnOverlay ?: fnSection?.let(::overlayIdForSection)
         var visibility = Visibility.PUBLIC
         var seenVisibility: Visibility? = null
         for (m in modifiers) {
@@ -447,9 +501,23 @@ class AstBuilder(private val baseDir: Path? = null) {
                 if (receiverInfo.location != null) {
                     throw SemaException("Extension receiver cannot have a fixed address", ctx.start.line)
                 }
+                if (derivedOverlay != null) {
+                    throw SemaException("Overlay functions are only supported as free functions: $name", ctx.start.line)
+                }
                 if (isInterrupt || isNaked || isExternal || fixedAddress != null) {
                     throw SemaException(
                         "Extension functions cannot be external, interrupt, naked, or fixed-address: $name",
+                        ctx.start.line,
+                    )
+                }
+            }
+            if (derivedOverlay != null) {
+                if (!allowOverlay) {
+                    throw SemaException("Overlay functions are only supported as free functions: $name", ctx.start.line)
+                }
+                if (isInline || isExternal || fixedAddress != null || isInterrupt || isNaked) {
+                    throw SemaException(
+                        "Overlay functions cannot be inline, external, fixed-address, interrupt, or naked: $name",
                         ctx.start.line,
                     )
                 }
@@ -498,11 +566,18 @@ class AstBuilder(private val baseDir: Path? = null) {
                 visibility = visibility,
                 receiverType = receiverInfo?.type,
                 section = fnSection,
-            )
+            ).apply {
+                overlayId = derivedOverlay
+            }
         } finally {
             activeTypeParams.clear()
             activeTypeParams.addAll(prevTypeParams)
         }
+    }
+
+    private fun overlayIdForSection(section: String): Int? {
+        val match = Regex("""^\.ovl([0-7])$""").matchEntire(section) ?: return null
+        return match.groupValues[1].toInt()
     }
 
     private fun buildParam(ctx: KotlinParser.FunctionValueParameterContext): Param {
@@ -1263,6 +1338,9 @@ class AstBuilder(private val baseDir: Path? = null) {
     }
 
     private fun buildAtomic(ctx: KotlinParser.AtomicExpressionContext): Expr {
+        ctx.tupleLiteral()?.let {
+            return TupleLit(it.expression().map { e -> buildExpression(e) }, Types.unit)
+        }
         ctx.parenthesizedExpression()?.let { return buildExpression(it.expression()) }
         ctx.literalConstant()?.let { return buildLiteral(it) }
         ctx.functionLiteral()?.let { return buildFunctionLiteral(it) }
@@ -1532,6 +1610,10 @@ class AstBuilder(private val baseDir: Path? = null) {
 
     private fun buildType(ctx: KotlinParser.TypeContext): TypeInfo {
         ctx.functionType()?.let { return buildFunctionType(it) }
+        ctx.tupleType()?.let { tuple ->
+            val elements = tuple.type().map { buildType(it).type }
+            return TypeInfo(WolinType(TypeKind.TUPLE, tupleTypes = elements), null)
+        }
         ctx.parenthesizedType()?.let { return buildType(it.type()) }
         ctx.nullableType()?.let { nullable ->
             val inner = nullable.typeReference()?.let { buildTypeReference(it) }

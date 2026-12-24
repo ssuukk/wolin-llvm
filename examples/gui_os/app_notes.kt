@@ -17,18 +17,19 @@ private fun redraw() {
     }
 }
 
+private const val NOTES_MENU: MenuEntry[3] = [
+    [0, a"Edit"],
+    [1, a"Clear"],
+    [2, a"Close"]
+]
+
 fun main() {
     win.openColors(
         col = 10, row = 9, wCols = 22, hRows = 8, title = a"Notes",
         lead = GuiColor.BLACK, bg = GuiColor.YELLOW,
         chromeLead = GuiColor.BROWN, chromeBg = GuiColor.YELLOW
     )
-    win.menuBar {
-        menu(a"Edit") {
-            item(1, a"Clear")
-            item(2, a"Close")
-        }
-    }
+    win.menuBarTable(NOTES_MENU, 3)
     redraw()
 
     win.eventLoop {

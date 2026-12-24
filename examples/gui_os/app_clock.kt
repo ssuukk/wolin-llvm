@@ -14,31 +14,9 @@ var wallClock: GuiClock
 @section(".bss") private var dateBuf: ubyte[10]
 @section(".bss") private var timeBuf: ubyte[8]
 
-private noinline fun put2(var dst: ubyte[], off: ubyte, v: ubyte) {
-    var t: ubyte = v
-    var tens: ubyte = 0
-    while (t >= 10) {
-        t = t - 10
-        tens++
-    }
-    dst[off] = 0x30 + tens
-    dst[off + 1] = 0x30 + t
-}
-
 private noinline fun formatWall() {
-    val hi: ubyte = (wallClock.year / 100).toUbyte()
-    val lo: ubyte = (wallClock.year % 100).toUbyte()
-    put2(dateBuf, 0, hi)
-    put2(dateBuf, 2, lo)
-    dateBuf[4] = 0x2d
-    put2(dateBuf, 5, wallClock.month)
-    dateBuf[7] = 0x2d
-    put2(dateBuf, 8, wallClock.day)
-    put2(timeBuf, 0, wallClock.hour)
-    timeBuf[2] = 0x3a
-    put2(timeBuf, 3, wallClock.minute)
-    timeBuf[5] = 0x3a
-    put2(timeBuf, 6, wallClock.second)
+    guiWriteDate(dateBuf, 0, wallClock.year, wallClock.month, wallClock.day)
+    guiWriteTime(timeBuf, 0, wallClock.hour, wallClock.minute, wallClock.second)
 }
 
 private fun redraw() {
@@ -63,31 +41,23 @@ private fun redraw() {
     }
 }
 
+private const val CLOCK_MENU: MenuEntry[3] = [
+    [0, a"Clock"],
+    [1, a"Reset"],
+    [2, a"Close"]
+]
+
 fun main() {
     win.openColors(
         col = 14, row = 5, wCols = 18, hRows = 8, title = a"Clock",
         lead = GuiColor.WHITE, bg = GuiColor.BLUE,
         chromeLead = GuiColor.LIGHT_BLUE, chromeBg = GuiColor.BLUE
     )
-    win.menuBar {
-        menu(a"Clock") {
-            item(1, a"Reset")
-            item(2, a"Close")
-        }
-    }
+    win.menuBarTable(CLOCK_MENU, 3)
     redraw()
 
-    var ev: GuiEvent
-    while (win.running) {
-        if (guiWaitEvent(ev, 50)) {
-            if (ev.isMenu(1)) {
-                secs = 0
-                mins = 0
-                redraw()
-            } else if (ev.isMenu(2) || ev.isClose()) {
-                win.close()
-            }
-        } else {
+    win.eventLoop(50) {
+        if (isTimeout()) {
             secs++
             if (secs >= 60) {
                 secs = 0
@@ -96,6 +66,12 @@ fun main() {
             wallValid = guiClockRead(wallClock)
             if (wallValid) formatWall()
             redraw()
+        } else if (isMenu(1)) {
+            secs = 0
+            mins = 0
+            redraw()
+        } else if (isMenu(2) || isClose()) {
+            win.close()
         }
     }
     sysExit()

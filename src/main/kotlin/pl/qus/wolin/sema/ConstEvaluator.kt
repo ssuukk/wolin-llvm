@@ -11,6 +11,7 @@ import pl.qus.wolin.ast.CharLit
 import pl.qus.wolin.ast.ContinueStmt
 import pl.qus.wolin.ast.Convert
 import pl.qus.wolin.ast.DeferStmt
+import pl.qus.wolin.ast.DestructuringDecl
 import pl.qus.wolin.ast.Expr
 import pl.qus.wolin.ast.ExprStmt
 import pl.qus.wolin.ast.ForKind
@@ -178,6 +179,10 @@ object ConstEvaluator {
                 is WhenStmt -> evalWhen(stmt.subject, stmt.entries, scope)
                 is WhileStmt -> evalWhile(stmt, scope)
                 is ForStmt -> evalFor(stmt, scope)
+                is DestructuringDecl -> throw SemaException(
+                    "Destructuring is not supported in array generators",
+                    stmt.line,
+                )
                 is BreakStmt -> {
                     if (stmt.label != null) {
                         throw SemaException("Labelled jump in array generator is not supported")
