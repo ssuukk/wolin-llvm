@@ -40,6 +40,7 @@ fun main() {
         guiBootDevice = dev
     }
     guiInitVideo(Color.LIGHT_BLUE, Color.BLACK, Color.WHITE)
+    guiIecDevValid = 0
     if (osInit(useKernalIrq = false)) {
         guiEventsInit()
 
@@ -47,6 +48,12 @@ fun main() {
         val srvBank: ubyte = osAllocProcBank()
         if (srvBank != 0) {
             osLoadProcessFromReu(srvBank, 5)
+        }
+
+        // Bank 6: Shared Libraries (.wlib slots 0..7: GUIKIT, IECLIB, CLIPLIB)
+        val libBank: ubyte = osAllocProcBank()
+        if (libBank != 0) {
+            osLibInit(libBank)
         }
 
         // Priority 6 resident 50 Hz input + hardware sprite cursor driver

@@ -73,8 +73,8 @@ fun main() {
             } else if (r == FILE_REQ_CHANGED) {
                 redraw()
             }
-        } else if (isMouseDown()) {
-            val r: ubyte = fileReqMouse(this.x, this.y)
+        } else if (isMouseDown() || this.type == GuiEventType.MOUSE_MOVE || isMouseUp()) {
+            val r: ubyte = fileReqMouseEvent(this)
             if (r == FILE_REQ_ACCEPT || r == FILE_REQ_CANCEL) {
                 result = r
                 win.close()

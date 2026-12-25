@@ -81,16 +81,26 @@ private var osHwIrqVec: uword^0xfffe
 
 internal const val OS_BIT_MASK: ubyte[8] = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80]
 
-internal const val OS_HIGHEST_BIT: ubyte[256] = { i ->
-    if ((i & 0x80) != 0) 7
-    else if ((i & 0x40) != 0) 6
-    else if ((i & 0x20) != 0) 5
-    else if ((i & 0x10) != 0) 4
-    else if ((i & 0x08) != 0) 3
-    else if ((i & 0x04) != 0) 2
-    else if ((i & 0x02) != 0) 1
-    else 0
+// Compact 16-byte nibble table (replaces 256-byte table, saving ~220 B of kernel RAM).
+private const val OS_HIGHEST_NIBBLE: ubyte[16] = [
+    0, 0, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3
+]
+
+internal fun osHighestBit(mask: ubyte): ubyte {
+    val hi: ubyte = mask ushr 4
+    if (hi != 0) return OS_HIGHEST_NIBBLE[hi] + 4
+    return OS_HIGHEST_NIBBLE[mask & 0x0f]
 }
+
+// --- Shared library (.wlib) unswapped page-2 control block ($0260-$0279) ---
+// Kept in free no-KERNAL page-2 scratch (0 ZP bytes, 0 kernel .bss bytes).
+const val OS_LIB_NONE: ubyte = 0xff
+const val OS_MAX_LIBS: ubyte = 8
+
+internal var osActiveLib: ubyte^0x0260
+internal var osTcbLib: ubyte[16]^0x0261
+internal var osLibPages: ubyte[8]^0x0271
+internal var osLibBank: ubyte^0x0279
 
 // --- Switcher-shared state (@zeropage -> .zp.bss, NEVER swapped!) ---
 
@@ -455,7 +465,7 @@ internal noinline fun osSchedule() {
     if (osReadyMask == 0) {
         osPanic(OsError.NO_READY_TASK)
     }
-    val topPrio: ubyte = OS_HIGHEST_BIT[osReadyMask]
+    val topPrio: ubyte = osHighestBit(osReadyMask)
     val next: ubyte = osDequeueReady(topPrio)
     osTcbState[next] = TaskState.RUNNING
     osCurTask = next
@@ -550,6 +560,14 @@ fun osInit(
         p++
     }
 
+    osActiveLib = OS_LIB_NONE
+    osLibBank = 0
+    var li: ubyte = 0
+    while (li < OS_MAX_LIBS) {
+        osLibPages[li] = 0
+        li++
+    }
+
     var i: ubyte = 0
     while (i < MAX_TASKS) {
         val slotAddr: udword = reuBase + (i.toUdword() shl 12)
@@ -559,6 +577,7 @@ fun osInit(
         osTcbProcBank[i] = PROC_RESIDENT
         osTcbProcBaseHi[i] = 0
         osTcbProcPages[i] = 0
+        osTcbLib[i] = OS_LIB_NONE
         osTcbState[i] = TaskState.FREE
         osTcbPrio[i] = 0
         osTcbNext[i] = TASK_NONE
@@ -641,6 +660,7 @@ noinline fun osSpawn(entryAddr: uword, arg: uword = 0, prio: ubyte = 1): ubyte {
     osTcbProcBank[tid] = PROC_RESIDENT
     osTcbProcBaseHi[tid] = 0
     osTcbProcPages[tid] = 0
+    osTcbLib[tid] = OS_LIB_NONE
     osTcbHasTimeout[tid] = false
     osTcbWaitQueue[tid] = 0
     osTcbWaitResult[tid] = WaitResult.OK
@@ -689,7 +709,7 @@ fun osStart() {
     if (osReadyMask == 0) {
         osPanic(OsError.NO_READY_TASK)
     }
-    val topPrio: ubyte = OS_HIGHEST_BIT[osReadyMask]
+    val topPrio: ubyte = osHighestBit(osReadyMask)
     val first: ubyte = osDequeueReady(topPrio)
     osTcbState[first] = TaskState.RUNNING
     osCurTask = first

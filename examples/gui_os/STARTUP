@@ -1,4 +1,5 @@
 # Wolin OS startup commands
+DEVSCAN
 TIMESYNC
 HELLO
 LAUNCHER

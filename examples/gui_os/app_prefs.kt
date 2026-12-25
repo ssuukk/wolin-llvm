@@ -197,11 +197,16 @@ private noinline fun redraw() {
     }
 }
 
-private const val PREFS_MENU: MenuEntry[4] = [
+private const val PREFS_MENU: MenuEntry[9] = [
     [0, a"Prefs"],
     [1, a"Refresh"],
     [2, a"Clear Test"],
-    [3, a"Close"]
+    [3, a"Close"],
+    [0, a"Edit"],
+    [10, a"Cut"],
+    [11, a"Copy"],
+    [12, a"Paste"],
+    [13, a"Select All"]
 ]
 
 fun main() {
@@ -214,7 +219,7 @@ fun main() {
         lead = GuiColor.BLACK, bg = GuiColor.WHITE,
         chromeLead = GuiColor.BLACK, chromeBg = GuiColor.WHITE
     )
-    win.menuBarTable(PREFS_MENU, 4)
+    win.menuBarTable(PREFS_MENU, 9)
     refreshActiveInfo()
     sb.setText(a"Click a layout or driver to switch")
     redraw()
@@ -229,6 +234,14 @@ fun main() {
         } else if (isMenu(2)) {
             testBox.clear()
             redraw()
+        } else if (isMenu(10)) {
+            if (testBox.cut()) redraw()
+        } else if (isMenu(11)) {
+            testBox.copy()
+        } else if (isMenu(12)) {
+            if (testBox.paste()) redraw()
+        } else if (isMenu(13)) {
+            if (testBox.selectAll()) redraw()
         } else if (btnUs.onEvent(this)) {
             installKeymapFile(a"KEYMAP_US", a"Switched keymap to US")
         } else if (btnPl.onEvent(this)) {

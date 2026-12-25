@@ -96,7 +96,7 @@ private const val BLK_SEL_TAGS: ubyte[23] = [
     0
 ]
 
-private const val WEB_MENU: MenuEntry[18] = [
+private const val WEB_MENU: MenuEntry[22] = [
     [0, a"File"],
     [1, a"Open (F1)"],
     [2, a"Search (/)"],
@@ -104,6 +104,10 @@ private const val WEB_MENU: MenuEntry[18] = [
     [4, a"Reload (F5)"],
     [5, a"Welcome"],
     [6, a"Close"],
+    [0, a"Edit"],
+    [30, a"Copy URL"],
+    [31, a"Copy Page"],
+    [32, a"Paste URL"],
     [0, a"View"],
     [20, a"Reader"],
     [21, a"Full Page"],
@@ -117,15 +121,7 @@ private const val WEB_MENU: MenuEntry[18] = [
     [14, a"DDG Lite"]
 ]
 
-// Exact ASCII 0x20..0x7F proportional advance widths matching `tools/gen_sysfont.py`
-private const val WEB_FONT_WIDTHS: ubyte[96] = [
-    4, 2, 4, 6, 6, 6, 6, 2, 3, 3, 6, 6, 3, 5, 2, 5,
-    6, 4, 6, 6, 6, 6, 6, 6, 6, 6, 2, 3, 5, 5, 5, 6,
-    7, 6, 6, 6, 6, 5, 5, 6, 6, 4, 5, 6, 5, 6, 6, 6,
-    6, 6, 6, 6, 6, 6, 6, 8, 6, 6, 6, 3, 5, 3, 6, 6,
-    3, 6, 6, 5, 6, 6, 4, 6, 6, 2, 3, 5, 2, 6, 6, 6,
-    6, 6, 5, 5, 4, 6, 6, 6, 5, 6, 5, 4, 2, 4, 6, 6
-]
+// (Uses shared `GUI_FONT_WIDTHS` from `clipboard.kt`.)
 
 // --- App state (.bss) ---
 // Deliberate file-scope globals: 6502 absolute addressing is cheaper and
@@ -153,8 +149,7 @@ var sb = StatusBar(x = 1, y = STATUS_Y, w = WIN_W_PX - 2, maxChars = 44)
 @section(".bss") var urlBuf: ubyte[128]
 @section(".bss") var urlLen: ubyte = 0
 @section(".bss") var editBuf: ubyte[128]
-@section(".bss") var editLen: ubyte = 0
-@section(".bss") var editPos: ubyte = 0
+var editLine = GuiLineState(maxLen = URL_MAX)
 
 // 16-slot circular Back history in the process's REU bank (2 KiB REU, 0 B .bss!)
 @section(".bss") var histTable: ReuSlotTable
@@ -201,6 +196,7 @@ var sb = StatusBar(x = 1, y = STATUS_Y, w = WIN_W_PX - 2, maxChars = 44)
 
 // --- Compact UTF-8/ASCII buffer helpers ---
 
+@section(".ovl4")
 private noinline fun parseSignedDec(buf: ubyte[], len: ubyte): word {
     var i: ubyte = 0
     while (i < len && (buf[i] == a' ' || buf[i] == 0x09)) i++
@@ -228,6 +224,7 @@ private noinline fun histSlot(idx: ubyte): ubyte {
     return s
 }
 
+@section(".ovl4")
 private noinline fun pushHistory() {
     if (urlLen == 0) return
     histTable.ensureAlloc(HIST_MAX, 128)
@@ -245,6 +242,7 @@ private noinline fun pushHistory() {
     histLens[slot] = n
 }
 
+@section(".ovl4")
 private noinline fun popHistoryToUrl(): bool {
     if (histCount == 0) return false
     histCount--
@@ -277,7 +275,7 @@ private noinline fun styleFromFlags(flags: ubyte): ubyte {
 private noinline fun charAdvancePx(b0: ubyte, style: ubyte): ubyte {
     if ((style & FontStyle.MONO) != 0) return 6
     if (b0 >= 0x20 && b0 <= 0x7f) {
-        var adv: ubyte = WEB_FONT_WIDTHS[b0 - 0x20]
+        var adv: ubyte = GUI_FONT_WIDTHS[b0 - 0x20]
         if ((style & FontStyle.BOLD) != 0 && b0 != 0x20 && adv < 8) adv++
         return adv
     }
@@ -407,19 +405,13 @@ private fun drawUrlBar(var b: DrawBatch^) {
     val visChars: ubyte = if (hasSearchForm) URL_VIS_CHARS_FIND else URL_VIS_CHARS
     if (editMode != EDIT_NONE) {
         b.box(URL_BOX_X, 1, boxW, 13, GuiBoxStyle.SUNKEN)
-        var start: ubyte = if (editPos > visChars) editPos - visChars else 0
-        var visLen: ubyte = editLen - start
+        val start: ubyte = if (editLine.pos > visChars) editLine.pos - visChars else 0
+        var visLen: ubyte = editLine.len - start
         if (visLen > visChars) visLen = visChars
-        // Build cursor-injected slice in runBuf (eliminates 347 B textWithCursorSlice!)
-        var p: ubyte = 0
-        var i: ubyte = 0
-        while (i < visLen) {
-            if (start + i == editPos) { runBuf[p] = a'_'; p++ }
-            runBuf[p] = editBuf[start + i]
-            p++; i++
-        }
-        if (editPos >= start + visLen) { runBuf[p] = a'_'; p++ }
-        b.textBytes(URL_BOX_X + 3, 4, runBuf, 0, p, FontStyle.NORMAL)
+        guiDrawEditableSlice(
+            b, URL_BOX_X + 3, 4, URL_BOX_X + boxW - 2,
+            editBuf, start, visLen, editLine.pos, editLine.mark, true
+        )
     } else {
         b.box(URL_BOX_X, 1, boxW, 13, GuiBoxStyle.SINGLE)
         if (urlLen > visChars) {
@@ -549,6 +541,7 @@ private noinline fun redraw() {
     redrawOvl()
 }
 
+@section(".ovl4")
 private noinline fun hitTestLink(clickX: uword, clickY: ubyte): ubyte {
     for (i: ubyte in 0 until visLinkCount) {
         val y0: ubyte = visLinkY[i]
@@ -561,6 +554,7 @@ private noinline fun hitTestLink(clickX: uword, clickY: ubyte): ubyte {
     return WEB_LINK_NONE
 }
 
+@section(".ovl4")
 private noinline fun scrollToLink(linkIdx: ubyte) {
     if (linkIdx >= webLinkCount || lineCount <= VISIBLE_LINES) return
     val targetOff: uword = webLinkGetStart(linkIdx)
@@ -790,6 +784,7 @@ private noinline fun setPresetUrl(var dst: ubyte[], idx: ubyte): ubyte {
     return setPresetUrlOvl(dst, idx)
 }
 
+@section(".ovl4")
 private noinline fun updateDoneStatus() {
     sb.clear()
     if (webTitleLen > 0) {
@@ -1133,6 +1128,7 @@ private noinline fun focusNextLink(delta: word) {
     focusNextLinkOvl(delta)
 }
 
+@section(".ovl4")
 private noinline fun switchViewMode(newMode: ubyte) {
     viewMode = newMode
     if (chan2Open && !isPlainPage && !isWelcomePage) {
@@ -1148,8 +1144,11 @@ private noinline fun switchViewMode(newMode: ubyte) {
 
 @section(".ovl1")
 private fun enterEditUrlOvl() {
-    editLen = guiBufAppendBytes(editBuf, 0, urlBuf, urlLen, URL_MAX)
-    editPos = editLen
+    editLine.len = guiBufAppendBytes(editBuf, 0, urlBuf, urlLen, URL_MAX)
+    editLine.pos = editLine.len
+    editLine.mark = GUI_NO_MARK
+    editLine.dragging = false
+    editLine.maxLen = URL_MAX
     editMode = EDIT_URL
     sb.setText(a"URL: Return=Go Esc=Cancel")
     redraw()
@@ -1163,8 +1162,11 @@ private fun enterEditSearchOvl() {
         return
     }
     editBuf[0] = 0
-    editLen = 0
-    editPos = 0
+    editLine.len = 0
+    editLine.pos = 0
+    editLine.mark = GUI_NO_MARK
+    editLine.dragging = false
+    editLine.maxLen = URL_MAX
     editMode = EDIT_SEARCH
     sb.setText(a"Find: Return=Go Esc=Cancel")
     redraw()
@@ -1174,7 +1176,8 @@ private fun enterEditSearchOvl() {
 private fun submitEditorOvl() {
     val wasSearch: bool = editMode == EDIT_SEARCH
     editMode = EDIT_NONE
-    if (editLen == 0) {
+    editLine.dragging = false
+    if (editLine.len == 0) {
         updateDoneStatus()
         redraw()
         return
@@ -1188,35 +1191,79 @@ private fun submitEditorOvl() {
             actLen = guiBufAppendBytes(redirBuf, 0, urlBuf, urlLen, URL_MAX)
         }
         val built: ubyte = webBuildSearchUrl(
-            redirBuf, actLen, formParamBuf, formParamLen, editBuf, editLen, hrefBuf, URL_MAX
+            redirBuf, actLen, formParamBuf, formParamLen, editBuf, editLine.len, hrefBuf, URL_MAX
         )
         if (built > 0) navigateToUrl(hrefBuf, built)
         return
     }
-    val normLen: ubyte = webNormalizeUrl(editBuf, editLen, URL_MAX)
+    val normLen: ubyte = webNormalizeUrl(editBuf, editLine.len, URL_MAX)
     if (normLen > 0) navigateToUrl(editBuf, normLen)
 }
 
 @section(".ovl1")
-private fun handleEditKeyOvl(ch: ubyte): bool {
-    if (ch == GuiKey.ESC) { editMode = EDIT_NONE; updateDoneStatus(); return true }
+private fun copyPageTextOvl() {
+    if (webDocLen == 0) {
+        sb.setText(a"Nothing to copy")
+        redraw()
+        return
+    }
+    var outTotal: uword = 0
+    var chunkLen: ubyte = 0
+    var pos: uword = 0
+    while (pos < webDocLen && outTotal < GUI_CLIP_MAX_LEN) {
+        val c: ubyte = webDocByteAt(pos)
+        pos++
+        if (c == WEB_TOK_NL || c >= 0x20) {
+            hrefBuf[chunkLen] = c
+            chunkLen++
+            if (chunkLen >= 120 || outTotal + chunkLen.toUword() >= GUI_CLIP_MAX_LEN) {
+                val trim: ubyte = guiUtf8TrimEnd(hrefBuf, chunkLen)
+                if (trim > 0) {
+                    val wrote: ubyte = guiClipWriteChunk(outTotal, hrefBuf, trim)
+                    outTotal = outTotal + wrote.toUword()
+                }
+                // Keep any split trailing UTF-8 lead bytes for the next chunk.
+                var rem: ubyte = 0
+                var k: ubyte = trim
+                while (k < chunkLen) {
+                    hrefBuf[rem] = hrefBuf[k]
+                    rem++; k++
+                }
+                chunkLen = rem
+                if (outTotal >= GUI_CLIP_MAX_LEN) break
+            }
+        }
+    }
+    if (chunkLen > 0 && outTotal < GUI_CLIP_MAX_LEN) {
+        val trim: ubyte = guiUtf8TrimEnd(hrefBuf, chunkLen)
+        if (trim > 0) {
+            val wrote: ubyte = guiClipWriteChunk(outTotal, hrefBuf, trim)
+            outTotal = outTotal + wrote.toUword()
+        }
+    }
+    guiClipCommit(outTotal)
+    sb.clear()
+    sb.appendText(a"Copied ")
+    sb.appendDec(outTotal)
+    sb.appendText(a" B")
+    redraw()
+}
+
+@section(".ovl1")
+private fun copyUrlOvl() {
+    if (urlLen > 0) {
+        guiClipWriteBytes(urlBuf, urlLen.toUword())
+        sb.setText(a"Copied URL")
+        redraw()
+    }
+}
+
+@section(".ovl1")
+private fun handleEditKeyOvl(ev: GuiEvent^): bool {
+    if (guiLineHandleKey(editLine, editBuf, ev)) return true
+    val ch: ubyte = ev.keyChar()
+    if (ch == GuiKey.ESC) { editMode = EDIT_NONE; editLine.dragging = false; updateDoneStatus(); return true }
     if (ch == GuiKey.RETURN) { submitEditorOvl(); return false }
-    if (ch == GuiKey.LEFT && editPos > 0) { editPos--; return true }
-    if (ch == GuiKey.RIGHT && editPos < editLen) { editPos++; return true }
-    if (ch == GuiKey.HOME) { editPos = 0; return true }
-    if (ch == GuiKey.BACKSPACE && editPos > 0) {
-        var i: ubyte = editPos - 1
-        while (i + 1 < editLen) { editBuf[i] = editBuf[i + 1]; i++ }
-        editLen--; editPos--; editBuf[editLen] = 0
-        return true
-    }
-    if (ch >= 0x20 && ch <= 0x7e && editLen < URL_MAX) {
-        var i: ubyte = editLen
-        while (i > editPos) { editBuf[i] = editBuf[i - 1]; i-- }
-        editBuf[editPos] = ch
-        editLen++; editPos++; editBuf[editLen] = 0
-        return true
-    }
     return false
 }
 
@@ -1232,10 +1279,19 @@ private noinline fun submitEditor() {
     submitEditorOvl()
 }
 
-private noinline fun handleEditKey(ch: ubyte): bool {
-    return handleEditKeyOvl(ch)
+private noinline fun copyPageText() {
+    copyPageTextOvl()
 }
 
+private noinline fun copyUrl() {
+    copyUrlOvl()
+}
+
+private noinline fun handleEditKey(ev: GuiEvent^): bool {
+    return handleEditKeyOvl(ev)
+}
+
+@section(".ovl4")
 private noinline fun scrollBy(delta: word): bool {
     if (lineCount <= VISIBLE_LINES) return false
     val maxScroll: ubyte = lineCount - VISIBLE_LINES
@@ -1247,11 +1303,13 @@ private noinline fun scrollBy(delta: word): bool {
     return true
 }
 
+@section(".ovl4")
 private noinline fun openPresetIdx(idx: ubyte) {
     val len: ubyte = setPresetUrl(redirBuf, idx)
     navigateToUrl(redirBuf, len)
 }
 
+@section(".ovl4")
 private noinline fun goBack() {
     if (!popHistoryToUrl()) {
         sb.setText(a"No previous page")
@@ -1261,6 +1319,7 @@ private noinline fun goBack() {
     fetchCurrentUrl()
 }
 
+@section(".ovl4")
 private noinline fun handleEvent(ev: GuiEvent^) {
     if (ev.type == GuiEventType.MENU_ACTION) {
         val m: ubyte = ev.y
@@ -1273,6 +1332,15 @@ private noinline fun handleEvent(ev: GuiEvent^) {
         else if (m >= 10 && m <= 14) openPresetIdx(m - 10)
         else if (m >= 20 && m <= 22) switchViewMode(m - 20)
         else if (m == 23) focusNextLink(1)
+        else if (m == 30) copyUrl()
+        else if (m == 31) copyPageText()
+        else if (m == 32) {
+            if (editMode == EDIT_NONE) {
+                enterEditUrl()
+                guiLineSelectAll(editLine)
+            }
+            if (guiLinePaste(editLine, editBuf)) redraw()
+        }
         return
     }
     if (ev.isClose()) {
@@ -1282,11 +1350,21 @@ private noinline fun handleEvent(ev: GuiEvent^) {
     }
 
     if (ev.isKeyDown()) {
-        val ch: ubyte = ev.keyChar()
         if (editMode != EDIT_NONE) {
-            if (handleEditKey(ch)) redraw()
+            if (handleEditKey(ev)) redraw()
             return
         }
+        val ctrl: ubyte = guiCtrlKeyLower(ev)
+        if (ctrl != 0) {
+            if (ctrl == a'c') copyUrl()
+            else if (ctrl == a'v') {
+                enterEditUrl()
+                guiLineSelectAll(editLine)
+                if (guiLinePaste(editLine, editBuf)) redraw()
+            }
+            return
+        }
+        val ch: ubyte = ev.keyChar()
         if (ch == GuiKey.F1) enterEditUrl()
         else if (ch == GuiKey.F3 || ch == a'n' || ch == a'N') focusNextLink(1)
         else if (ch == a'p' || ch == a'P') focusNextLink(-1)
@@ -1300,6 +1378,38 @@ private noinline fun handleEvent(ev: GuiEvent^) {
         else if (ch == GuiKey.RIGHT || ch == a' ') { if (scrollBy((VISIBLE_LINES - 1).toWord())) redraw() }
         else if (ch == GuiKey.LEFT || ch == a'b' || ch == a'B') { if (scrollBy(0 - (VISIBLE_LINES - 1).toWord())) redraw() }
         else if (ch == GuiKey.HOME && scrollPos != 0) { scrollPos = 0; redraw() }
+        return
+    }
+
+    if (editMode != EDIT_NONE && (ev.isMouseDown() || ev.type == GuiEventType.MOUSE_MOVE || ev.isMouseUp())) {
+        val boxW: uword = if (hasSearchForm) URL_BOX_W_FIND else URL_BOX_W
+        val visChars: ubyte = if (hasSearchForm) URL_VIS_CHARS_FIND else URL_VIS_CHARS
+        val start: ubyte = if (editLine.pos > visChars) editLine.pos - visChars else 0
+        var visLen: ubyte = editLine.len - start
+        if (visLen > visChars) visLen = visChars
+        if (guiLineHandleMouse(
+                editLine, editBuf, ev,
+                URL_BOX_X + 3, URL_BOX_X, 1, boxW, 13,
+                start, start + visLen
+            )
+        ) {
+            redraw()
+            return
+        }
+        if (ev.isMouseDown()) {
+            if (ev.y < 15 && ev.x >= GO_BTN_X) {
+                submitEditor()
+            } else if (ev.y < 15 && ev.x < URL_BOX_X) {
+                editMode = EDIT_NONE
+                editLine.dragging = false
+                goBack()
+            } else if (ev.y >= 15) {
+                editMode = EDIT_NONE
+                editLine.dragging = false
+                updateDoneStatus()
+                redraw()
+            }
+        }
         return
     }
 
@@ -1334,7 +1444,7 @@ private noinline fun handleEvent(ev: GuiEvent^) {
 }
 
 private noinline fun registerMenu() {
-    win.menuBarTable(WEB_MENU, 18)
+    win.menuBarTable(WEB_MENU, 22)
 }
 
 fun main() {

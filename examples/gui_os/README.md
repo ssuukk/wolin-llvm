@@ -14,23 +14,27 @@ loading.
 | `sysfont.bin` / `SYSFONT` | REU Bank 0 (`$8000`) | `WFN1` UTF-8 proportional font (ASCII + Latin-1 + Polish Extended-A + Greek + Cyrillic + UI symbols) + 9 desktop/launcher icons (`24×16`) at `$9800` |
 | `keymap_*.prg` (`KEYMAP_US/PL/DE`) | REU Bank 0 (`$9A00`, 528 B) | Pluggable `WKM1` UTF-8 keyboard layouts (4 planes × 64 × UTF-16LE BMP: Normal, Shift, `C=`, `C=+Shift`), hot-swappable via `sysGuiInputCtrl` |
 | `drv_*.prg` (`M1351`, `MJOY2`, `MAMIGA`) | Slot `$5D00–$5FFF` (REU Bank 0 `$9D00`, ≤768 B) | Pluggable GEOS-style `WMD1` resident mouse/pointer drivers built with `--os-gui-drv` (1351+Joy2, Port 2 Joy, Amiga/ST quadrature) |
+| `guikit.wlib` (`GUIKIT`) | REU Bank 6 Slot 0 (`$0000`, ≤8 KiB) | Demand-paged shared library (`--os-gui-lib 0`): `DrawBatch`, `GuiWindow`, `MenuBarBuilder`, and `fmt.kt` |
+| `ieclib.wlib` (`IECLIB`) | REU Bank 6 Slot 1 (`$2000`, ≤8 KiB) | Demand-paged shared library (`--os-gui-lib 1`): `iec_client.kt` and `web_url.kt` |
+| `cliplib.wlib` (`CLIPLIB`) | REU Bank 6 Slot 2 (`$4000`, ≤8 KiB) | Demand-paged shared library (`--os-gui-lib 2`): OS REU clipboard and UTF-8 line editing (`clipboard.kt`) |
 | `gui_server.prg` | REU Bank 5 (`$6000–$BFFF` + `$C000+` overlays) | Display Server, 32-glyph REU UTF-8 font cache, zero-copy REU span compositor, 16px Classic Mac chrome + drop shadows, plus `.ovl0`–`.ovl3` REU code overlays for 2D draw-batch engine, 16px Top Menu Bar, desktop icons, and cell blit |
 | `app_hello.prg` (`HELLO`) | Disk / REU Bank 15 | Welcome & OS info window opened on boot, with multilingual UTF-8 greetings, U64 48 MHz turbo info, and window switcher tips |
 | `app_clock.prg` (`CLOCK`) | Disk / REU Bank 7 | Live uptime clock with timeout-driven `Canvas` progress bar |
 | `app_notes.prg` (`NOTES`) | Disk / REU Bank 8 | Quick notepad with live `TextBox` keyboard input, cursor keys, and Backspace |
 | `app_calc.prg` (`CALC`) | Disk | Classic Mac desk-accessory pocket calculator |
 | `app_files.prg` (`FILES`) | Disk / REU Bank 10 | `"Volumes"` IEC/Meatloaf directory browser (interactive Path/URL bar, `reu_buf.kt`-backed 240-entry scrollable list with 55-byte filenames, `NFO` skipping, `CD:`/`CD←`, IEC + REU app launcher) |
-| `app_launcher.prg` (`LAUNCHER`) | Disk / REU Bank 9 | Icon-grid application launcher: 3-column 24x16 icon tiles from the shared `GUI_APPS` catalogue fetched from REU Bank 0, keyboard/mouse selection, double-click/Enter launch via REU bank or IEC EXEC, also listed under Files `/Apps` |
-| `app_tasks.prg` (`TASKS`) | Disk / REU Bank 11 | Standalone Task Manager & REU memory monitor (launched from `Wolin -> Task Info` or the `Tasks` icon) |
+| `app_launcher.prg` (`LAUNCHER`) | Disk / REU Bank 9 | Icon-grid application launcher (launched from `Wolin -> Launcher` or `STARTUP`): 3-column 24x16 icon tiles from the shared `GUI_APPS` catalogue fetched from REU Bank 0, keyboard/mouse selection, double-click/Enter launch via IEC EXEC or REU bank, also listed under Files `/Apps` |
+| `app_tasks.prg` (`TASKS`) | Disk / REU Bank 11 | Standalone Task Manager & REU memory monitor (launched from the `Tasks` desktop icon or Launcher) |
 | `app_web.prg` (`WEB`) | Disk / REU Bank 12 | Meatloaf `hq` HTML5 browser in native UTF-8 (`reu_buf.kt`-backed 16 KiB page buffer + 16-entry Back history + 250-line index, `.reu_rodata` menu blob + `.ovl0`–`.ovl3` overlays, 128 clickable underlined links with lazy `hq[N]@href` lookup, relative URL resolution, instant Reader/Full/Links views, GET search forms) |
 | `app_write.prg` (`WRITE`) | Disk / REU Bank 13 | Classic MacWrite-style word processor (`reu_buf.kt`-backed 10 KiB text + 10 KiB attributes + 2 KiB clipboard + 200-line REU index, `.reu_rodata` menu blob + `.ovl0`–`.ovl2` overlays, full UTF-8 typing/editing, proportional word wrap, Bold/Underline/Mono styles, Left/Center/Right paragraph alignment, selection/Cut/Copy/Paste, Find, and IEC/Meatloaf SEQ file Open & Save via the standalone `PICKER` app) |
 | `app_picker.prg` (`PICKER`) | Disk (own REU bank) | Standalone modal IEC/Meatloaf file picker: receives Open/Save requests through Bank 0 `$7E00/$7E40`, full 240-entry `iec_dir.kt` list in its own 64 KiB REU bank, device 8..30 selection, Manual Path/URL bar, shared `ScrollBar`, directory navigation/UTF-8 names, publishes the chosen filename and exits; loaded from the boot device like other on-demand apps |
 | `app_prefs.prg` (`PREFS`) | Disk / REU Bank 14 | Input Preferences app: shows active `WKM1` keyboard layout and `WMD1` mouse driver, hot-swaps layouts (`US`, `PL`, `DE`) and drivers (`1351`, `JOY2`, `AMIGA`) at runtime, plus a live UTF-8 test `TextBox` |
 | `app_timeprefs.prg` (`TIMEPREFS`) | Disk | Time Preferences applet: edit the shared OS wall clock (`YYYY-MM-DD HH:MM:SS`), set Meatloaf's time zone (`T-WZ:<IANA-or-POSIX>`), read the current Meatloaf time zone (`T-RZ`), and sync the OS clock from Meatloaf `T-RI` |
+| `app_devscan.prg` (`DEVSCAN`) | Disk (headless) | Fire-and-forget IEC bus scanner: probes devices `8..30` via `iecScanDevices()` in `IECLIB` (`TALK` + `SECOND $6F` turnaround + `UNTALK`), caches the 32-bit presence bitmask in resident `$02ED–$02F1`, and exits |
 | `app_timesync.prg` (`TIMESYNC`) | Disk (headless) | Fire-and-forget clock sync: probes Meatloaf `X?`, runs `T-RI`, writes the shared OS wall clock/date, exits and frees its REU bank |
 | `app_bootrun.prg` (`START`) | Disk (headless) | Boot-time script runner: reads `STARTUP` from the boot path, executes one filename or URL per line via IEC EXEC, then exits; falls back to `HELLO` when the script is missing/empty |
 | `STARTUP` | Disk (SEQ) | Startup command script loaded by `START`. Blank lines and `#`/`;` comments are ignored; each remaining line is a boot-path-relative filename or a URL (`scheme://...`) |
-| `boot.prg` (`BOOT`) | Disk `meatloaf/BOOT` | BASIC V2 / KERNAL `LOAD` bootstrap: loads `SYSFONT`, `KEYMAP_US`, `M1351`, `GUI_SERVER`, and `KERNEL`, then jumps to `$0980` |
+| `boot.prg` (`BOOT`) | Disk `meatloaf/BOOT` | BASIC V2 / KERNAL `LOAD` bootstrap: loads `SYSFONT`, `KEYMAP_US`, `M1351`, `GUIKIT`, `IECLIB`, `CLIPLIB`, `GUI_SERVER`, and `KERNEL`, then jumps to `$0980` |
 
 ## REU Bank 0 layout
 
@@ -46,12 +50,32 @@ $7F80-$7FDF  boot path scratch (96 B; BOOT writes PWD URL/dir here,
 $8000-$99AF  SYSFONT payload: WFN1 font + 9 icons at $9800-$99AF
 $9A00-$9C0F  KEYMAP_* WKM1 keyboard map (528 B)
 $9D00-$9FFF  M1351/MJOY2/MAMIGA WMD1 mouse driver slot (<=768 B)
+$A000-$A00F  OS clipboard header (16 B; clipboard.kt)
+$A010-$B00F  OS clipboard UTF-8 payload (4,096 B; clipboard.kt)
 ```
 
 `ReuBank0LayoutTest` checks the actual asset files, `boot.kt`, `iec_io.kt`, and
 `build.sh` against this map. `ReuBank0BootPathRunTest` loads real `SYSFONT`,
 `KEYMAP_US`, and `M1351` into Bank 0 and verifies the boot URL is not
 overwritten. Update both the map and the tests when changing Bank 0 assets.
+
+## REU Shared Libraries (`.wlib` / `WL1`, Bank 6)
+
+Stateless, reentrant toolkit libraries are compiled once with `--os-gui-lib <slot>`
+into 8 KiB `WL1` binaries linked at fixed VMA `$A000–$BFFF` and stored in REU
+Bank 6 (8 × 8 KiB slots at `$0000, $2000, …, $E000`):
+
+- **Slot 0 (`GUIKIT`, `$0000`)**: `batch.kt` + `fmt.kt` (~6.7 KiB)
+- **Slot 1 (`IECLIB`, `$2000`)**: `iec_client.kt` + `web_url.kt` (~6.1 KiB)
+- **Slot 2 (`CLIPLIB`, `$4000`)**: `clipboard.kt` (~5.4 KiB)
+
+Apps built with `--os-gui-proc --wlib <file.exports>` keep their resident RAM
+within `$6000–$9FFF` (with overlays at `$9000–$9FFF` when used) and replace
+imported functions/methods with 6-byte zero-spill trampolines (`jsr $0966; .byte slot; .word vecAddr`).
+The kernel's page-2 control block (`$0260–$027D`) caches the active slot, maps
+it on demand via REU DMA (~3–6 ms on miss, ~24 cycles on hit), and automatically
+restores a task's active `.wlib` slot after preemption—even when preempted by a
+full 24 KiB non-`--wlib` app (`CALC`, `WRITE`) or `GUI_SERVER`.
 
 ## Large Buffers & Code Overlays in `.wproc` Apps (`reu_buf.kt`, `overlay.kt`)
 
@@ -93,9 +117,13 @@ examples/gui_os/meatloaf/
   SYSFONT     REU Bank 0 ($8000) UTF-8 WFN1 font + desktop icons
   KEYMAP_US   REU Bank 0 ($9A00) US WKM1 UTF-8 keyboard layout (plus KEYMAP_PL, KEYMAP_DE)
   M1351       Slot $5D00 (REU $9D00) 1351+Joy2 WMD1 mouse driver (plus MJOY2, MAMIGA)
+  GUIKIT      REU Bank 6 Slot 0 ($0000) shared DrawBatch/fmt .wlib
+  IECLIB      REU Bank 6 Slot 1 ($2000) shared IEC/URL .wlib
+  CLIPLIB     REU Bank 6 Slot 2 ($4000) shared clipboard/line-edit .wlib
   GUI_SERVER  display server / window manager (REU Bank 5)
   START       headless startup script runner (reads STARTUP)
-  STARTUP     startup command script (TIMESYNC, HELLO, LAUNCHER)
+  STARTUP     startup command script (DEVSCAN, TIMESYNC, HELLO, LAUNCHER)
+  DEVSCAN     headless IEC device scanner (populates $02ED-$02F1 mask)
   TIMESYNC    headless Meatloaf wall-clock sync utility
   HELLO       desktop app (REU Bank 15)
   LAUNCHER    icon-grid application launcher (REU Bank 9)
@@ -128,6 +156,7 @@ one command per line:
 
 ```text
  # Wolin OS startup commands
+ DEVSCAN
  TIMESYNC
  HELLO
  LAUNCHER
@@ -164,4 +193,4 @@ x64sc -speed 400 -reu -reusize 1024 -reuimage examples/gui_os/gui_os.reu \
   - Click rows in **Volumes** (`REU RAM`, `Apps`, `Drive 8`, `Tasks`) and click the selected row again (or press `Return`) to browse live IEC/Meatloaf directories on **Drive 8** (`$`, `CD:`, `CD←`), launch `.wproc` apps straight from disk/Meatloaf, or click the PathBar / press `F1` (`Go -> Enter Path`) to type any path or Meatloaf URL.
   - Single-click any desktop icon (`Hello`, `Notes`, `Calc`, `Clock`, `Files`, `Tasks`) to select it, or double-click to launch/focus it.
   - Drag windows by their 16px pinstriped Classic Mac title bars and watch the `+2px/+2px` black drop shadow and instant REU re-reveal.
-  - Open **Wolin -> Task Info** (or double-click **Tasks**) to inspect running tasks and REU bank usage.
+  - Open **Wolin -> Launcher** to browse all apps, or double-click **Tasks** to inspect running tasks and REU bank usage.

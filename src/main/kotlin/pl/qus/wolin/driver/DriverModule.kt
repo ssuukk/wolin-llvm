@@ -43,10 +43,24 @@ data class CompiledFile(
  * own. The files' init functions must be visible to this module at LTO link
  * time; their linkage is the emitter's concern.
  */
+/** Metadata for emitting a `--os-gui-lib` (`WL1`) header + JMP export table. */
+data class WlibEmitSpec(
+    val slot: Int,
+    val name8: String,
+    val exports: List<String>,
+)
+
 class DriverModule(private val b: IrBuilder) {
-    fun emit(files: List<CompiledFile>, osGuiDrv: Boolean = false): String {
+    fun emit(
+        files: List<CompiledFile>,
+        osGuiDrv: Boolean = false,
+        wlibSpec: WlibEmitSpec? = null,
+    ): String {
         if (osGuiDrv) {
             return emitGuiDriver(files)
+        }
+        if (wlibSpec != null) {
+            return emitGuiLib(wlibSpec)
         }
         b.startFunction("main", IrType.I32)
         for (file in files) {
@@ -236,6 +250,44 @@ class DriverModule(private val b: IrBuilder) {
             "module asm \"$escaped\""
         }
         val body = listOf(declares.joinToString("\n"), used, moduleAsm, b.render())
+            .filter { it.isNotEmpty() }
+            .joinToString("\n\n")
+        return "target triple = \"mos-c64\"\n\n" + body
+    }
+
+    /** Emits the WL1 shared library metadata + JMP export table (no `main`). */
+    private fun emitGuiLib(spec: WlibEmitSpec): String {
+        require(spec.slot in 0..7) { "WLIB slot must be 0..7, got ${spec.slot}" }
+        require(spec.exports.isNotEmpty()) { "WLIB must export at least one function or method" }
+        require(spec.exports.size <= 255) { "WLIB supports at most 255 exports, got ${spec.exports.size}" }
+        val padded = spec.name8.uppercase().padEnd(8, ' ').take(8)
+        val nameBytes = padded.map { it.code and 0x7f }.joinToString(", ")
+
+        val declares = spec.exports.map { "declare void ${quoted(it)}()" }
+        val usedEntries = spec.exports.joinToString(",\n") { "  ptr ${quoted(it)}" }
+        val used = """
+            @llvm.used = appending global [${spec.exports.size} x ptr] [
+            $usedEntries
+            ], section "llvm.metadata"
+        """.trimIndent()
+
+        val asmLines = mutableListOf(
+            ".section .wlib_slot,\"a\",@progbits",
+            "  .byte ${spec.slot}",
+            ".section .wlib_meta,\"a\",@progbits",
+            "  .byte ${spec.exports.size}, $nameBytes",
+            ".section .wlib_vectors,\"ax\",@progbits",
+            ".globl _start",
+            "_start:",
+        )
+        for (sym in spec.exports) {
+            asmLines += "  jmp \"$sym\""
+        }
+        val moduleAsm = asmLines.joinToString("\n") { line ->
+            val escaped = line.replace("\\", "\\\\").replace("\"", "\\22")
+            "module asm \"$escaped\""
+        }
+        val body = listOf(declares.joinToString("\n"), used, moduleAsm)
             .filter { it.isNotEmpty() }
             .joinToString("\n\n")
         return "target triple = \"mos-c64\"\n\n" + body

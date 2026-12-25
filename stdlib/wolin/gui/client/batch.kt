@@ -77,7 +77,7 @@ impl DrawBatch {
         return true
     }
 
-    private noinline fun emit8(op: ubyte, a: uword, b: ubyte, c: uword, d: ubyte, e: ubyte) {
+    noinline fun emit8(op: ubyte, a: uword, b: ubyte, c: uword, d: ubyte, e: ubyte) {
         if (!this.ensureSpace(8)) return
         var p: uword = this.pos
         guiSysBatchBuf[p] = op; p++

@@ -211,7 +211,13 @@ internal fun sysGuiIecImpl() {
     val x: ubyte = guiArgX
     val y: ubyte = guiArgY
     osIrqEnable()
-    var r: uword = if ((a ushr 5) == GuiIecOp.EXEC) uword(0x10, 0xff) else uword(0x10, 1)
+    val op: ubyte = a ushr 5
+    var r: uword = uword(0x10, 1)
+    if (op == GuiIecOp.EXEC) {
+        r = uword(0x10, 0xff)
+    } else if (op == GuiIecOp.PROBE) {
+        r = uword(0x10, 0)
+    }
     if (guiIecSyscallReady) {
         r = guiIecSyscallHandler(a, x, y)
     }

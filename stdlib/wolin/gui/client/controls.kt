@@ -103,6 +103,49 @@ impl CheckBox : Widget {
     }
 }
 
+// --- Shared single-line selection + I-beam caret renderer ---
+
+noinline fun guiDrawEditableSlice(
+    var b: DrawBatch^,
+    textX: uword,
+    textY: ubyte,
+    maxRightX: uword,
+    buf: ubyte[],
+    start: ubyte,
+    visLen: ubyte,
+    pos: ubyte,
+    mark: ubyte,
+    focused: bool
+) {
+    val end: ubyte = start + visLen
+    if (visLen > 0) {
+        b.textBytes(textX, textY, buf, start, visLen, FontStyle.NORMAL)
+    }
+    if (!focused) return
+    if (mark != GUI_NO_MARK && mark != pos) {
+        var selS: ubyte = if (mark < pos) mark else pos
+        var selE: ubyte = if (mark > pos) mark else pos
+        if (selS < start) selS = start
+        if (selE > end) selE = end
+        if (selS < selE) {
+            val sx: uword = textX + guiTextRangePx(buf, start, selS)
+            var sw: uword = guiTextRangePx(buf, selS, selE)
+            if (sx < maxRightX && sw > 0) {
+                if (sx + sw > maxRightX) sw = maxRightX - sx
+                val hy: ubyte = if (textY > 0) textY - 1 else 0
+                b.fillRect(sx, hy, sw, 9, GuiDrawMode.INVERT)
+            }
+            return
+        }
+    }
+    if (pos >= start && pos <= end) {
+        var cx: uword = textX + guiTextRangePx(buf, start, pos)
+        if (cx >= maxRightX) cx = maxRightX - 1
+        val cy0: ubyte = if (textY > 0) textY - 1 else 0
+        b.line(cx, cy0, cx, textY + 7, GuiDrawMode.INVERT)
+    }
+}
+
 // --- TextBox ---
 
 struct TextBox {
@@ -113,83 +156,98 @@ struct TextBox {
     var maxLen: ubyte = 24
     var len: ubyte = 0
     var pos: ubyte = 0
+    var mark: ubyte = GUI_NO_MARK
+    var dragging: bool = false
     var buf: ubyte[28]
     var focused: bool = true
 }
 
+private inline fun textBoxLoadState(tb: TextBox^, var s: GuiLineState^) {
+    s.len = tb.len
+    s.pos = tb.pos
+    s.mark = tb.mark
+    s.dragging = tb.dragging
+    s.maxLen = if (tb.maxLen > 27) 27 else tb.maxLen
+}
+
+private inline fun textBoxSaveState(var tb: TextBox^, s: GuiLineState^) {
+    tb.len = s.len
+    tb.pos = s.pos
+    tb.mark = s.mark
+    tb.dragging = s.dragging
+}
+
 impl TextBox : Widget {
-    fun draw(var b: DrawBatch^) {
+    noinline fun draw(var b: DrawBatch^) {
         b.box(this.x, this.y, this.w, this.h, GuiBoxStyle.SUNKEN)
-        if (this.focused) {
-            b.textWithCursorAt(this.x + 5, this.y + 4, this.buf, this.len, this.pos, FontStyle.NORMAL)
-        } else {
-            b.textBytes(this.x + 5, this.y + 4, this.buf, 0, this.len, FontStyle.NORMAL)
-        }
+        guiDrawEditableSlice(
+            b, this.x + 5, this.y + 4, this.x + this.w - 2,
+            this.buf, 0, this.len, this.pos, this.mark, this.focused
+        )
     }
 
-    fun onEvent(ev: GuiEvent^): bool {
-        if (ev.type != GuiEventType.KEY_DOWN) return false
-        val ch: ubyte = guiEventKeyCode(ev)
-        var p: ubyte = this.pos
-        var l: ubyte = this.len
-        if (ch == GuiKey.LEFT && p > 0) {
-            p--
-            while (p > 0 && (this.buf[p] & 0xc0) == 0x80) p--
-            this.pos = p
-            return true
-        }
-        if (ch == GuiKey.RIGHT && p < l) {
-            p++
-            while (p < l && (this.buf[p] & 0xc0) == 0x80) p++
-            this.pos = p
-            return true
-        }
-        if (ch == GuiKey.BACKSPACE && p > 0) {
-            while (p > 0) {
-                val lead: bool = (this.buf[p - 1] & 0xc0) != 0x80
-                var i: ubyte = p - 1
-                while (i + 1 < l) {
-                    this.buf[i] = this.buf[i + 1]
-                    i++
-                }
-                l--
-                p--
-                if (lead) break
+    noinline fun onEvent(ev: GuiEvent^): bool {
+        var s: GuiLineState
+        textBoxLoadState(this, s)
+        if (ev.type == GuiEventType.MOUSE_DOWN ||
+            ev.type == GuiEventType.MOUSE_MOVE ||
+            ev.type == GuiEventType.MOUSE_UP
+        ) {
+            if (ev.type == GuiEventType.MOUSE_DOWN && guiHitRect(ev, this.x, this.y, this.w, this.h)) {
+                this.focused = true
             }
-            this.len = l
-            this.pos = p
-            return true
+            val changed: bool = guiLineHandleMouse(
+                s, this.buf, ev,
+                this.x + 5, this.x, this.y, this.w, this.h,
+                0, this.len
+            )
+            textBoxSaveState(this, s)
+            return changed
         }
-        val cp: uword = guiEventKeyChar(ev)
-        if (cp != 0) {
-            var enc: ubyte[3]
-            val n: ubyte = guiUtf8Encode(cp, enc)
-            if (l + n <= this.maxLen) {
-                var k: ubyte = 0
-                while (k < n) {
-                    var i: ubyte = l
-                    while (i > p) {
-                        this.buf[i] = this.buf[i - 1]
-                        i--
-                    }
-                    this.buf[p] = enc[k]
-                    l++
-                    p++
-                    k++
-                }
-                this.len = l
-                this.pos = p
-                return true
-            }
-        }
-        return false
+        if (ev.type != GuiEventType.KEY_DOWN || !this.focused) return false
+        val changed: bool = guiLineHandleKey(s, this.buf, ev)
+        textBoxSaveState(this, s)
+        return changed
     }
 }
 
 impl TextBox {
-    fun clear() {
+    noinline fun clear() {
         this.len = 0
         this.pos = 0
+        this.mark = GUI_NO_MARK
+        this.dragging = false
+        this.buf[0] = 0
+    }
+
+    noinline fun selectAll(): bool {
+        var s: GuiLineState
+        textBoxLoadState(this, s)
+        val ok: bool = guiLineSelectAll(s)
+        textBoxSaveState(this, s)
+        return ok
+    }
+
+    noinline fun copy(): bool {
+        var s: GuiLineState
+        textBoxLoadState(this, s)
+        return guiLineCopy(s, this.buf)
+    }
+
+    noinline fun cut(): bool {
+        var s: GuiLineState
+        textBoxLoadState(this, s)
+        val ok: bool = guiLineCut(s, this.buf)
+        textBoxSaveState(this, s)
+        return ok
+    }
+
+    noinline fun paste(): bool {
+        var s: GuiLineState
+        textBoxLoadState(this, s)
+        val ok: bool = guiLinePaste(s, this.buf)
+        textBoxSaveState(this, s)
+        return ok
     }
 }
 

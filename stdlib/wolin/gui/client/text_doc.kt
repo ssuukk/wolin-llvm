@@ -4,19 +4,17 @@ package wolin.gui
 // (`examples/gui_os/app_write.kt`), backed by the process's private REU arena
 // (`reu_buf.kt`).
 //
-// REU allocation inside the calling `.wproc`'s 64 KiB REU bank (~25.6 KiB total):
+// REU allocation inside the calling `.wproc`'s 64 KiB REU bank (~21.5 KiB total):
 //   - tdocBuf       : 10,240 B (10 KiB UTF-8/ASCII text)
 //   - tdocAttr      : 10,240 B (10 KiB per-char style + paragraph alignment)
-//   - tdocClipBuf   :  2,048 B (2 KiB clipboard text)
 //   - tdocLineTable :  1,000 B (200 x 5 B wrapped-line index)
-//   - tdocClipAttr  :  2,048 B (2 KiB clipboard attributes, Region B)
+// Clipboard text lives in the shared OS clipboard (REU Bank 0:$A000-$B00F).
 //
 // C64 `.bss` holds only small scalars + a 5-byte staging record, keeping the
-// swapped `.wproc` window lean and leaving ~14 KiB of Region B for overlays.
+// swapped `.wproc` window lean and leaving ~16 KiB of Region B for overlays.
 
 const val TDOC_CAP: uword = 10240
 const val TDOC_MAX_LINES: ubyte = 200
-const val TDOC_CLIP_CAP: uword = 2048
 const val TDOC_NONE: uword = 0xffff
 
 // Per-character attribute bits stored in `tdocAttr`:
@@ -31,22 +29,10 @@ const val TDOC_ALIGN_CENTER: ubyte = 0x10
 const val TDOC_ALIGN_RIGHT: ubyte = 0x20
 const val TDOC_ALIGN_MASK: ubyte = 0x30
 
-// Exact ASCII 0x20..0x7F proportional advance widths matching `tools/gen_sysfont.py`.
-const val TDOC_FONT_WIDTHS: ubyte[96] = [
-    4, 2, 4, 6, 6, 6, 6, 2, 3, 3, 6, 6, 3, 5, 2, 5,
-    6, 4, 6, 6, 6, 6, 6, 6, 6, 6, 2, 3, 5, 5, 5, 6,
-    7, 6, 6, 6, 6, 5, 5, 6, 6, 4, 5, 6, 5, 6, 6, 6,
-    6, 6, 6, 6, 6, 6, 6, 8, 6, 6, 6, 3, 5, 3, 6, 6,
-    3, 6, 6, 5, 6, 6, 4, 6, 6, 2, 3, 5, 2, 6, 6, 6,
-    6, 6, 5, 5, 4, 6, 6, 6, 5, 6, 5, 4, 2, 4, 6, 6
-]
-
-// --- REU-backed document & clipboard handles + C64 layout index (.bss) ---
+// --- REU-backed document handles + C64 layout index (.bss) ---
 
 @section(".bss") var tdocBuf: ReuByteBuf
 @section(".bss") var tdocAttr: ReuByteBuf
-@section(".bss") var tdocClipBuf: ReuByteBuf
-@section(".bss") var tdocClipAttr: ReuByteBuf
 
 @section(".bss") var tdocLen: uword = 0
 @section(".bss") var tdocCursor: uword = 0
@@ -55,7 +41,6 @@ const val TDOC_FONT_WIDTHS: ubyte[96] = [
 @section(".bss") var tdocCurAlign: ubyte = 0
 @section(".bss") var tdocModified: bool = false
 @section(".bss") var tdocViewW: ubyte = 0
-@section(".bss") var tdocClipLen: uword = 0
 
 // Wrapped-line index in process REU: 200 x 5 B ([startLo, startHi, len, pxW, align]) = 1,000 B REU, 5 B .bss!
 @section(".bss") var tdocLineTable: ReuSlotTable
@@ -83,9 +68,7 @@ const val TDOC_FONT_WIDTHS: ubyte[96] = [
 private noinline fun tdocEnsureBuffers() {
     tdocBuf.ensureAlloc(TDOC_CAP)
     tdocAttr.ensureAlloc(TDOC_CAP)
-    tdocClipBuf.ensureAlloc(TDOC_CLIP_CAP)
     tdocLineTable.ensureAlloc(TDOC_MAX_LINES, 5)
-    tdocClipAttr.ensureAlloc(TDOC_CLIP_CAP)
 }
 
 private noinline fun tdocStoreLine(idx: ubyte, start: uword, len: ubyte, pxW: ubyte, align: ubyte) {
@@ -153,7 +136,7 @@ noinline fun tdocCharAdvance(b0: ubyte, attr: ubyte): ubyte {
     if ((b0 & 0xc0) == 0x80) return 0
     if ((attr & TDOC_MONO) != 0) return 6
     if (b0 >= 0x20 && b0 <= 0x7f) {
-        var adv: ubyte = TDOC_FONT_WIDTHS[b0 - 0x20]
+        var adv: ubyte = GUI_FONT_WIDTHS[b0 - 0x20]
         if ((attr & TDOC_BOLD) != 0 && b0 != 0x20 && adv < 8) adv++
         return adv
     }
@@ -584,7 +567,7 @@ noinline fun tdocMoveHome() {
     tdocSyncStyleFromCursor()
 }
 
-// --- Fast REU-DMA Clipboard (Copy / Cut / Paste, up to 2 KiB) ---
+// --- Shared OS Clipboard (REU Bank 0 plain UTF-8, up to 4 KiB) ---
 
 private noinline fun computeClipRange() {
     if (tdocHasSelection()) {
@@ -603,15 +586,10 @@ private noinline fun computeClipRange() {
 noinline fun tdocCopy(): uword {
     computeClipRange()
     var n: uword = clipRangeE - clipRangeS
-    if (n > TDOC_CLIP_CAP) n = TDOC_CLIP_CAP
-    if (n > 0) {
-        procReuMove(tdocClipBuf.base, tdocBuf.base + clipRangeS, n)
-        procReuMove(tdocClipAttr.base, tdocAttr.base + clipRangeS, n)
-    }
-    tdocClipBuf.len = n
-    tdocClipAttr.len = n
-    tdocClipLen = n
-    return n
+    if (n > GUI_CLIP_MAX_LEN) n = GUI_CLIP_MAX_LEN
+    if (n == 0) return 0
+    procReuFlushAll()
+    return guiClipWriteReu(procReuBank, tdocBuf.base + clipRangeS, n)
 }
 
 noinline fun tdocCut(): uword {
@@ -622,25 +600,32 @@ noinline fun tdocCut(): uword {
 }
 
 noinline fun tdocPaste(): uword {
-    if (tdocClipLen == 0) return 0
+    val clipLen: uword = guiClipLen()
+    if (clipLen == 0) return 0
     if (tdocHasSelection()) {
         tdocDeleteRange(tdocSelStart(), tdocSelEnd())
     }
     val avail: uword = TDOC_CAP - tdocLen
-    val n: uword = if (tdocClipLen < avail) tdocClipLen else avail
+    val n: uword = if (clipLen < avail) clipLen else avail
     if (n == 0) return 0
 
+    val attr: ubyte = (tdocCurStyle & TDOC_STYLE_MASK) | tdocResolveAlign()
     if (!tdocBuf.insertGap(tdocCursor, n)) return 0
     tdocAttr.insertGap(tdocCursor, n)
-    procReuMove(tdocBuf.base + tdocCursor, tdocClipBuf.base, n)
-    procReuMove(tdocAttr.base + tdocCursor, tdocClipAttr.base, n)
+    // `fillRange` flushes and clears `reu_buf`'s page cache before direct REU DMA.
+    tdocAttr.fillRange(tdocCursor, n, attr)
+    val actual: uword = guiClipReadReu(procReuBank, tdocBuf.base + tdocCursor, n)
+    if (actual < n) {
+        tdocBuf.deleteRange(tdocCursor + actual, tdocCursor + n)
+        tdocAttr.deleteRange(tdocCursor + actual, tdocCursor + n)
+    }
     tdocLen = tdocBuf.len
-    tdocCursor = tdocCursor + n
+    tdocCursor = tdocCursor + actual
     tdocMark = TDOC_NONE
     tdocModified = true
     tdocRelayout()
     tdocSyncStyleFromCursor()
-    return n
+    return actual
 }
 
 // --- Case-insensitive Find ---

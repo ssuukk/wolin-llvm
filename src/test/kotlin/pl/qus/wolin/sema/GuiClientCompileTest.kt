@@ -108,51 +108,79 @@ class GuiClientCompileTest {
                 stdlib.resolve("wolin/gui/client/batch.kt").toString(),
                 stdlib.resolve("wolin/gui/client/fmt.kt").toString(),
                 stdlib.resolve("wolin/gui/client/widget.kt").toString(),
+                stdlib.resolve("wolin/gui/client/clipboard.kt").toString(),
                 stdlib.resolve("wolin/gui/client/controls.kt").toString(),
                 appSrc.toString(),
             ),
         )
         assertEquals(0, rc, "widget_demo.wproc should compile cleanly")
         val size = outPrg.readBytes().size
-        assertTrue(size in 100 until 8704, "multi-widget .wproc should be compact (< 8.5 KiB), got $size bytes")
+        assertTrue(size in 100 until 14336, "multi-widget .wproc with TextBox clipboard/selection should fit (< 14 KiB), got $size bytes")
     }
 
     @Test fun `Volumes browser with PathBar, ScrollBar, StatusBar, and 12px ListView compiles cleanly`() {
         val dir = Files.createTempDirectory("wolinc-gui-volumes-test")
         val stdlib = Path.of("stdlib")
+        val guikitOut = dir.resolve("guikit.wlib")
+        val ieclibOut = dir.resolve("ieclib.wlib")
+        val cliplibOut = dir.resolve("cliplib.wlib")
+        assertEquals(
+            0,
+            runCli(
+                listOf(
+                    "--os-gui-lib", "0",
+                    "--wlib-export", stdlib.resolve("wolin/gui/client/batch.kt").toString(),
+                    "--wlib-export", stdlib.resolve("wolin/gui/client/fmt.kt").toString(),
+                    "-o", guikitOut.toString(),
+                    stdlib.resolve("c64/reu.kt").toString(),
+                    stdlib.resolve("wolin/os/syscalls.kt").toString(),
+                    stdlib.resolve("wolin/gui/syscalls.kt").toString(),
+                    stdlib.resolve("wolin/gui/client/batch.kt").toString(),
+                    stdlib.resolve("wolin/gui/client/fmt.kt").toString(),
+                ),
+            ),
+            "guikit.wlib should compile cleanly",
+        )
+        assertEquals(
+            0,
+            runCli(
+                listOf(
+                    "--os-gui-lib", "1",
+                    "--wlib-export", stdlib.resolve("wolin/gui/client/iec_client.kt").toString(),
+                    "--wlib-export", stdlib.resolve("wolin/gui/client/web_url.kt").toString(),
+                    "-o", ieclibOut.toString(),
+                    stdlib.resolve("wolin/os/syscalls.kt").toString(),
+                    stdlib.resolve("wolin/gui/syscalls.kt").toString(),
+                    stdlib.resolve("wolin/gui/client/fmt.kt").toString(),
+                    stdlib.resolve("wolin/gui/client/iec_client.kt").toString(),
+                    stdlib.resolve("wolin/gui/client/web_url.kt").toString(),
+                ),
+            ),
+            "ieclib.wlib should compile cleanly",
+        )
+        assertEquals(
+            0,
+            runCli(
+                listOf(
+                    "--os-gui-lib", "2",
+                    "--wlib-export", stdlib.resolve("wolin/gui/client/clipboard.kt").toString(),
+                    "-o", cliplibOut.toString(),
+                    stdlib.resolve("c64/reu.kt").toString(),
+                    stdlib.resolve("wolin/os/syscalls.kt").toString(),
+                    stdlib.resolve("wolin/gui/syscalls.kt").toString(),
+                    stdlib.resolve("wolin/gui/client/clipboard.kt").toString(),
+                ),
+            ),
+            "cliplib.wlib should compile cleanly",
+        )
         val outPrg = dir.resolve("app_files.prg")
         val rc = runCli(
             listOf(
                 "--os-gui-proc",
-                "-o", outPrg.toString(),
-                stdlib.resolve("c64/reu.kt").toString(),
-                stdlib.resolve("wolin/os/syscalls.kt").toString(),
-                stdlib.resolve("wolin/strbuf.kt").toString(),
-                stdlib.resolve("wolin/gui/syscalls.kt").toString(),
-                stdlib.resolve("wolin/gui/client/reu_buf.kt").toString(),
-                stdlib.resolve("wolin/gui/client/batch.kt").toString(),
-                stdlib.resolve("wolin/gui/client/fmt.kt").toString(),
-                stdlib.resolve("wolin/gui/client/widget.kt").toString(),
-                stdlib.resolve("wolin/gui/client/iec_client.kt").toString(),
-                stdlib.resolve("wolin/gui/client/controls.kt").toString(),
-                stdlib.resolve("wolin/gui/client/app_launch.kt").toString(),
-                stdlib.resolve("wolin/gui/client/app_catalog.kt").toString(),
-                stdlib.resolve("wolin/gui/client/iec_dir.kt").toString(),
-                Path.of("examples/gui_os/app_files.kt").toString(),
-            ),
-        )
-        assertEquals(0, rc, "app_files.wproc should compile cleanly")
-        val size = outPrg.readBytes().size
-        assertTrue(size in 100 until 20480, "app_files.wproc should fit comfortably (< 20 KiB), got $size bytes")
-    }
-
-    @Test fun `Write word processor app compiles cleanly within 24 KiB window`() {
-        val dir = Files.createTempDirectory("wolinc-gui-write-test")
-        val stdlib = Path.of("stdlib")
-        val outPrg = dir.resolve("app_write.prg")
-        val rc = runCli(
-            listOf(
-                "--os-gui-proc",
+                "--wlib", dir.resolve("guikit.wlib.exports").toString(),
+                "--wlib", dir.resolve("ieclib.wlib.exports").toString(),
+                "--wlib", dir.resolve("cliplib.wlib.exports").toString(),
+                "--file-section", "${stdlib.resolve("wolin/gui/client/iec_dir.kt")}=.ovl1",
                 "-o", outPrg.toString(),
                 stdlib.resolve("c64/reu.kt").toString(),
                 stdlib.resolve("wolin/os/syscalls.kt").toString(),
@@ -163,6 +191,38 @@ class GuiClientCompileTest {
                 stdlib.resolve("wolin/gui/client/fmt.kt").toString(),
                 stdlib.resolve("wolin/gui/client/widget.kt").toString(),
                 stdlib.resolve("wolin/gui/client/iec_client.kt").toString(),
+                stdlib.resolve("wolin/gui/client/clipboard.kt").toString(),
+                stdlib.resolve("wolin/gui/client/controls.kt").toString(),
+                stdlib.resolve("wolin/gui/client/iec_dir.kt").toString(),
+                Path.of("examples/gui_os/app_files.kt").toString(),
+            ),
+        )
+        assertEquals(0, rc, "app_files.wproc should compile cleanly")
+        val size = outPrg.readBytes().size
+        assertTrue(size in 100 until 20480, "app_files.wproc with shared libs should be < 20 KiB, got $size bytes")
+    }
+
+    @Test fun `Write word processor app compiles cleanly within 24 KiB window`() {
+        val dir = Files.createTempDirectory("wolinc-gui-write-test")
+        val stdlib = Path.of("stdlib")
+        val outPrg = dir.resolve("app_write.prg")
+        val rc = runCli(
+            listOf(
+                "--os-gui-proc",
+                "--file-section", "${stdlib.resolve("wolin/gui/client/clipboard.kt")}=.ovl4",
+                "--file-section", "${stdlib.resolve("wolin/gui/client/file_pick.kt")}=.ovl5",
+                "--file-section", "${stdlib.resolve("wolin/gui/client/iec_client.kt")}=.ovl5",
+                "-o", outPrg.toString(),
+                stdlib.resolve("c64/reu.kt").toString(),
+                stdlib.resolve("wolin/os/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/client/reu_buf.kt").toString(),
+                stdlib.resolve("wolin/gui/client/overlay.kt").toString(),
+                stdlib.resolve("wolin/gui/client/batch.kt").toString(),
+                stdlib.resolve("wolin/gui/client/fmt.kt").toString(),
+                stdlib.resolve("wolin/gui/client/widget.kt").toString(),
+                stdlib.resolve("wolin/gui/client/iec_client.kt").toString(),
+                stdlib.resolve("wolin/gui/client/clipboard.kt").toString(),
                 stdlib.resolve("wolin/gui/client/controls.kt").toString(),
                 stdlib.resolve("wolin/gui/client/file_pick.kt").toString(),
                 stdlib.resolve("wolin/gui/client/text_doc.kt").toString(),
@@ -197,6 +257,7 @@ class GuiClientCompileTest {
                 stdlib.resolve("wolin/gui/client/fmt.kt").toString(),
                 stdlib.resolve("wolin/gui/client/widget.kt").toString(),
                 stdlib.resolve("wolin/gui/client/iec_client.kt").toString(),
+                stdlib.resolve("wolin/gui/client/clipboard.kt").toString(),
                 stdlib.resolve("wolin/gui/client/controls.kt").toString(),
                 stdlib.resolve("wolin/gui/client/web_url.kt").toString(),
                 stdlib.resolve("wolin/gui/client/web_doc.kt").toString(),
@@ -230,6 +291,7 @@ class GuiClientCompileTest {
                 stdlib.resolve("wolin/gui/client/fmt.kt").toString(),
                 stdlib.resolve("wolin/gui/client/iec_client.kt").toString(),
                 stdlib.resolve("wolin/gui/client/widget.kt").toString(),
+                stdlib.resolve("wolin/gui/client/clipboard.kt").toString(),
                 stdlib.resolve("wolin/gui/client/controls.kt").toString(),
                 Path.of("examples/gui_os/app_prefs.kt").toString(),
             ),
@@ -277,6 +339,7 @@ class GuiClientCompileTest {
                 stdlib.resolve("wolin/gui/client/batch.kt").toString(),
                 stdlib.resolve("wolin/gui/client/fmt.kt").toString(),
                 stdlib.resolve("wolin/gui/client/widget.kt").toString(),
+                stdlib.resolve("wolin/gui/client/clipboard.kt").toString(),
                 stdlib.resolve("wolin/gui/client/controls.kt").toString(),
                 appSrc.toString(),
             ),
@@ -339,6 +402,7 @@ class GuiClientCompileTest {
                 stdlib.resolve("wolin/gui/client/fmt.kt").toString(),
                 stdlib.resolve("wolin/gui/client/iec_client.kt").toString(),
                 stdlib.resolve("wolin/gui/client/widget.kt").toString(),
+                stdlib.resolve("wolin/gui/client/clipboard.kt").toString(),
                 stdlib.resolve("wolin/gui/client/controls.kt").toString(),
                 stdlib.resolve("wolin/gui/client/app_launch.kt").toString(),
                 stdlib.resolve("wolin/gui/client/app_catalog.kt").toString(),
@@ -367,6 +431,7 @@ class GuiClientCompileTest {
                 stdlib.resolve("wolin/gui/client/fmt.kt").toString(),
                 stdlib.resolve("wolin/gui/client/widget.kt").toString(),
                 stdlib.resolve("wolin/gui/client/iec_client.kt").toString(),
+                stdlib.resolve("wolin/gui/client/clipboard.kt").toString(),
                 stdlib.resolve("wolin/gui/client/controls.kt").toString(),
                 stdlib.resolve("wolin/gui/client/iec_dir.kt").toString(),
                 stdlib.resolve("wolin/gui/client/file_pick.kt").toString(),

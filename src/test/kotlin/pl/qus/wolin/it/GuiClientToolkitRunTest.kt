@@ -120,6 +120,7 @@ class GuiClientToolkitRunTest {
                 Path.of("stdlib/wolin/gui/client/app_catalog.kt").toString(),
                 Path.of("stdlib/wolin/gui/client/batch.kt").toString(),
                 Path.of("stdlib/wolin/gui/client/widget.kt").toString(),
+                Path.of("stdlib/wolin/gui/client/clipboard.kt").toString(),
                 Path.of("stdlib/wolin/gui/client/controls.kt").toString(),
                 src.toString(),
             ),

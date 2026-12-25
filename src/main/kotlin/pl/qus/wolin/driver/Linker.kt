@@ -54,6 +54,7 @@ class Linker(private val sdk: Sdk) {
         zpAvail: Int? = null,
         optLevel: String = "-O2",
         noStartFiles: Boolean = false,
+        extraLinkArgs: List<String> = emptyList(),
     ) {
         val map = output.resolveSibling(output.fileName.toString() + ".map")
         // The SDK linker is invoked with `-Tlink.ld`. A `link.ld` in a
@@ -70,6 +71,7 @@ class Linker(private val sdk: Sdk) {
             listOf(optLevel) + startArgs + ltoZpArgs(zpAvail) + llFiles.map { it.toString() } +
                 archives.map { it.toString() } +
                 rustMap.defsymArguments().map { "-Wl,$it" } +
+                extraLinkArgs +
                 scriptArgs +
                 listOf("-o", output.toString(), "-Wl,-Map=$map"),
             workDir,

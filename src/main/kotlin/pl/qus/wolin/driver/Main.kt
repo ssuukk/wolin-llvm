@@ -7,12 +7,17 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import pl.qus.wolin.ast.Ast
+import pl.qus.wolin.ast.Visibility
 import pl.qus.wolin.ir.IrBuilder
 import pl.qus.wolin.ir.ModuleEmitter
+import pl.qus.wolin.ir.WlibImport
 import pl.qus.wolin.sema.SemaException
+import pl.qus.wolin.sema.TypeKind
 import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.deleteRecursively
+import kotlin.io.path.readLines
 import kotlin.io.path.readText
+import kotlin.io.path.writeText
 import kotlin.system.exitProcess
 
 private const val USAGE = """
@@ -29,6 +34,9 @@ wolinc [options] <file.kt>...
       --os-gui-kernel     link with the no-KERNAL hires GUI OS microkernel map (${'$'}0801-${'$'}5CFF)
       --os-gui-proc       link a GUI OS process/server image (.wproc) at ${'$'}6000
       --os-gui-drv        link a 768-byte resident GUI mouse driver (WMD1) at ${'$'}5D00
+      --os-gui-lib <0..7> link an 8 KiB shared library (.wlib / WL1) at ${'$'}A000 for REU slot 0..7
+      --wlib-export <f>   restrict --os-gui-lib exports to functions/methods from <f> (repeatable)
+      --wlib <file>       import shared library exports (.wlib.exports) into a --os-gui-proc app
       --stack-interp      allocate string interpolation buffers on the soft stack
       --file-section <file>=<section>
                           place functions from <file> in <section> unless annotated
@@ -61,6 +69,12 @@ private data class Options(
     val osGuiProc: Boolean = false,
     /** Link a 768-byte resident GUI mouse driver (WMD1) at $5D00-$5FFF. */
     val osGuiDrv: Boolean = false,
+    /** Link an 8 KiB shared library (.wlib / WL1) at $A000 for REU slot 0..7. */
+    val osGuiLibSlot: Int? = null,
+    /** Optional source-file filter for --os-gui-lib exports (empty = all non-syscalls.kt files). */
+    val wlibExportFiles: List<String> = emptyList(),
+    /** Shared library `.exports` files imported by a `--os-gui-proc` app. */
+    val wlibFiles: List<Path> = emptyList(),
     /** Allocate string interpolation buffers on the soft stack instead of static .bss. */
     val stackInterp: Boolean = false,
     /** Custom linker script path. */
@@ -108,6 +122,9 @@ private fun parseArgs(args: List<String>): Options? {
     var osGuiKernel = false
     var osGuiProc = false
     var osGuiDrv = false
+    var osGuiLibSlot: Int? = null
+    val wlibExportFiles = mutableListOf<String>()
+    val wlibFiles = mutableListOf<Path>()
     var stackInterp = false
     var linkerScript: Path? = null
     var rustMap: Path? = null
@@ -128,6 +145,23 @@ private fun parseArgs(args: List<String>): Options? {
             "--os-gui-kernel" -> osGuiKernel = true
             "--os-gui-proc" -> osGuiProc = true
             "--os-gui-drv" -> osGuiDrv = true
+            "--os-gui-lib" -> {
+                if (i + 1 >= args.size) return null
+                i++
+                val slot = args[i].toIntOrNull() ?: return null
+                if (slot !in 0..7) return null
+                osGuiLibSlot = slot
+            }
+            "--wlib-export" -> {
+                if (i + 1 >= args.size) return null
+                i++
+                wlibExportFiles.add(args[i])
+            }
+            "--wlib" -> {
+                if (i + 1 >= args.size) return null
+                i++
+                wlibFiles.add(Path.of(args[i]))
+            }
             "--stack-interp" -> stackInterp = true
             "-T", "--linker-script" -> { if (i + 1 >= args.size) return null; i++; linkerScript = Path.of(args[i]) }
             "--rust-archive" -> {
@@ -154,7 +188,8 @@ private fun parseArgs(args: List<String>): Options? {
     return Options(
         inputs, output, debug, emitIr, sdk, target, keepIr, rustArchives, rustMap,
         hires, allRam, os, osGuiKernel, osGuiProc, osGuiDrv,
-        stackInterp || os || osGuiKernel || osGuiProc || osGuiDrv,
+        osGuiLibSlot, wlibExportFiles, wlibFiles,
+        stackInterp || os || osGuiKernel || osGuiProc || osGuiDrv || osGuiLibSlot != null,
         linkerScript,
         fileSections,
     )
@@ -191,13 +226,18 @@ private fun run(opts: Options): Int {
     val workDir = Files.createTempDirectory("wolinc")
     val profileCount = listOf(
         opts.hires, opts.allRam, opts.os,
-        opts.osGuiKernel, opts.osGuiProc, opts.osGuiDrv, opts.linkerScript != null,
+        opts.osGuiKernel, opts.osGuiProc, opts.osGuiDrv, opts.osGuiLibSlot != null,
+        opts.linkerScript != null,
     ).count { it }
     if (profileCount > 1) {
         System.err.println(
             "error: --hires, --all-ram, --os, " +
-                "--os-gui-kernel, --os-gui-proc, --os-gui-drv, and --linker-script are mutually exclusive"
+                "--os-gui-kernel, --os-gui-proc, --os-gui-drv, --os-gui-lib, and --linker-script are mutually exclusive"
         )
+        return 1
+    }
+    if (opts.wlibFiles.isNotEmpty() && !opts.osGuiProc) {
+        System.err.println("error: --wlib is only supported with --os-gui-proc")
         return 1
     }
     val llFiles = compileToPrgFile(
@@ -205,6 +245,7 @@ private fun run(opts: Options): Int {
         opts.hires, opts.allRam, opts.linkerScript, opts.os, opts.stackInterp,
         opts.osGuiKernel, opts.osGuiProc, opts.osGuiDrv,
         opts.fileSections,
+        opts.osGuiLibSlot, opts.wlibExportFiles, opts.wlibFiles,
     )
     if (llFiles == null) {
         workDir.deleteRecursively()
@@ -245,11 +286,36 @@ internal fun compileToPrgFile(
     osGuiProc: Boolean = false,
     osGuiDrv: Boolean = false,
     fileSections: Map<String, String> = emptyMap(),
+    osGuiLibSlot: Int? = null,
+    wlibExportFiles: List<String> = emptyList(),
+    wlibFiles: List<Path> = emptyList(),
 ): List<Path>? {
-    val optSize = osGuiKernel || osGuiProc || osGuiDrv
-    val compiled = compileFiles(inputs, stackInterp, optSize, fileSections) ?: return null
+    val wlibImports = try {
+        loadWlibImports(wlibFiles)
+    } catch (e: IllegalArgumentException) {
+        System.err.println("error: ${e.message}")
+        return null
+    } catch (e: IOException) {
+        System.err.println("error: cannot read wlib exports: ${e.message}")
+        return null
+    }
+    val optSize = osGuiKernel || osGuiProc || osGuiDrv || osGuiLibSlot != null
+    val compiledResult = compileFilesWithExports(
+        inputs, stackInterp, optSize, fileSections,
+        collectWlibExports = osGuiLibSlot != null,
+        wlibExportFiles = wlibExportFiles,
+        wlibImports = wlibImports,
+    ) ?: return null
+    val (compiled, exportedSymbols) = compiledResult
+    val wlibSpec = osGuiLibSlot?.let { slot ->
+        WlibEmitSpec(
+            slot = slot,
+            name8 = Mangler.fileStem(output.fileName.toString()),
+            exports = exportedSymbols,
+        )
+    }
     val llFiles = try {
-        writeIrFiles(compiled, workDir, osGuiDrv)
+        writeIrFiles(compiled, workDir, osGuiDrv, wlibSpec)
     } catch (e: IllegalStateException) {
         System.err.println("error: ${e.message}")
         return null
@@ -258,7 +324,7 @@ internal fun compileToPrgFile(
     val zpAvail = when {
         osGuiKernel -> 94
         osGuiProc -> 122
-        osGuiDrv -> 0
+        osGuiDrv || osGuiLibSlot != null -> 0
         else -> null
     }
     try {
@@ -350,13 +416,31 @@ internal fun compileToPrgFile(
             }
             script
         }
+        osGuiLibSlot != null -> {
+            val script = Path.of("stdlib/link/c64-gui-lib.ld")
+            if (!Files.exists(script)) {
+                System.err.println("error: GUI shared library linker script not found: $script")
+                return null
+            }
+            script
+        }
         else -> null
     }
-    val optLevel = if (osGuiKernel || osGuiProc || osGuiDrv) "-Oz" else "-O2"
+    val optLevel = if (osGuiKernel || osGuiProc || osGuiDrv || osGuiLibSlot != null) "-Oz" else "-O2"
+    val extraLinkArgs = buildList {
+        if (osGuiProc && wlibImports.isNotEmpty()) {
+            add("-Wl,--defsym=__wlib_enabled=1")
+        }
+        if (osGuiLibSlot != null) {
+            add("-fno-static-stack")
+            add("-freentrant")
+        }
+    }
     try {
         linker.link(
             llFiles, output, workDir, rustArchives, map, resolvedScript,
-            zpAvail, optLevel, noStartFiles = osGuiDrv,
+            zpAvail, optLevel, noStartFiles = osGuiDrv || osGuiLibSlot != null,
+            extraLinkArgs = extraLinkArgs,
         )
     } catch (e: IllegalStateException) {
         System.err.println(e.message)
@@ -364,6 +448,10 @@ internal fun compileToPrgFile(
     } catch (e: IOException) {
         System.err.println("error: cannot run ${sdk.clang}: ${e.message}")
         return null
+    }
+    if (wlibSpec != null) {
+        val exportsPath = output.resolveSibling(output.fileName.toString() + ".exports")
+        writeWlibExports(exportsPath, wlibSpec)
     }
     return llFiles
 }
@@ -380,7 +468,18 @@ private fun compileFiles(
     stackInterp: Boolean = false,
     optSize: Boolean = false,
     fileSections: Map<String, String> = emptyMap(),
-): List<CompiledFile>? {
+): List<CompiledFile>? =
+    compileFilesWithExports(inputs, stackInterp, optSize, fileSections)?.first
+
+private fun compileFilesWithExports(
+    inputs: List<Path>,
+    stackInterp: Boolean = false,
+    optSize: Boolean = false,
+    fileSections: Map<String, String> = emptyMap(),
+    collectWlibExports: Boolean = false,
+    wlibExportFiles: List<String> = emptyList(),
+    wlibImports: Map<String, WlibImport> = emptyMap(),
+): Pair<List<CompiledFile>, List<String>>? {
     val sources = mutableListOf<SourceFile>()
     for (input in inputs) {
         val source = try {
@@ -408,7 +507,80 @@ private fun compileFiles(
         )
         return null
     }
-    return emitFiles(program, stackInterp, optSize, fileSections)
+    val exports = if (collectWlibExports) collectWlibExportSymbols(program, wlibExportFiles) else emptyList()
+    val compiled = emitFiles(program, stackInterp, optSize, fileSections, wlibImports, reentrant = collectWlibExports) ?: return null
+    return compiled to exports
+}
+
+private fun collectWlibExportSymbols(program: Ast.Program, filterFiles: List<String>): List<String> {
+    val result = LinkedHashSet<String>()
+    for (scope in program.files) {
+        val include = if (filterFiles.isEmpty()) {
+            scope.fileName != "syscalls.kt"
+        } else {
+            filterFiles.any { f -> f == scope.fileName || Path.of(f).fileName.toString() == scope.fileName }
+        }
+        if (!include) continue
+        val prefix = scope.mangledPrefix
+        for (fn in scope.functions + scope.monomorphizedFunctions) {
+            if (fn.visibility == Visibility.PRIVATE) continue
+            if (fn.typeParams.isNotEmpty()) continue
+            if (fn.isInline || fn.isExternal || fn.fixedAddress != null || fn.isInterrupt || fn.isNaked) continue
+            if (fn.params.any { it.type.kind == TypeKind.FUNCTION && it.type.receiverType != null }) continue
+            result += Mangler.functionSymbol(prefix, fn)
+        }
+        for (impl in scope.impls) {
+            for (fn in impl.methods) {
+                if (fn.visibility == Visibility.PRIVATE) continue
+                if (fn.isInline || fn.isAbstract) continue
+                if (fn.params.any { it.type.kind == TypeKind.FUNCTION && it.type.receiverType != null }) continue
+                result += Mangler.methodSymbol(prefix, fn)
+            }
+        }
+    }
+    return result.toList()
+}
+
+private fun writeWlibExports(path: Path, spec: WlibEmitSpec) {
+    val sb = StringBuilder()
+    sb.appendLine("# Wolin OS shared library exports (${spec.name8.uppercase()})")
+    sb.appendLine("slot=${spec.slot}")
+    spec.exports.forEachIndexed { idx, sym ->
+        val addr = 0xA010 + idx * 3
+        sb.appendLine("$sym = 0x${addr.toString(16).uppercase()}")
+    }
+    path.writeText(sb.toString())
+}
+
+private fun loadWlibImports(files: List<Path>): Map<String, WlibImport> {
+    if (files.isEmpty()) return emptyMap()
+    val result = LinkedHashMap<String, WlibImport>()
+    for (path in files) {
+        var slot: Int? = null
+        for (rawLine in path.readLines()) {
+            val line = rawLine.trim()
+            if (line.isEmpty() || line.startsWith("#")) continue
+            if (line.startsWith("slot=")) {
+                slot = line.removePrefix("slot=").trim().toIntOrNull()
+                    ?: throw IllegalArgumentException("invalid slot in $path: $line")
+                require(slot in 0..7) { "wlib slot out of range in $path: $slot" }
+                continue
+            }
+            val eq = line.indexOf('=')
+            require(eq > 0) { "invalid wlib export line in $path: $line" }
+            val sym = line.substring(0, eq).trim()
+            val addrStr = line.substring(eq + 1).trim()
+            val addr = if (addrStr.startsWith("0x", ignoreCase = true)) {
+                addrStr.substring(2).toInt(16)
+            } else {
+                addrStr.toInt()
+            }
+            val s = slot ?: throw IllegalArgumentException("missing slot= header in $path")
+            val prev = result.put(sym, WlibImport(s, addr))
+            require(prev == null) { "duplicate wlib export symbol '$sym' (slot $s vs ${prev?.slot})" }
+        }
+    }
+    return result
 }
 
 private fun overlayIdForSection(section: String?): Int? {
@@ -444,10 +616,20 @@ private fun emitFiles(
     stackInterp: Boolean = false,
     optSize: Boolean = false,
     fileSections: Map<String, String> = emptyMap(),
+    wlibImports: Map<String, WlibImport> = emptyMap(),
+    reentrant: Boolean = false,
 ): List<CompiledFile>? {
     applyFileOverlayIds(program, fileSections)
     val compiled = mutableListOf<CompiledFile>()
-    val fnAttrs = if (optSize) listOf("optsize", "minsize") else emptyList()
+    val fnAttrs = buildList {
+        if (optSize) {
+            add("optsize")
+            add("minsize")
+        }
+        if (reentrant) {
+            add("\"target-features\"=\"-static-stack\"")
+        }
+    }
     for (scope in program.files) {
         val defaultSection = fileSections.entries.firstOrNull {
             it.key == scope.fileName ||
@@ -457,6 +639,7 @@ private fun emitFiles(
             b = pl.qus.wolin.ir.IrBuilder(fnAttrs),
             stackInterp = stackInterp,
             defaultSection = defaultSection,
+            wlibImports = wlibImports,
         )
         val moduleIr = moduleEmitter.emitFile(
             Ast.Program(
@@ -497,6 +680,7 @@ private fun writeIrFiles(
     compiled: List<CompiledFile>,
     dir: Path,
     osGuiDrv: Boolean = false,
+    wlibSpec: WlibEmitSpec? = null,
 ): List<Path> {
     val llFiles = mutableListOf<Path>()
     for (file in compiled) {
@@ -505,7 +689,7 @@ private fun writeIrFiles(
         llFiles.add(ll)
     }
     val driverLl = dir.resolve("driver.ll")
-    Files.writeString(driverLl, DriverModule(IrBuilder()).emit(compiled, osGuiDrv))
+    Files.writeString(driverLl, DriverModule(IrBuilder()).emit(compiled, osGuiDrv, wlibSpec))
     llFiles.add(driverLl)
     return llFiles
 }

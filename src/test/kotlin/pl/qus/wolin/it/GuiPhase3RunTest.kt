@@ -173,6 +173,7 @@ class GuiPhase3RunTest {
                 stdlib.resolve("wolin/gui/client/batch.kt").toString(),
                 stdlib.resolve("wolin/gui/client/fmt.kt").toString(),
                 stdlib.resolve("wolin/gui/client/widget.kt").toString(),
+                stdlib.resolve("wolin/gui/client/clipboard.kt").toString(),
                 stdlib.resolve("wolin/gui/client/controls.kt").toString(),
                 Path.of("examples/gui_os/app_tasks.kt").toString(),
             ),
@@ -184,6 +185,9 @@ class GuiPhase3RunTest {
         Path.of("examples/gui_os/sysfont.bin").readBytes().copyInto(reuImage, destinationOffset = 0x8000)
         packWprocPayload(srvPayload, reuImage, 5)
         procPayload.copyInto(reuImage, destinationOffset = (6 shl 16) + 0x6000)
+        // Pack app_tasks into Bank 9 (Wolin -> Launcher slot) AND Bank 11 (Tasks desktop icon)
+        // to exercise both system menu item 1 and desktop icon double-click in REU-only mode.
+        tasksPayload.copyInto(reuImage, destinationOffset = (9 shl 16) + 0x6000)
         tasksPayload.copyInto(reuImage, destinationOffset = (11 shl 16) + 0x6000)
         val reuFile = dir.resolve("gui_p3_reu.bin")
         reuFile.writeBytes(reuImage)
@@ -436,6 +440,7 @@ class GuiPhase3RunTest {
                 stdlib.resolve("wolin/gui/client/batch.kt").toString(),
                 stdlib.resolve("wolin/gui/client/fmt.kt").toString(),
                 stdlib.resolve("wolin/gui/client/widget.kt").toString(),
+                stdlib.resolve("wolin/gui/client/clipboard.kt").toString(),
                 stdlib.resolve("wolin/gui/client/controls.kt").toString(),
                 Path.of("examples/gui_os/app_tasks.kt").toString(),
             ),
@@ -447,6 +452,9 @@ class GuiPhase3RunTest {
         Path.of("examples/gui_os/sysfont.bin").readBytes().copyInto(reuImage, destinationOffset = 0x8000)
         packWprocPayload(srvPayload, reuImage, 5)
         procPayload.copyInto(reuImage, destinationOffset = (6 shl 16) + 0x6000)
+        // Pack app_tasks into Bank 9 (Wolin -> Launcher slot) AND Bank 11 (Tasks desktop icon)
+        // to exercise both system menu item 1 and desktop icon double-click in REU-only mode.
+        tasksPayload.copyInto(reuImage, destinationOffset = (9 shl 16) + 0x6000)
         tasksPayload.copyInto(reuImage, destinationOffset = (11 shl 16) + 0x6000)
         val reuFile = dir.resolve("gui_del_storm_reu.bin")
         reuFile.writeBytes(reuImage)
@@ -649,6 +657,7 @@ class GuiPhase3RunTest {
                 stdlib.resolve("wolin/gui/client/batch.kt").toString(),
                 stdlib.resolve("wolin/gui/client/fmt.kt").toString(),
                 stdlib.resolve("wolin/gui/client/widget.kt").toString(),
+                stdlib.resolve("wolin/gui/client/clipboard.kt").toString(),
                 stdlib.resolve("wolin/gui/client/controls.kt").toString(),
                 procSrc.toString(),
             ),
@@ -666,6 +675,7 @@ class GuiPhase3RunTest {
                 stdlib.resolve("wolin/gui/client/batch.kt").toString(),
                 stdlib.resolve("wolin/gui/client/fmt.kt").toString(),
                 stdlib.resolve("wolin/gui/client/widget.kt").toString(),
+                stdlib.resolve("wolin/gui/client/clipboard.kt").toString(),
                 stdlib.resolve("wolin/gui/client/controls.kt").toString(),
                 Path.of("examples/gui_os/app_tasks.kt").toString(),
             ),
@@ -677,6 +687,9 @@ class GuiPhase3RunTest {
         Path.of("examples/gui_os/sysfont.bin").readBytes().copyInto(reuImage, destinationOffset = 0x8000)
         packWprocPayload(srvPayload, reuImage, 5)
         procPayload.copyInto(reuImage, destinationOffset = (6 shl 16) + 0x6000)
+        // Pack app_tasks into Bank 9 (Wolin -> Launcher slot) AND Bank 11 (Tasks desktop icon)
+        // to exercise both system menu item 1 and desktop icon double-click in REU-only mode.
+        tasksPayload.copyInto(reuImage, destinationOffset = (9 shl 16) + 0x6000)
         tasksPayload.copyInto(reuImage, destinationOffset = (11 shl 16) + 0x6000)
         val reuFile = dir.resolve("gui_tasks_reu.bin")
         reuFile.writeBytes(reuImage)
@@ -716,8 +729,8 @@ class GuiPhase3RunTest {
                     kout[4] = ti.hi
 
                     // Open Wolin menu on 16px bar (x=16,y=6; 3 x 12px items -> 5 rows, padTop=2)
-                    // then pick "Task Info" (item 1 -> localY=14..25 -> y=30..41, click y=34).
-                    // Launches standalone app_tasks.wproc from REU Bank 11!
+                    // then pick "Launcher" (item 1 -> localY=14..25 -> y=30..41, click y=34).
+                    // Launches Bank 9 in REU-only mode!
                     inject(GuiEventType.MOUSE_DOWN, 16, 6, uword(0, GuiMod.LMB))
                     inject(GuiEventType.MOUSE_DOWN, 16, 34, uword(0, GuiMod.LMB))
                     var waited: ubyte = 0
@@ -864,7 +877,8 @@ class GuiPhase3RunTest {
                     stdlib.resolve("wolin/gui/client/batch.kt").toString(),
                 stdlib.resolve("wolin/gui/client/fmt.kt").toString(),
                     stdlib.resolve("wolin/gui/client/widget.kt").toString(),
-                    stdlib.resolve("wolin/gui/client/controls.kt").toString(),
+                    stdlib.resolve("wolin/gui/client/clipboard.kt").toString(),
+                stdlib.resolve("wolin/gui/client/controls.kt").toString(),
                     src.toString(),
                 ),
             )
@@ -1104,6 +1118,7 @@ class GuiPhase3RunTest {
                 stdlib.resolve("wolin/gui/client/batch.kt").toString(),
                 stdlib.resolve("wolin/gui/client/fmt.kt").toString(),
                 stdlib.resolve("wolin/gui/client/widget.kt").toString(),
+                stdlib.resolve("wolin/gui/client/clipboard.kt").toString(),
                 stdlib.resolve("wolin/gui/client/controls.kt").toString(),
                 appSrc.toString(),
             ),

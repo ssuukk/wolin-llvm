@@ -29,8 +29,9 @@ INCLUDE imag-regs.ld
 __proc_zp_start = 0x0080;
 __proc_zp_end = 0x00FA;
 __proc_header_start = 0x6000;
-__ovl_win_base = DEFINED(__ovl_win_base_param) ? __ovl_win_base_param : 0xB000;
-__ovl_win_size = 0xC000 - __ovl_win_base;
+__proc_ram_limit = DEFINED(__wlib_enabled) ? 0xA000 : 0xC000;
+__ovl_win_base = DEFINED(__ovl_win_base_param) ? __ovl_win_base_param : (DEFINED(__wlib_enabled) ? 0x9000 : 0xB000);
+__ovl_win_size = __proc_ram_limit - __ovl_win_base;
 
 MEMORY {
     zp         : ORIGIN = 0x0080, LENGTH = 0x007A
@@ -137,7 +138,7 @@ SECTIONS {
 
     ASSERT(__ovl_max_size == 0 || __noinit_end <= __ovl_win_base,
            "GUI process resident image overlaps overlay window")
-    ASSERT(__proc_mem_end <= 0xC000, "GUI process exceeds $BFFF")
+    ASSERT(__proc_mem_end <= __proc_ram_limit, "GUI process exceeds RAM limit ($BFFF, or $9FFF with --wlib)")
     ASSERT(__reu_ext_end <= 0xFF80, "GUI process REU extension exceeds $C000-$FF7F (16,256 B)")
 }
 

@@ -397,3 +397,104 @@ noinline fun iecOperationErrorText(status: ubyte): string {
     if (status == 3) return a"IEC interrupted"
     return a"IEC error"
 }
+
+// --- IEC bus device probing & cached presence bitmask ($02ED-$02F1) ---
+
+private noinline fun iecDevBit(device: ubyte): ubyte {
+    var b: ubyte = 1
+    var n: ubyte = device & 7
+    while (n > 0) {
+        b = b shl 1
+        n--
+    }
+    return b
+}
+
+// Probe a single IEC device number (8..30) using TALK + SECOND $6F turnaround
+// (channel-15 status read + UNTALK). After ATN is released, only the addressed
+// device pulls CLK low within 5 ms; absent devices fail with NOT_PRESENT
+// immediately, while present devices drain their status line cleanly to EOI.
+noinline fun iecProbeDevice(device: ubyte): bool {
+    if (device < GUI_IEC_DEV_MIN || device > GUI_IEC_DEV_MAX) return false
+    var ok: bool = false
+    withBatch {
+        val r: uword = guiIecOpRead(device, IEC_CLIENT_CMD_CHANNEL, 64)
+        val err: ubyte = r.hi ushr 4
+        ok = (err == IEC_STATUS_OK && r.lo > 0)
+    }
+    return ok
+}
+
+// Return true iff [device] (8..30) is marked present in the resident scan mask.
+noinline fun iecDevicePresent(device: ubyte): bool {
+    if (device < GUI_IEC_DEV_MIN || device > GUI_IEC_DEV_MAX) return false
+    return (guiIecDevMask[device ushr 3] & iecDevBit(device)) != 0
+}
+
+// Count present devices in the resident scan mask (8..30).
+noinline fun iecDeviceCount(): ubyte {
+    var count: ubyte = 0
+    var d: ubyte = GUI_IEC_DEV_MIN
+    while (d <= GUI_IEC_DEV_MAX) {
+        if (iecDevicePresent(d)) count++
+        d++
+    }
+    return count
+}
+
+// Return the [index]-th present device number in 8..30, or 0 if out of range.
+noinline fun iecDeviceAt(index: ubyte): ubyte {
+    var seen: ubyte = 0
+    var d: ubyte = GUI_IEC_DEV_MIN
+    while (d <= GUI_IEC_DEV_MAX) {
+        if (iecDevicePresent(d)) {
+            if (seen == index) return d
+            seen++
+        }
+        d++
+    }
+    return 0
+}
+
+// Step from [cur] to the next (up=true) or previous (up=false) present device
+// in 8..30 (wrapping around). Returns [cur] if no devices are marked present.
+noinline fun iecStepDevice(cur: ubyte, up: bool): ubyte {
+    var d: ubyte = if (cur < GUI_IEC_DEV_MIN || cur > GUI_IEC_DEV_MAX) GUI_IEC_DEV_MIN else cur
+    var steps: ubyte = 0
+    while (steps < 23) {
+        if (up) {
+            d = if (d >= GUI_IEC_DEV_MAX) GUI_IEC_DEV_MIN else d + 1
+        } else {
+            d = if (d <= GUI_IEC_DEV_MIN) GUI_IEC_DEV_MAX else d - 1
+        }
+        if (iecDevicePresent(d)) return d
+        steps++
+    }
+    return cur
+}
+
+// Scan IEC devices 8..30 and populate resident `guiIecDevMask` ($02ED-$02F0)
+// and `guiIecDevValid` ($02F1). Fast-exits in ~3 ms if no device pulls DATA on ATN.
+noinline fun iecScanDevices(): ubyte {
+    guiIecDevValid = 0
+    guiIecDevMask[0] = 0
+    guiIecDevMask[1] = 0
+    guiIecDevMask[2] = 0
+    guiIecDevMask[3] = 0
+    if (!guiIecOpProbe()) {
+        guiIecDevValid = 1
+        return 0
+    }
+    var count: ubyte = 0
+    var d: ubyte = GUI_IEC_DEV_MIN
+    while (d <= GUI_IEC_DEV_MAX) {
+        if (iecProbeDevice(d)) {
+            val byteIdx: ubyte = d ushr 3
+            guiIecDevMask[byteIdx] = guiIecDevMask[byteIdx] | iecDevBit(d)
+            count++
+        }
+        d++
+    }
+    guiIecDevValid = 1
+    return count
+}

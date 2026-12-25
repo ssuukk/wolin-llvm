@@ -188,6 +188,15 @@ volatile var guiClockSecond: ubyte^0x02ea
 volatile var guiClockValid: ubyte^0x02eb
 volatile var guiClockLock: ubyte^0x02ec
 
+// Resident IEC device presence bitmask ($02ED-$02F1), populated once per
+// session by `DEVSCAN` (or on demand via `iecScanDevices()` in `IECLIB`).
+// Bit `dev` (8..30) in `guiIecDevMask[dev ushr 3]` is set iff device `dev`
+// responded on the IEC bus (`TALK dev` + `SECOND $6F` turnaround + `UNTALK`).
+const val GUI_IEC_DEV_MIN: ubyte = 8
+const val GUI_IEC_DEV_MAX: ubyte = 30
+volatile var guiIecDevMask: ubyte[4]^0x02ed
+volatile var guiIecDevValid: ubyte^0x02f1
+
 inline fun guiClockTryLock(): bool {
     if (guiClockLock != 0) return false
     guiClockLock = 1
@@ -389,6 +398,14 @@ const val GUI_FILE_PICK_REQ_REU_OFF: uword = 0x7e00
 const val GUI_FILE_PICK_RES_REU_OFF: uword = 0x7e40
 const val GUI_FILE_PICK_BLOCK_SIZE: ubyte = 64
 
+// Shared REU Bank 0 OS-wide plain UTF-8 clipboard ($A000-$B00F).
+// Lives above the WMD1 mouse driver slot ($9D00-$9FFF) and persists across app exits.
+const val GUI_CLIP_REU_BANK: ubyte = 0
+const val GUI_CLIP_HDR_REU_OFF: uword = 0xa000
+const val GUI_CLIP_HDR_SIZE: uword = 16
+const val GUI_CLIP_DATA_REU_OFF: uword = 0xa010
+const val GUI_CLIP_MAX_LEN: uword = 4096
+
 // Multiplexed no-KERNAL IEC / Meatloaf syscall ($0960).
 //   opDevChan.lo = (GuiIecOp << 5) | (device & 0x1F)
 //   opDevChan.hi = channel (0..15) or priority (for EXEC)
@@ -465,6 +482,10 @@ inline fun guiInputLoadMouse(len: uword): bool {
 inline fun guiInputGetMouseInfo(): bool {
     return sysGuiInputCtrl(0, GuiInputOp.GET_MOUSE_INFO)
 }
+
+// Shared library (.wlib) demand-paging trampoline dispatcher ($0966).
+// Invoked by compiler-emitted 6-byte `--wlib` stubs (`jsr $0966; .byte slot; .word vecAddr`).
+// Preserves A, X, Y, P, and ALL __rc0..__rc31 across slot switch + return.
 
 // --- UTF-8 / Unicode key event helpers ---
 

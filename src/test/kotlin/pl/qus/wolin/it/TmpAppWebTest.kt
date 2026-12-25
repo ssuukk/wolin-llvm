@@ -26,6 +26,7 @@ class TmpAppWebTest {
             stdlib.resolve("wolin/gui/client/fmt.kt").toString(),
             stdlib.resolve("wolin/gui/client/iec_client.kt").toString(),
             stdlib.resolve("wolin/gui/client/widget.kt").toString(),
+            stdlib.resolve("wolin/gui/client/clipboard.kt").toString(),
             stdlib.resolve("wolin/gui/client/controls.kt").toString(),
             stdlib.resolve("wolin/gui/client/web_url.kt").toString(),
             stdlib.resolve("wolin/gui/client/web_doc.kt").toString(),

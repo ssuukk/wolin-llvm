@@ -483,10 +483,75 @@ private noinline fun redraw() {
     }
 }
 
-private const val CALC_MENU: MenuEntry[3] = [
+private noinline fun copyDisplayToClip() {
+    val dlen: ubyte = formatDisplay()
+    if (dlen > 0 && !divError) {
+        guiClipWriteBytes(dispBuf, dlen.toUword())
+    }
+}
+
+private noinline fun pasteFromClip(): bool {
+    var clipTmp: ubyte[24]
+    val n: ubyte = guiClipReadBytes(clipTmp, 23, true)
+    if (n == 0) return false
+    var i: ubyte = 0
+    while (i < n && clipTmp[i] == a' ') i++
+    if (i >= n) return false
+    var neg: bool = false
+    if (clipTmp[i] == a'-') {
+        neg = true
+        i++
+    } else if (clipTmp[i] == a'+') {
+        i++
+    }
+    var gotDigit: bool = false
+    var hadDot: bool = false
+    var outLen: ubyte = 0
+    var tmpIn: ubyte[14]
+    while (i < n && outLen < 11) {
+        val c: ubyte = clipTmp[i]
+        if (c >= a'0' && c <= a'9') {
+            tmpIn[outLen] = c
+            outLen++
+            gotDigit = true
+        } else if ((c == a'.' || c == a',') && !hadDot) {
+            if (outLen == 0) {
+                tmpIn[0] = a'0'
+                outLen = 1
+            }
+            if (outLen < 11) {
+                tmpIn[outLen] = a'.'
+                outLen++
+                hadDot = true
+            }
+        } else {
+            break
+        }
+        i++
+    }
+    if (!gotDigit) return false
+    if (divError) clearAll()
+    resetInput()
+    var k: ubyte = 0
+    while (k < outLen) {
+        inputBuf[k] = tmpIn[k]
+        k++
+    }
+    inputBuf[outLen] = 0
+    inputLen = outLen
+    inputNeg = neg
+    inputHasDot = hadDot
+    hasInput = true
+    return true
+}
+
+private const val CALC_MENU: MenuEntry[6] = [
     [0, a"Calc"],
     [1, a"Clear"],
-    [2, a"Close"]
+    [2, a"Close"],
+    [0, a"Edit"],
+    [10, a"Copy"],
+    [11, a"Paste"]
 ]
 
 fun main() {
@@ -496,7 +561,7 @@ fun main() {
         lead = GuiColor.BLACK, bg = GuiColor.LIGHT_GRAY,
         chromeLead = GuiColor.WHITE, chromeBg = GuiColor.DARK_GRAY
     )
-    win.menuBarTable(CALC_MENU, 3)
+    win.menuBarTable(CALC_MENU, 6)
     redraw()
 
     win.eventLoop {
@@ -504,6 +569,10 @@ fun main() {
         if (isMenu(1)) {
             clearAll()
             dirty = true
+        } else if (isMenu(10)) {
+            copyDisplayToClip()
+        } else if (isMenu(11)) {
+            dirty = pasteFromClip()
         } else if (isMenu(2) || isClose()) {
             win.close()
         } else if (isMouseDown()) {
@@ -519,26 +588,32 @@ fun main() {
                 }
             }
         } else if (isKeyDown()) {
-            val ch: ubyte = keyChar()
-            if (ch >= a'0' && ch <= a'9') {
-                pushDigit(ch - a'0')
-                dirty = true
-            } else if (ch == a'.' || ch == a',') {
-                pushDot(); dirty = true
-            } else if (ch == a'+') {
-                setOp(OP_ADD); dirty = true
-            } else if (ch == a'-') {
-                setOp(OP_SUB); dirty = true
-            } else if (ch == a'*') {
-                setOp(OP_MUL); dirty = true
-            } else if (ch == a'/') {
-                setOp(OP_DIV); dirty = true
-            } else if (ch == a'=' || ch == GuiKey.RETURN) {
-                pressEquals(); dirty = true
-            } else if (ch == GuiKey.BACKSPACE) {
-                backspace(); dirty = true
-            } else if (ch == a'c' || ch == a'C' || ch == GuiKey.ESC) {
-                clearAll(); dirty = true
+            val ctrl: ubyte = guiCtrlKeyLower(this)
+            if (ctrl != 0) {
+                if (ctrl == a'c') copyDisplayToClip()
+                else if (ctrl == a'v') dirty = pasteFromClip()
+            } else {
+                val ch: ubyte = keyChar()
+                if (ch >= a'0' && ch <= a'9') {
+                    pushDigit(ch - a'0')
+                    dirty = true
+                } else if (ch == a'.' || ch == a',') {
+                    pushDot(); dirty = true
+                } else if (ch == a'+') {
+                    setOp(OP_ADD); dirty = true
+                } else if (ch == a'-') {
+                    setOp(OP_SUB); dirty = true
+                } else if (ch == a'*') {
+                    setOp(OP_MUL); dirty = true
+                } else if (ch == a'/') {
+                    setOp(OP_DIV); dirty = true
+                } else if (ch == a'=' || ch == GuiKey.RETURN) {
+                    pressEquals(); dirty = true
+                } else if (ch == GuiKey.BACKSPACE) {
+                    backspace(); dirty = true
+                } else if (ch == a'c' || ch == a'C' || ch == GuiKey.ESC) {
+                    clearAll(); dirty = true
+                }
             }
         }
         if (dirty && win.running) redraw()

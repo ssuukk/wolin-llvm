@@ -70,10 +70,14 @@ import pl.qus.wolin.sema.zeroFor as zeroConstFor
  * Float and string constants that the [ExprEmitter] registers while the functions
  * are emitted join the same global section.
  */
+/** Imported shared library export entry (slot 0..7, vector address $A010 + k*3). */
+data class WlibImport(val slot: Int, val addr: Int)
+
 class ModuleEmitter(
     private val b: IrBuilder = IrBuilder(),
     private val stackInterp: Boolean = false,
     private val defaultSection: String? = null,
+    private val wlibImports: Map<String, WlibImport> = emptyMap(),
 ) {
 
     /** The name of the file's init function, set by [emitFile]. */
@@ -172,9 +176,15 @@ class ModuleEmitter(
                 emitOverlayFunction(fn, overlay, params, program, mangledPrefix, stmt)
                 continue
             }
+            val fnSym = Mangler.functionSymbol(mangledPrefix, fn)
+            val wlibImp = if (!fn.isInline && !fn.isInterrupt && !fn.isNaked) wlibImports[fnSym] else null
+            if (wlibImp != null) {
+                emitWlibTrampoline(fnSym, TypeMapper.irReturn(fn.retType ?: Types.unit), params, wlibImp)
+                continue
+            }
             val attributes = functionAttributes(fn)
             b.startFunction(
-                Mangler.functionSymbol(mangledPrefix, fn),
+                fnSym,
                 TypeMapper.irReturn(fn.retType ?: Types.unit),
                 params,
                 attributes = attributes,
@@ -224,8 +234,14 @@ class ModuleEmitter(
                     b.endFunction()
                     continue
                 }
+                val methSym = Mangler.methodSymbol(mangledPrefix, fn)
+                val wlibImp = if (!fn.isInline) wlibImports[methSym] else null
+                if (wlibImp != null) {
+                    emitWlibTrampoline(methSym, retTy, params, wlibImp)
+                    continue
+                }
                 b.startFunction(
-                    Mangler.methodSymbol(mangledPrefix, fn),
+                    methSym,
                     retTy,
                     params,
                     attributes = functionAttributes(fn),
@@ -682,6 +698,29 @@ class ModuleEmitter(
         }
         b.callVoid("wolin.gui.overlay.procOvlLeave\$u8", listOf(prev))
         b.ret(result)
+        b.endFunction()
+    }
+
+    /**
+     * Emits a 6-byte resident naked trampoline stub for a function or method
+     * exported by a `.wlib` shared library: calls the kernel's zero-spill
+     * dispatcher at `$0966` with inline `.byte slot; .word vecAddr`. All
+     * arguments (`A`, `X`, `Y`, `__rc0..__rc31`, soft stack) pass straight
+     * through with zero prologue/epilogue or spill overhead. Uncalled stubs
+     * are dead-stripped by LTO.
+     */
+    private fun emitWlibTrampoline(
+        symbol: String,
+        retTy: IrType,
+        params: List<IrValue>,
+        imp: WlibImport,
+    ) {
+        b.startFunction(symbol, retTy, params, attributes = listOf("naked", "noinline"))
+        b.instr(
+            IrType.Void,
+            "call void asm sideeffect \"jsr 2406\\0A.byte ${imp.slot}\\0A.word ${imp.addr}\", \"\"()",
+        )
+        b.unreachable()
         b.endFunction()
     }
 

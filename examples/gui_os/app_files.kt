@@ -16,18 +16,14 @@ import wolin.gui.*
 import wolin.os.*
 
 private const val PAL_WHITE: ubyte = 0x01 // BLACK on WHITE
-private const val VIEW_ROOT: ubyte = 0
-private const val VIEW_APPS: ubyte = 1
-private const val VIEW_REU: ubyte = 2
-private const val VIEW_IEC: ubyte = 3
 
 private const val WIN_W_PX: uword = 232
-private const val WIN_H_ROWS: ubyte = 18
+private const val WIN_H_ROWS: ubyte = 20
 private const val STATUS_Y: ubyte = ((WIN_H_ROWS - 2) * 8 - 13).toUbyte()
 private const val VISIBLE_ROWS: ubyte = 7
 private const val ROW_H: ubyte = 12
 private const val LIST_X: uword = 1
-private const val LIST_Y: ubyte = 18
+private const val LIST_Y: ubyte = 34
 private const val LIST_W: uword = 219
 private const val SUB_COL_X: uword = 158
 private const val PATH_MAX: ubyte = 63
@@ -40,24 +36,29 @@ enum FilesMenuId : ubyte {
     OPEN = 1,
     PARENT = 2,
     REFRESH = 4,
+    RESCAN = 5,
     CLOSE = 3,
-    VOLUMES = 10,
-    IEC_DRIVE = 13,
+    ROOT = 10,
     ENTER_PATH = 14,
-    APPS = 11,
-    REU_RAM = 12
+    CAST = 11,
+    MDNS = 12,
+    CUT = 20,
+    COPY = 21,
+    PASTE = 22,
+    SELECT_ALL = 23
 }
 
 // --- App state ---
 
 var win = GuiWindow()
-var scrollBar = ScrollBar(x = 222, y = 15, h = 100, total = 4, visible = VISIBLE_ROWS, scrollPos = 0)
+var scrollBar = ScrollBar(x = 222, y = 32, h = 98, total = 0, visible = VISIBLE_ROWS, scrollPos = 0)
 var sb = StatusBar(x = 1, y = STATUS_Y, w = WIN_W_PX - 2, maxChars = 34)
 
-@section(".bss") var currentView: ubyte = 0
 @section(".bss") var bootDevice: ubyte = 0
 @section(".bss") var iecDevice: ubyte = 0
 @section(".bss") var iecDepth: ubyte = 0
+@section(".bss") var iecInUrl: bool = false
+@section(".bss") var iecRootLen: ubyte = 0
 @section(".bss") var totalRows: ubyte = 0
 @section(".bss") var selected: ubyte = 0
 
@@ -68,8 +69,7 @@ var sb = StatusBar(x = 1, y = STATUS_Y, w = WIN_W_PX - 2, maxChars = 34)
 // Inline manual Path / URL editor state
 @section(".bss") var editingPath: bool = false
 @section(".bss") var editBuf: ubyte[64]
-@section(".bss") var editLen: ubyte = 0
-@section(".bss") var editPos: ubyte = 0
+var editLine = GuiLineState(maxLen = PATH_MAX)
 
 // Temporary row render buffers
 @section(".bss") var customStatus: bool = false
@@ -83,35 +83,27 @@ private noinline fun setPathStr(s: string) {
 }
 
 private noinline fun setIecRootPath() {
-    var p: ubyte = guiBufAppendDec(pathBuf, 0, iecDevice.toUword(), PATH_MAX)
-    p = guiBufAppendStr(pathBuf, p, a":/", PATH_MAX)
-    pathLen = p
+    setPathStr(a"/")
 }
 
-private noinline fun refreshDefaultStatus() {
+@section(".ovl2") private noinline fun refreshDefaultStatus() {
     customStatus = false
-    if (currentView == VIEW_IEC) {
-        // If a long filename is selected, show its full name in the status bar.
-        if (selected > 0) {
-            val idx: ubyte = selected - 1
-            if (idx < iecDirCount && iecEntryNameLen(idx) > NAME_VIS_CHARS) {
-                val n: ubyte = iecEntryNameToAscii(idx, rowDispBuf, 44)
-                sb.setTextBytes(rowDispBuf, n)
-                return
-            }
+    // If a long filename is selected, show its full name in the status bar.
+    if (selected > 0) {
+        val idx: ubyte = selected - 1
+        if (idx < iecDirCount && iecEntryNameLen(idx) > NAME_VIS_CHARS) {
+            val n: ubyte = iecEntryNameToAscii(idx, rowDispBuf, 44)
+            sb.setTextBytes(rowDispBuf, n)
+            return
         }
-        sb.clear()
-        sb.appendDec(iecDirTotalSeen)
-        sb.appendText(a" files")
-        if (iecDirHasFreeBlocks) {
-            sb.appendText(a"  ")
-            sb.appendDec(iecDirFreeBlocks)
-            sb.appendText(a" free")
-        }
-    } else {
-        sb.clear()
-        sb.appendDec(totalRows.toUword())
-        sb.appendText(a" items")
+    }
+    sb.clear()
+    sb.appendDec(iecDirTotalSeen)
+    sb.appendText(a" files")
+    if (iecDirHasFreeBlocks) {
+        sb.appendText(a"  ")
+        sb.appendDec(iecDirFreeBlocks)
+        sb.appendText(a" free")
     }
 }
 
@@ -139,28 +131,58 @@ private noinline fun syncSelectionAndScroll() {
 
 // --- View loaders ---
 
-private noinline fun loadVirtualView(view: ubyte) {
-    editingPath = false
-    currentView = view
-    selected = 0
-    scrollBar.scrollPos = 0
-    if (view == VIEW_ROOT) {
-        setPathStr(a"/")
-        totalRows = 3
-    } else if (view == VIEW_APPS) {
-        setPathStr(a"/Apps")
-        totalRows = 1 + GUI_APP_COUNT
-    } else {
-        setPathStr(a"/REU")
-        totalRows = 4
+@section(".ovl2") private noinline fun syncAttachedDevice() {
+    if (guiIecDevValid == 0) {
+        iecScanDevices()
     }
-    syncSelectionAndScroll()
-    refreshDefaultStatus()
+    if (iecDeviceCount() == 0) {
+        iecDevice = 0
+        return
+    }
+    if (!iecDevicePresent(iecDevice)) {
+        iecDevice = if (iecDevicePresent(bootDevice)) bootDevice else iecDeviceAt(0)
+    }
 }
 
-private noinline fun reloadIecDir() {
+@section(".ovl2") private noinline fun openCurrentAttachedDrive() {
+    syncAttachedDevice()
+    if (iecDevice == 0) {
+        totalRows = 0
+        syncSelectionAndScroll()
+        setIecRootPath()
+        sb.setText(a"No IEC drives attached")
+        customStatus = true
+        redraw()
+        return
+    }
+    openIecDrive(iecDevice)
+    redraw()
+}
+
+@section(".ovl2") private noinline fun stepAttachedDrive(up: bool) {
+    syncAttachedDevice()
+    if (iecDevice == 0) {
+        sb.setText(a"No IEC drives attached")
+        customStatus = true
+        redraw()
+        return
+    }
+    val next: ubyte = iecStepDevice(iecDevice, up)
+    iecDevice = next
+    openIecDrive(iecDevice)
+    redraw()
+}
+
+@section(".ovl2") private noinline fun reloadIecDir() {
     editingPath = false
-    currentView = VIEW_IEC
+    if (iecDevice == 0) {
+        totalRows = 0
+        syncSelectionAndScroll()
+        sb.setText(a"No IEC drives attached")
+        customStatus = true
+        redraw()
+        return
+    }
     sb.setText(a"Reading directory...")
     customStatus = true
     redraw()
@@ -179,42 +201,71 @@ private noinline fun reloadIecDir() {
     }
 }
 
-private noinline fun openIecDrive(dev: ubyte) {
+@section(".ovl2") private noinline fun openIecDrive(dev: ubyte) {
     iecDevice = dev
     iecDepth = 0
     iecUtf8ProbedDev = 0
+    if (iecInUrl) {
+        editBuf[0] = a'/'
+        editBuf[1] = 0
+        iecCdAsciiPath(dev, editBuf, 1)
+        iecInUrl = false
+    }
     setIecRootPath()
+    iecRootLen = pathLen
     reloadIecDir()
+}
+
+@section(".ovl2") private noinline fun openIecUrl(url: string) {
+    syncAttachedDevice()
+    if (iecDevice == 0) {
+        sb.setText(a"No IEC drives attached")
+        customStatus = true
+        redraw()
+        return
+    }
+    iecDepth = 0
+    iecInUrl = true
+    iecUtf8ProbedDev = 0
+    val ulen: ubyte = guiBufSetStr(editBuf, url, PATH_MAX)
+    iecCdAsciiPath(iecDevice, editBuf, ulen)
+    pathLen = guiBufSetStr(pathBuf, url, PATH_MAX)
+    iecRootLen = pathLen
+    reloadIecDir()
+    redraw()
 }
 
 // --- Drawing helpers (noinline to keep redraw() compact) ---
 
+// Packed 7x7 icon line segments: [x0, y0, x1, y1] (pixel-identical to original drawRowIcon).
+private const val ICON_SEG_OFF: ubyte[4] = [0, 24, 44, 64]
+private const val ICON_SEG_CNT: ubyte[4] = [6, 5, 5, 5]
+private const val ICON_SEGS: ubyte[84] = [
+    // VOLUME (kind 1 -> idx 0): 6 segments (last is 1px dot at +4,+4)
+    0, 0, 6, 0,  0, 6, 6, 6,  0, 0, 0, 6,  6, 0, 6, 6,  2, 2, 4, 2,  4, 4, 4, 4,
+    // FOLDER (kind 2 -> idx 1): 5 segments
+    0, 0, 3, 0,  0, 1, 6, 1,  0, 6, 6, 6,  0, 0, 0, 6,  6, 1, 6, 6,
+    // APP    (kind 3 -> idx 2): 5 segments
+    1, 0, 5, 0,  1, 6, 5, 6,  1, 0, 1, 6,  5, 0, 5, 6,  2, 2, 4, 2,
+    // FILE   (kind 4 -> idx 3): 5 segments
+    1, 0, 4, 0,  1, 6, 5, 6,  1, 0, 1, 6,  5, 2, 5, 6,  4, 0, 5, 1
+]
+
 private noinline fun drawRowIcon(var b: DrawBatch^, x: uword, y: ubyte, kind: ubyte, mode: ubyte) {
-    if (kind == ListIcon.VOLUME) {
-        b.line(x, y, x + 6, y, mode)
-        b.line(x, y + 6, x + 6, y + 6, mode)
-        b.line(x, y, x, y + 6, mode)
-        b.line(x + 6, y, x + 6, y + 6, mode)
-        b.line(x + 2, y + 2, x + 4, y + 2, mode)
-        b.fillRect(x + 4, y + 4, 1, 1, mode)
-    } else if (kind == ListIcon.FOLDER) {
-        b.line(x, y, x + 3, y, mode)
-        b.line(x, y + 1, x + 6, y + 1, mode)
-        b.line(x, y + 6, x + 6, y + 6, mode)
-        b.line(x, y, x, y + 6, mode)
-        b.line(x + 6, y + 1, x + 6, y + 6, mode)
-    } else if (kind == ListIcon.APP) {
-        b.line(x + 1, y, x + 5, y, mode)
-        b.line(x + 1, y + 6, x + 5, y + 6, mode)
-        b.line(x + 1, y, x + 1, y + 6, mode)
-        b.line(x + 5, y, x + 5, y + 6, mode)
-        b.line(x + 2, y + 2, x + 4, y + 2, mode)
-    } else if (kind == ICON_FILE) {
-        b.line(x + 1, y, x + 4, y, mode)
-        b.line(x + 1, y + 6, x + 5, y + 6, mode)
-        b.line(x + 1, y, x + 1, y + 6, mode)
-        b.line(x + 5, y + 2, x + 5, y + 6, mode)
-        b.line(x + 4, y, x + 5, y + 1, mode)
+    if (kind == 0 || kind > 4) return
+    val idx: ubyte = kind - 1
+    var off: ubyte = ICON_SEG_OFF[idx]
+    var n: ubyte = ICON_SEG_CNT[idx]
+    while (n > 0) {
+        b.line(
+            x + ICON_SEGS[off].toUword(),
+            y + ICON_SEGS[off + 1],
+            x + ICON_SEGS[off + 2].toUword(),
+            y + ICON_SEGS[off + 3],
+            mode
+        )
+        off = off + 4
+        n--
     }
 }
 
@@ -223,12 +274,15 @@ private noinline fun drawTopPathBar(var b: DrawBatch^) {
     if (editingPath) {
         b.box(2, 1, WIN_W_PX - 4, 13, GuiBoxStyle.SUNKEN)
         var start: ubyte = 0
-        if (editPos > PATH_VIS_CHARS) {
-            start = editPos - PATH_VIS_CHARS
+        if (editLine.pos > PATH_VIS_CHARS) {
+            start = editLine.pos - PATH_VIS_CHARS
         }
-        var visLen: ubyte = editLen - start
+        var visLen: ubyte = editLine.len - start
         if (visLen > PATH_VIS_CHARS) visLen = PATH_VIS_CHARS
-        b.textWithCursorSlice(5, 4, editBuf, start, visLen, editPos, FontStyle.NORMAL)
+        guiDrawEditableSlice(
+            b, 5, 4, WIN_W_PX - 4,
+            editBuf, start, visLen, editLine.pos, editLine.mark, true
+        )
     } else {
         // Left "[<]" Up button
         b.box(2, 1, 15, 13, GuiBoxStyle.RAISED)
@@ -242,52 +296,26 @@ private noinline fun drawTopPathBar(var b: DrawBatch^) {
         }
         b.textBytes(22, 4, pathBuf, start, len, FontStyle.NORMAL)
     }
-}
-
-private noinline fun drawVirtualRow(var b: DrawBatch^, rowIdx: ubyte, ry: ubyte, sel: bool) {
-    val textSt: ubyte = if (sel) FontStyle.INVERT else FontStyle.NORMAL
-    val iconMode: ubyte = if (sel) GuiDrawMode.CLEAR else GuiDrawMode.SET
-    var name: string = a""
-    var sub: string = a""
-    var icon: ubyte = ListIcon.APP
-    if (currentView == VIEW_ROOT) {
-        if (rowIdx == 0) {
-            drawRowIcon(b, LIST_X + 6, ry + 2, ListIcon.VOLUME, iconMode)
-            var p: ubyte = guiBufSetStr(rowDispBuf, a"Drive ", 16)
-            p = guiBufAppendDec(rowDispBuf, p, bootDevice.toUword(), 16)
-            b.textBytes(LIST_X + 17, ry + 2, rowDispBuf, 0, p, textSt)
-            b.text(LIST_X + SUB_COL_X, ry + 2, a"-- IEC", textSt)
-            return
-        } else if (rowIdx == 1) {
-            name = a"Apps"; sub = a"-- Folder"; icon = ListIcon.FOLDER
-        } else {
-            name = a"REU RAM"; sub = a"-- Volume"; icon = ListIcon.VOLUME
-        }
-    } else if (currentView == VIEW_APPS) {
-        if (rowIdx == 0) {
-            name = a".."; sub = a"-- Parent"; icon = ListIcon.FOLDER
-        } else {
-            val appIdx: ubyte = rowIdx - 1
-            if (appIdx < GUI_APP_COUNT) {
-                name = GUI_APPS[appIdx].label
-                sub = if (GUI_APPS[appIdx].system != 0) a"-- System" else a"-- App"
-                icon = ListIcon.APP
-            }
-        }
+    // Device selector row (y = 16..31), matching PICKER's Dev: [08] [-] [+] bar
+    b.text(4, 20, a"Dev:", FontStyle.BOLD)
+    b.box(28, 17, 18, 13, GuiBoxStyle.SUNKEN)
+    if (iecDevice >= GUI_IEC_DEV_MIN && iecDevice <= GUI_IEC_DEV_MAX) {
+        var t: ubyte = iecDevice
+        var tens: ubyte = 0
+        while (t >= 10) { t = t - 10; tens++ }
+        rowSubBuf[0] = a'0' + tens
+        rowSubBuf[1] = a'0' + t
+        rowSubBuf[2] = 0
+        b.textBytes(32, 20, rowSubBuf, 0, 2, FontStyle.NORMAL)
     } else {
-        if (rowIdx == 0) {
-            name = a".."; sub = a"-- Parent"; icon = ListIcon.FOLDER
-        } else if (rowIdx == 1) {
-            name = a"System Font"; sub = a"WFN1 UTF8"; icon = ListIcon.APP
-        } else if (rowIdx == 2) {
-            name = a"GUI Server"; sub = a"Bank 5"; icon = ListIcon.APP
-        } else {
-            name = a"Process RAM"; sub = a"Banks 6+"; icon = ListIcon.VOLUME
-        }
+        b.text(32, 20, a"--", FontStyle.NORMAL)
     }
-    drawRowIcon(b, LIST_X + 6, ry + 2, icon, iconMode)
-    b.text(LIST_X + 17, ry + 2, name, textSt)
-    b.text(LIST_X + SUB_COL_X, ry + 2, sub, textSt)
+    b.box(48, 17, 13, 13, GuiBoxStyle.RAISED)
+    b.text(53, 20, a"-", FontStyle.BOLD)
+    b.box(62, 17, 13, 13, GuiBoxStyle.RAISED)
+    b.text(67, 20, a"+", FontStyle.BOLD)
+    b.text(82, 20, a"Dev F3/F5", FontStyle.NORMAL)
+    b.line(1, 31, WIN_W_PX - 2, 31, GuiDrawMode.SET)
 }
 
 private noinline fun drawIecRow(var b: DrawBatch^, rowIdx: ubyte, ry: ubyte, sel: bool) {
@@ -340,12 +368,6 @@ private noinline fun drawIecRow(var b: DrawBatch^, rowIdx: ubyte, ry: ubyte, sel
 }
 
 private noinline fun redraw() {
-    var totalKb: uword = 0
-    var freeBanks: uword = 0
-    if (currentView == VIEW_REU) {
-        totalKb = sysGuiMemInfo(0) shl 6
-        freeBanks = sysGuiMemInfo(2)
-    }
     win.draw {
         clear(win.fgBg)
         drawTopPathBar(this)
@@ -358,95 +380,77 @@ private noinline fun redraw() {
             if (sel) {
                 fillRect(LIST_X + 2, ry, LIST_W - 4, ROW_H - 1, GuiDrawMode.SET)
             }
-            if (currentView == VIEW_IEC) {
-                drawIecRow(this, rowIdx, ry, sel)
-            } else {
-                drawVirtualRow(this, rowIdx, ry, sel)
-            }
+            drawIecRow(this, rowIdx, ry, sel)
             vis++
         }
         scrollBar.draw(this)
-        if (currentView == VIEW_REU) {
-            text(12, 74, a"Total REU: $totalKb KB  Free banks: $freeBanks")
-        }
         sb.draw(this)
     }
 }
 
 // --- Path & Directory Navigation ---
 
-private noinline fun goParent() {
+@section(".ovl2") private noinline fun goParent() {
     editingPath = false
-    if (currentView == VIEW_ROOT) return
-    if (currentView == VIEW_APPS || currentView == VIEW_REU) {
-        loadVirtualView(VIEW_ROOT)
-        redraw()
-        return
-    }
-    // VIEW_IEC: ascend via CD<- if inside a subdirectory/image/URL, else return to "/".
+    if (iecDevice == 0) return
+    iecCdParent(iecDevice)
     if (iecDepth > 0) {
-        iecCdParent(iecDevice)
         iecDepth--
         // Trim last path segment from displayed path if possible.
         var lastSlash: ubyte = 0xff
         for (i: ubyte in 0 until pathLen) {
             if (pathBuf[i] == a'/') lastSlash = i
         }
-        if (iecDepth == 0 || lastSlash == 0xff || lastSlash < 2) {
+        if (iecDepth == 0) {
+            if (iecInUrl && iecRootLen > 0 && iecRootLen <= PATH_MAX) {
+                pathLen = iecRootLen
+                pathBuf[pathLen] = 0
+            } else {
+                setIecRootPath()
+            }
+        } else if (lastSlash == 0xff || lastSlash < 1) {
             setIecRootPath()
         } else {
             pathLen = lastSlash
             pathBuf[pathLen] = 0
         }
-        reloadIecDir()
-        redraw()
     } else {
-        loadVirtualView(VIEW_ROOT)
-        redraw()
+        iecInUrl = false
+        setIecRootPath()
     }
+    reloadIecDir()
+    redraw()
 }
 
-private noinline fun enterEditPath() {
+@section(".ovl2") private noinline fun enterEditPath() {
     var i: ubyte = 0
     while (i < pathLen && i < PATH_MAX) {
         editBuf[i] = pathBuf[i]
         i++
     }
     editBuf[i] = 0
-    editLen = i
-    editPos = i
+    editLine.len = i
+    editLine.pos = i
+    editLine.mark = GUI_NO_MARK
+    editLine.dragging = false
+    editLine.maxLen = PATH_MAX
     editingPath = true
     sb.setText(a"Enter path/URL, Return=Go, Esc=Cancel")
     customStatus = true
     redraw()
 }
 
-private fun matchIgnoreCase(buf: ubyte[], len: ubyte, target: string): bool {
-    var i: ubyte = 0
-    while (i < len) {
-        val t: ubyte = target[i]
-        if (t == 0) return false
-        var c: ubyte = buf[i]
-        if (c >= a'A' && c <= a'Z') c = c + 32
-        var tl: ubyte = t
-        if (tl >= a'A' && tl <= a'Z') tl = tl + 32
-        if (c != tl) return false
-        i++
-    }
-    return target[len] == 0
-}
-
-private noinline fun submitManualPath() {
+@section(".ovl0") private noinline fun submitManualPath() {
     editingPath = false
+    editLine.dragging = false
     // Trim leading/trailing spaces.
     var s: ubyte = 0
-    var e: ubyte = editLen
+    var e: ubyte = editLine.len
     while (s < e && editBuf[s] == a' ') s++
     while (e > s && editBuf[e - 1] == a' ') e--
     val trimmedLen: ubyte = e - s
     if (trimmedLen == 0) {
-        loadVirtualView(VIEW_ROOT)
-        redraw()
+        openCurrentAttachedDrive()
         return
     }
     // Copy trimmed text down to editBuf[0..trimmedLen-1].
@@ -457,27 +461,11 @@ private noinline fun submitManualPath() {
         editBuf[trimmedLen] = 0
     }
 
-    // Built-in virtual paths
-    if (matchIgnoreCase(editBuf, trimmedLen, a"/")) {
-        loadVirtualView(VIEW_ROOT)
-        redraw()
-        return
-    }
-    if (matchIgnoreCase(editBuf, trimmedLen, a"/apps")) {
-        loadVirtualView(VIEW_APPS)
-        redraw()
-        return
-    }
-    if (matchIgnoreCase(editBuf, trimmedLen, a"/reu")) {
-        loadVirtualView(VIEW_REU)
-        redraw()
-        return
-    }
-
     // Optional leading device prefix: "8:".."30:"
     var off: ubyte = 0
+    var reqDev: ubyte = iecDevice
     if (trimmedLen >= 2 && editBuf[0] >= a'8' && editBuf[0] <= a'9' && editBuf[1] == a':') {
-        iecDevice = editBuf[0] - a'0'
+        reqDev = editBuf[0] - a'0'
         off = 2
     } else if (trimmedLen >= 3 &&
         editBuf[0] >= a'1' && editBuf[0] <= a'3' &&
@@ -486,10 +474,18 @@ private noinline fun submitManualPath() {
     ) {
         val parsedDev: ubyte = ((editBuf[0] - a'0') * 10) + (editBuf[1] - a'0')
         if (parsedDev >= 8 && parsedDev <= 30) {
-            iecDevice = parsedDev
+            reqDev = parsedDev
             off = 3
         }
     }
+    if (guiIecDevValid == 0) iecScanDevices()
+    if (iecDeviceCount() == 0 || !iecDevicePresent(reqDev)) {
+        sb.setText(a"Drive not attached")
+        customStatus = true
+        redraw()
+        return
+    }
+    iecDevice = reqDev
     // Optional leading "cd:" / "CD:" prefix
     if (trimmedLen >= off + 3 &&
         (editBuf[off] == a'c' || editBuf[off] == a'C') &&
@@ -524,13 +520,10 @@ private noinline fun submitManualPath() {
     } else {
         iecCdAsciiPath(iecDevice, editBuf, remLen)
         iecDepth = 1
-        var p: ubyte = guiBufAppendDec(pathBuf, 0, iecDevice.toUword(), PATH_MAX)
-        p = guiBufAppendStr(pathBuf, p, a":", PATH_MAX)
-        var k: ubyte = 0
-        while (k < remLen && p < PATH_MAX) {
-            pathBuf[p] = editBuf[k]
+        var p: ubyte = 0
+        while (p < remLen && p < PATH_MAX) {
+            pathBuf[p] = editBuf[p]
             p++
-            k++
         }
         pathBuf[p] = 0
         pathLen = p
@@ -539,70 +532,16 @@ private noinline fun submitManualPath() {
     redraw()
 }
 
-private noinline fun launchBootApp(appName: string, reuFallbackBank: ubyte) {
-    sb.setText(a"Loading ")
-    sb.appendText(appName)
-    sb.appendText(a"...")
-    customStatus = true
-    redraw()
-
-    var nlen: ubyte = 0
-    while (nlen < 120 && appName[nlen] != 0) nlen++
-    val res: ubyte = guiLaunchApp(bootDevice, appName, 0, nlen, reuFallbackBank)
-
-    if (res == GUI_LAUNCH_OK) {
-        sb.setText(a"Started ")
-        sb.appendText(appName)
-        customStatus = true
-    } else if (res == GUI_LAUNCH_NO_TASK) {
-        sb.setText(a"No free REU bank/task")
-        customStatus = true
-    } else {
-        sb.setText(appName)
-        sb.appendText(a" load failed")
-        customStatus = true
-    }
-    redraw()
-}
-
-private noinline fun activateSelected() {
+@section(".ovl0") private noinline fun activateSelected() {
     val idx: ubyte = selected
-    if (currentView == VIEW_ROOT) {
-        if (idx == 0) {
-            openIecDrive(bootDevice)
-            redraw()
-        } else if (idx == 1) {
-            loadVirtualView(VIEW_APPS)
-            redraw()
-        } else if (idx == 2) {
-            loadVirtualView(VIEW_REU)
-            redraw()
-        }
-    } else if (currentView == VIEW_APPS) {
-        if (idx == 0) {
-            loadVirtualView(VIEW_ROOT)
-            redraw()
-        } else {
-            val appIdx: ubyte = idx - 1
-            if (appIdx < GUI_APP_COUNT) {
-                launchBootApp(GUI_APPS[appIdx].target, GUI_APPS[appIdx].bank)
-            }
-        }
-    } else if (currentView == VIEW_REU) {
-        if (idx == 0) {
-            loadVirtualView(VIEW_ROOT)
-            redraw()
-        }
-    } else {
-        // VIEW_IEC
-        if (idx == 0) {
-            goParent()
-            return
-        }
-        val dIdx: ubyte = idx - 1
-        if (dIdx >= iecDirCount) return
-        val kind: ubyte = iecEntryKind(dIdx)
-        if (kind == IecEntryKind.DIR) {
+    if (idx == 0) {
+        goParent()
+        return
+    }
+    val dIdx: ubyte = idx - 1
+    if (dIdx >= iecDirCount) return
+    val kind: ubyte = iecEntryKind(dIdx)
+    if (kind == IecEntryKind.DIR) {
             val dispLen: ubyte = iecEntryNameToAscii(dIdx, rowDispBuf, 32)
             val err: ubyte = iecCdEntry(iecDevice, dIdx)
             if (err == 0) {
@@ -652,12 +591,48 @@ private noinline fun activateSelected() {
             customStatus = true
             redraw()
         }
+}
+
+@section(".ovl2") private noinline fun copyCurrentSelectionOrPath() {
+    if (selected > 0) {
+        val idx: ubyte = selected - 1
+        if (idx < iecDirCount) {
+            val n: ubyte = iecEntryNameToAscii(idx, rowDispBuf, 55)
+            if (n > 0) {
+                var off: uword = 0
+                if (pathLen > 0) {
+                    guiClipWriteChunk(0, pathBuf, pathLen)
+                    off = pathLen.toUword()
+                    if (pathBuf[pathLen - 1] != a'/') {
+                        rowSubBuf[0] = a'/'
+                        guiClipWriteChunk(off, rowSubBuf, 1)
+                        off++
+                    }
+                }
+                guiClipWriteChunk(off, rowDispBuf, n)
+                off = off + n.toUword()
+                guiClipCommit(off)
+                sb.setText(a"Copied file path")
+                customStatus = true
+                redraw()
+                return
+            }
+        }
+    }
+    if (pathLen > 0) {
+        guiClipWriteBytes(pathBuf, pathLen.toUword())
+        sb.setText(a"Copied path")
+        customStatus = true
+        redraw()
     }
 }
 
-private noinline fun handleEditKey(ch: ubyte): bool {
+@section(".ovl2") private noinline fun handleEditKey(ev: GuiEvent^): bool {
+    if (guiLineHandleKey(editLine, editBuf, ev)) return true
+    val ch: ubyte = ev.keyChar()
     if (ch == GuiKey.ESC) {
         editingPath = false
+        editLine.dragging = false
         refreshDefaultStatus()
         return true
     }
@@ -665,45 +640,10 @@ private noinline fun handleEditKey(ch: ubyte): bool {
         submitManualPath()
         return false // submitManualPath already redrew
     }
-    if (ch == GuiKey.LEFT && editPos > 0) {
-        editPos--
-        return true
-    }
-    if (ch == GuiKey.RIGHT && editPos < editLen) {
-        editPos++
-        return true
-    }
-    if (ch == GuiKey.HOME) {
-        editPos = 0
-        return true
-    }
-    if (ch == GuiKey.BACKSPACE && editPos > 0) {
-        var i: ubyte = editPos - 1
-        while (i + 1 < editLen) {
-            editBuf[i] = editBuf[i + 1]
-            i++
-        }
-        editLen--
-        editPos--
-        editBuf[editLen] = 0
-        return true
-    }
-    if (ch >= 0x20 && ch <= 0x7e && editLen < PATH_MAX) {
-        var i: ubyte = editLen
-        while (i > editPos) {
-            editBuf[i] = editBuf[i - 1]
-            i--
-        }
-        editBuf[editPos] = ch
-        editLen++
-        editPos++
-        editBuf[editLen] = 0
-        return true
-    }
     return false
 }
 
-private noinline fun handleMenuEvent(ev: GuiEvent^): bool {
+@section(".ovl0") private noinline fun handleMenuEvent(ev: GuiEvent^): bool {
     if (ev.isClose()) {
         win.close()
         return true
@@ -717,40 +657,58 @@ private noinline fun handleMenuEvent(ev: GuiEvent^): bool {
         }
         FilesMenuId.PARENT -> goParent()
         FilesMenuId.REFRESH -> {
-            if (currentView == VIEW_IEC) {
-                reloadIecDir()
-            } else {
-                redraw()
-            }
-        }
-        FilesMenuId.VOLUMES -> {
-            loadVirtualView(VIEW_ROOT)
+            reloadIecDir()
             redraw()
         }
-        FilesMenuId.IEC_DRIVE -> {
-            openIecDrive(bootDevice)
+        FilesMenuId.RESCAN -> {
+            sb.setText(a"Scanning IEC bus...")
+            customStatus = true
             redraw()
+            iecScanDevices()
+            openCurrentAttachedDrive()
         }
+        FilesMenuId.ROOT -> openCurrentAttachedDrive()
         FilesMenuId.ENTER_PATH -> enterEditPath()
-        FilesMenuId.APPS -> {
-            loadVirtualView(VIEW_APPS)
-            redraw()
+        FilesMenuId.CAST -> openIecUrl(a"cast://")
+        FilesMenuId.MDNS -> openIecUrl(a"mdns://")
+        FilesMenuId.CUT -> {
+            if (editingPath && guiLineCut(editLine, editBuf)) redraw()
         }
-        FilesMenuId.REU_RAM -> {
-            loadVirtualView(VIEW_REU)
-            redraw()
+        FilesMenuId.COPY -> {
+            if (editingPath) guiLineCopy(editLine, editBuf)
+            else copyCurrentSelectionOrPath()
+        }
+        FilesMenuId.PASTE -> {
+            if (!editingPath) {
+                enterEditPath()
+                guiLineSelectAll(editLine)
+            }
+            if (guiLinePaste(editLine, editBuf)) redraw()
+        }
+        FilesMenuId.SELECT_ALL -> {
+            if (editingPath && guiLineSelectAll(editLine)) redraw()
         }
     }
     return true
 }
 
-private noinline fun handleKeyEvent(ev: GuiEvent^): bool {
+@section(".ovl0") private noinline fun handleKeyEvent(ev: GuiEvent^): bool {
     if (!ev.isKeyDown()) return false
-    val ch: ubyte = ev.keyChar()
     if (editingPath) {
-        if (handleEditKey(ch)) redraw()
+        if (handleEditKey(ev)) redraw()
         return true
     }
+    val ctrl: ubyte = guiCtrlKeyLower(ev)
+    if (ctrl != 0) {
+        if (ctrl == a'c') copyCurrentSelectionOrPath()
+        else if (ctrl == a'v') {
+            enterEditPath()
+            guiLineSelectAll(editLine)
+            if (guiLinePaste(editLine, editBuf)) redraw()
+        }
+        return true
+    }
+    val ch: ubyte = ev.keyChar()
     if (ch == GuiKey.UP && selected > 0) {
         selected--
         syncSelectionAndScroll()
@@ -767,28 +725,56 @@ private noinline fun handleKeyEvent(ev: GuiEvent^): bool {
         goParent()
     } else if (ch == GuiKey.F1) {
         enterEditPath()
-    } else if (ch == GuiKey.F5 && currentView == VIEW_IEC) {
-        reloadIecDir()
-        redraw()
+    } else if (ch == GuiKey.F3) {
+        stepAttachedDrive(false)
+    } else if (ch == GuiKey.F5) {
+        stepAttachedDrive(true)
     }
     return true
 }
 
-private noinline fun handleMouseEvent(ev: GuiEvent^) {
+@section(".ovl0") private noinline fun handleMouseEvent(ev: GuiEvent^) {
+    if (editingPath) {
+        var start: ubyte = 0
+        if (editLine.pos > PATH_VIS_CHARS) start = editLine.pos - PATH_VIS_CHARS
+        var visLen: ubyte = editLine.len - start
+        if (visLen > PATH_VIS_CHARS) visLen = PATH_VIS_CHARS
+        if (guiLineHandleMouse(
+                editLine, editBuf, ev,
+                5, 2, 1, WIN_W_PX - 4, 13,
+                start, start + visLen
+            )
+        ) {
+            redraw()
+            return
+        }
+        if (ev.isMouseDown() && ev.y >= 15) {
+            editingPath = false
+            editLine.dragging = false
+            refreshDefaultStatus()
+            redraw()
+        }
+        return
+    }
     if (!ev.isMouseDown()) return
     // Top PathBar region (y = 0..14)
     if (ev.y < 15) {
-        if (!editingPath && ev.x < 19) {
+        if (ev.x < 19) {
             goParent()
-        } else if (!editingPath) {
+        } else {
             enterEditPath()
         }
         return
     }
-    if (editingPath) {
-        editingPath = false
-        refreshDefaultStatus()
-        redraw()
+    // Device selector bar (y = 16..31): [Dev] [-] [+]
+    if (ev.y < 32) {
+        if (ev.x >= 28 && ev.x < 46) {
+            openCurrentAttachedDrive()
+        } else if (ev.x >= 48 && ev.x < 61) {
+            stepAttachedDrive(false)
+        } else if (ev.x >= 62 && ev.x < 75) {
+            stepAttachedDrive(true)
+        }
         return
     }
     // Right-hand ScrollBar
@@ -827,30 +813,34 @@ private noinline fun handleEvent(ev: GuiEvent^) {
     handleMouseEvent(ev)
 }
 
-private const val FILES_MENU: MenuEntry[11] = [
+private const val FILES_MENU: MenuEntry[16] = [
     [0, a"File"],
     [FilesMenuId.OPEN, a"Open"],
     [FilesMenuId.PARENT, a"Parent"],
     [FilesMenuId.REFRESH, a"Refresh"],
+    [FilesMenuId.RESCAN, a"Rescan Bus"],
     [FilesMenuId.CLOSE, a"Close"],
+    [0, a"Edit"],
+    [FilesMenuId.CUT, a"Cut"],
+    [FilesMenuId.COPY, a"Copy"],
+    [FilesMenuId.PASTE, a"Paste"],
+    [FilesMenuId.SELECT_ALL, a"Select All"],
     [0, a"Go"],
-    [FilesMenuId.VOLUMES, a"Volumes /"],
-    [FilesMenuId.IEC_DRIVE, a"IEC Drive"],
+    [FilesMenuId.ROOT, a"Root /"],
     [FilesMenuId.ENTER_PATH, a"Enter Path"],
-    [FilesMenuId.APPS, a"Apps"],
-    [FilesMenuId.REU_RAM, a"REU RAM"]
+    [FilesMenuId.CAST, a"cast://"],
+    [FilesMenuId.MDNS, a"mdns://"]
 ]
 
 fun main() {
-    // Centered on the 40x25 desktop: cols 5..33, rows 3..20 (leaves left & right icons visible!)
-        win.openColors(col = 5, row = 3, wCols = 29, hRows = WIN_H_ROWS, title = a"Volumes")
-    win.menuBarTable(FILES_MENU, 11)
+    // Centered on the 40x25 desktop: cols 5..33, rows 2..21 (leaves left & right icons visible!)
+    win.openColors(col = 5, row = 2, wCols = 29, hRows = WIN_H_ROWS, title = a"Volumes")
+    win.menuBarTable(FILES_MENU, 16)
     val bd: ubyte = guiBootDevice
     bootDevice = if (bd >= 8 && bd <= 30) bd else 8
     iecDevice = bootDevice
     iecDepth = 0
-    loadVirtualView(VIEW_ROOT)
-    redraw()
+    openCurrentAttachedDrive()
 
     win.eventLoop {
         handleEvent(this)

@@ -22,8 +22,14 @@ noinline fun guiLaunchApp(
     targetLen: ubyte,
     reuFallbackBank: ubyte
 ): ubyte {
-    if (reuFallbackBank != 0 && sysExecReu(reuFallbackBank, 2) != 0xff) {
-        return GUI_LAUNCH_OK
+    // REU-only mode (no IEC drive attached): launch pre-packed REU bank directly.
+    // When IEC/Meatloaf IS present, always load from the boot device so dynamic
+    // app banks (7..15) are never mis-launched as a stale pre-packed slot.
+    if (!guiIecOpProbe()) {
+        if (reuFallbackBank != 0 && sysExecReu(reuFallbackBank, 2) != 0xff) {
+            return GUI_LAUNCH_OK
+        }
+        return GUI_LAUNCH_FAILED
     }
 
     val blen: ubyte = iecReadBootPath(launchPathBuf, 120)

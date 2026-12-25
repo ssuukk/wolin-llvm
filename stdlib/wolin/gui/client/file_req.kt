@@ -48,8 +48,7 @@ private const val REC_KIND: ubyte = IEC_REC_OFF_KIND
 @section(".bss") private var freqSel: ubyte
 @section(".bss") private var freqScroll: ubyte
 @section(".bss") private var freqName: ubyte[56]
-@section(".bss") private var freqNameLen: ubyte
-@section(".bss") private var freqNamePos: ubyte
+private var freqNameLine = GuiLineState(maxLen = FREQ_NAME_MAX)
 @section(".bss") private var freqDevEdit: bool
 @section(".bss") private var freqDevDigits: ubyte
 @section(".bss") private var freqDevVal: ubyte
@@ -61,8 +60,7 @@ private const val REC_KIND: ubyte = IEC_REC_OFF_KIND
 @section(".bss") private var freqPathLen: ubyte
 @section(".bss") private var freqPathEdit: bool
 @section(".bss") private var freqEditBuf: ubyte[64]
-@section(".bss") private var freqEditLen: ubyte
-@section(".bss") private var freqEditPos: ubyte
+private var freqEditLine = GuiLineState(maxLen = FREQ_PATH_MAX)
 
 // --- Overlay 6 core + Overlay 7 UI ---
 
@@ -87,43 +85,17 @@ private noinline fun freqLoadDir(dev: ubyte) {
 
 @section(".ovl6")
 private noinline fun freqSetRootPath(dev: ubyte) {
-    var t: ubyte = dev
-    var tens: ubyte = 0
-    while (t >= 10) { t = t - 10; tens++ }
-    var p: ubyte = 0
-    if (tens > 0) {
-        freqPath[p] = a'0' + tens
-        p++
-    }
-    freqPath[p] = a'0' + t
-    p++
-    freqPath[p] = a':'
-    p++
-    freqPath[p] = a'/'
-    p++
-    freqPath[p] = 0
-    freqPathLen = p
+    freqPath[0] = a'/'
+    freqPath[1] = 0
+    freqPathLen = 1
 }
 
 @section(".ovl6")
 private noinline fun freqPathSetFromEdit(dev: ubyte, src: ubyte[], n: ubyte) {
-    var t: ubyte = dev
-    var tens: ubyte = 0
-    while (t >= 10) { t = t - 10; tens++ }
     var p: ubyte = 0
-    if (tens > 0) {
-        freqPath[p] = a'0' + tens
+    while (p < n && p < FREQ_PATH_MAX) {
+        freqPath[p] = src[p]
         p++
-    }
-    freqPath[p] = a'0' + t
-    p++
-    freqPath[p] = a':'
-    p++
-    var i: ubyte = 0
-    while (i < n && p < FREQ_PATH_MAX) {
-        freqPath[p] = src[i]
-        p++
-        i++
     }
     freqPath[p] = 0
     freqPathLen = p
@@ -146,17 +118,17 @@ private noinline fun freqPathAppend(src: ubyte[], n: ubyte) {
 
 @section(".ovl6")
 private noinline fun freqPathTrimParent() {
-    if (freqPathLen <= 3) return
+    if (freqPathLen <= 1) return
     var lastSlash: ubyte = 0xff
     var i: ubyte = 0
     while (i < freqPathLen) {
         if (freqPath[i] == a'/') lastSlash = i
         i++
     }
-    if (lastSlash == 0xff) return
-    if (lastSlash <= 2) {
-        freqPathLen = 3
-        freqPath[3] = 0
+    if (lastSlash == 0xff || lastSlash == 0) {
+        freqPath[0] = a'/'
+        freqPath[1] = 0
+        freqPathLen = 1
     } else {
         freqPathLen = lastSlash
         freqPath[lastSlash] = 0
@@ -177,8 +149,9 @@ private noinline fun freqGoParent() {
 @section(".ovl6")
 private noinline fun freqOpenDevice(d: ubyte) {
     freqDevice = freqClampDevice(d)
-    freqNameLen = 0
-    freqNamePos = 0
+    freqNameLine.len = 0
+    freqNameLine.pos = 0
+    freqNameLine.mark = GUI_NO_MARK
     freqDevEdit = false
     freqSetRootPath(freqDevice)
     freqLoadDir(freqDevice)
@@ -187,8 +160,9 @@ private noinline fun freqOpenDevice(d: ubyte) {
 @section(".ovl6")
 private noinline fun freqSubmitManualPath() {
     freqPathEdit = false
+    freqEditLine.dragging = false
     var s: ubyte = 0
-    var e: ubyte = freqEditLen
+    var e: ubyte = freqEditLine.len
     while (s < e && freqEditBuf[s] == a' ') s++
     while (e > s && freqEditBuf[e - 1] == a' ') e--
     if (e == s) {
@@ -229,9 +203,14 @@ private noinline fun freqSubmitManualPath() {
         off = off + 3
     }
     if (newDev != freqDevice) {
+        if (guiIecDevValid != 0 && iecDeviceCount() > 0 && !iecDevicePresent(newDev)) {
+            freqErr = 1
+            return
+        }
         freqDevice = newDev
-        freqNameLen = 0
-        freqNamePos = 0
+        freqNameLine.len = 0
+        freqNameLine.pos = 0
+        freqNameLine.mark = GUI_NO_MARK
         freqDevEdit = false
     }
     val remLen: ubyte = trimmedLen - off
@@ -298,15 +277,18 @@ private noinline fun freqSetNameFromSelected() {
         i++
     }
     val n: ubyte = freqDecodeUi(freqName, i)
-    freqNameLen = n
-    freqNamePos = n
+    freqNameLine.len = n
+    freqNameLine.pos = n
+    freqNameLine.mark = GUI_NO_MARK
     freqName[n] = 0
 }
 
 @section(".ovl6")
 private noinline fun freqChangeDevice(up: bool) {
     var d: ubyte = freqDevice
-    if (up) {
+    if (guiIecDevValid != 0 && iecDeviceCount() > 0) {
+        d = iecStepDevice(d, up)
+    } else if (up) {
         if (d >= FREQ_DEV_MAX) d = FREQ_DEV_MIN else d++
     } else {
         if (d <= FREQ_DEV_MIN) d = FREQ_DEV_MAX else d--
@@ -325,8 +307,9 @@ private noinline fun freqActivateSelected(): ubyte {
     }
     if (kind == IecEntryKind.DIR) {
         val n: ubyte = iecEntryNameToAscii(freqSel, freqName, FREQ_NAME_MAX)
-        freqNameLen = n
-        freqNamePos = n
+        freqNameLine.len = n
+        freqNameLine.pos = n
+        freqNameLine.mark = GUI_NO_MARK
         freqName[n] = 0
         val we: ubyte = iecCdEntry(freqDevice, freqSel)
         if (we == 0) {
@@ -340,8 +323,9 @@ private noinline fun freqActivateSelected(): ubyte {
     if (kind != IecEntryKind.PRG && kind != IecEntryKind.FILE) return FILE_REQ_NONE
     // File entry: accept in Open or Save (selected existing name).
     val n: ubyte = iecEntryNameToAscii(freqSel, freqName, FREQ_NAME_MAX)
-    freqNameLen = n
-    freqNamePos = n
+    freqNameLine.len = n
+    freqNameLine.pos = n
+    freqNameLine.mark = GUI_NO_MARK
     freqName[n] = 0
     if (n == 0) return FILE_REQ_NONE
     freqIsActive = false
@@ -349,7 +333,7 @@ private noinline fun freqActivateSelected(): ubyte {
 }
 
 private noinline fun freqAccept(): ubyte {
-    if (freqNameLen == 0) return FILE_REQ_NONE
+    if (freqNameLine.len == 0) return FILE_REQ_NONE
     freqIsActive = false
     return FILE_REQ_ACCEPT
 }
@@ -371,10 +355,13 @@ private noinline fun freqDrawOvl(var b: DrawBatch^) {
     if (freqPathEdit) {
         b.box(px, py, pw, 13, GuiBoxStyle.SUNKEN)
         var pstart: ubyte = 0
-        if (freqEditPos > FREQ_PATH_VIS) pstart = freqEditPos - FREQ_PATH_VIS
-        var pvis: ubyte = freqEditLen - pstart
+        if (freqEditLine.pos > FREQ_PATH_VIS) pstart = freqEditLine.pos - FREQ_PATH_VIS
+        var pvis: ubyte = freqEditLine.len - pstart
         if (pvis > FREQ_PATH_VIS) pvis = FREQ_PATH_VIS
-        b.textWithCursorSlice(px + 3, py + 3, freqEditBuf, pstart, pvis, freqEditPos, FontStyle.NORMAL)
+        guiDrawEditableSlice(
+            b, px + 3, py + 3, px + pw - 2,
+            freqEditBuf, pstart, pvis, freqEditLine.pos, freqEditLine.mark, true
+        )
     } else {
         b.box(px, py, 15, 13, GuiBoxStyle.RAISED)
         b.text(px + 5, py + 3, a"<", FontStyle.BOLD)
@@ -467,28 +454,15 @@ private noinline fun freqDrawOvl(var b: DrawBatch^) {
     val nx: uword = px + 36
     val nw: uword = pw - 42
     b.box(nx, ny, nw, 13, GuiBoxStyle.SUNKEN)
-    var vis: ubyte = 0
     val maxVis: ubyte = 26
-    var start: ubyte = if (freqNamePos > maxVis) freqNamePos - maxVis else 0
-    var vlen: ubyte = freqNameLen - start
+    val start: ubyte = if (freqNameLine.pos > maxVis) freqNameLine.pos - maxVis else 0
+    var vlen: ubyte = freqNameLine.len - start
     if (vlen > maxVis) vlen = maxVis
-    var out: ubyte[32]
-    var oi: ubyte = 0
-    var j: ubyte = 0
-    while (j < vlen) {
-        if (start + j == freqNamePos && freqMode == FILE_REQ_SAVE) {
-            out[oi] = a'_'
-            oi++
-        }
-        out[oi] = freqName[start + j]
-        oi++
-        j++
-    }
-    if (freqNamePos >= (start + vlen).toUbyte() && freqMode == FILE_REQ_SAVE && oi < 30) {
-        out[oi] = a'_'
-        oi++
-    }
-    b.textBytes(nx + 4, ny + 3, out, 0, oi, FontStyle.NORMAL)
+    guiDrawEditableSlice(
+        b, nx + 4, ny + 3, px + pw - 2,
+        freqName, start, vlen, freqNameLine.pos, freqNameLine.mark,
+        freqMode == FILE_REQ_SAVE && !freqPathEdit && !freqDevEdit
+    )
 
     // Buttons.
     val by: ubyte = ny + 17
@@ -509,62 +483,40 @@ private noinline fun freqPathBeginEdit() {
         i++
     }
     freqEditBuf[i] = 0
-    freqEditLen = i
-    freqEditPos = i
+    freqEditLine.len = i
+    freqEditLine.pos = i
+    freqEditLine.mark = GUI_NO_MARK
+    freqEditLine.dragging = false
+    freqEditLine.maxLen = FREQ_PATH_MAX
     freqDevEdit = false
     freqPathEdit = true
 }
 
-private noinline fun freqPathKeyOvl(ch: ubyte): ubyte {
+private noinline fun freqPathKeyOvl(ev: GuiEvent^): ubyte {
+    if (guiLineHandleKey(freqEditLine, freqEditBuf, ev)) return FILE_REQ_CHANGED
+    val ch: ubyte = ev.keyChar()
     if (ch == GuiKey.ESC) {
         freqPathEdit = false
+        freqEditLine.dragging = false
         return FILE_REQ_CHANGED
     }
     if (ch == GuiKey.RETURN) {
         freqBridgeSubmitPath()
         return FILE_REQ_CHANGED
     }
-    if (ch == GuiKey.LEFT && freqEditPos > 0) {
-        freqEditPos--
-        return FILE_REQ_CHANGED
-    }
-    if (ch == GuiKey.RIGHT && freqEditPos < freqEditLen) {
-        freqEditPos++
-        return FILE_REQ_CHANGED
-    }
-    if (ch == GuiKey.HOME) {
-        freqEditPos = 0
-        return FILE_REQ_CHANGED
-    }
-    if (ch == GuiKey.BACKSPACE && freqEditPos > 0) {
-        var i: ubyte = freqEditPos - 1
-        while (i + 1 < freqEditLen) {
-            freqEditBuf[i] = freqEditBuf[i + 1]
-            i++
-        }
-        freqEditLen--
-        freqEditPos--
-        freqEditBuf[freqEditLen] = 0
-        return FILE_REQ_CHANGED
-    }
-    if (ch >= 0x20 && ch <= 0x7e && freqEditLen < FREQ_PATH_MAX) {
-        var i: ubyte = freqEditLen
-        while (i > freqEditPos) {
-            freqEditBuf[i] = freqEditBuf[i - 1]
-            i--
-        }
-        freqEditBuf[freqEditPos] = ch
-        freqEditLen++
-        freqEditPos++
-        freqEditBuf[freqEditLen] = 0
-        return FILE_REQ_CHANGED
-    }
     return FILE_REQ_NONE
 }
 
 private noinline fun freqKeyOvl(cp: uword, mods: ubyte): ubyte {
+    var keyEv: GuiEvent
+    keyEv.type = GuiEventType.KEY_DOWN
+    keyEv.winId = 0
+    keyEv.x = 0
+    keyEv.y = 0
+    keyEv.mods = mods
+    keyEv.param = cp
     val ch: ubyte = if (cp.hi == 0) cp.lo else 0
-    if (freqPathEdit) return freqPathKeyOvl(ch)
+    if (freqPathEdit) return freqPathKeyOvl(keyEv)
     if (ch == GuiKey.F1) {
         freqPathBeginEdit()
         return FILE_REQ_CHANGED
@@ -578,7 +530,9 @@ private noinline fun freqKeyOvl(cp: uword, mods: ubyte): ubyte {
             if (freqDevDigits > 0 && freqDevVal >= FREQ_DEV_MIN && freqDevVal <= FREQ_DEV_MAX) {
                 val d: ubyte = freqDevVal
                 freqDevEdit = false
-                freqBridgeSetDevice(d)
+                if (guiIecDevValid == 0 || iecDeviceCount() == 0 || iecDevicePresent(d)) {
+                    freqBridgeSetDevice(d)
+                }
                 return FILE_REQ_CHANGED
             }
             freqDevEdit = false
@@ -643,43 +597,56 @@ private noinline fun freqKeyOvl(cp: uword, mods: ubyte): ubyte {
         return freqBridgeActivateSelected()
     }
     if (freqMode == FILE_REQ_SAVE && !freqDevEdit) {
-        if (ch == GuiKey.LEFT && freqNamePos > 0) {
-            freqNamePos--
-            return FILE_REQ_CHANGED
-        }
-        if (ch == GuiKey.RIGHT && freqNamePos < freqNameLen) {
-            freqNamePos++
-            return FILE_REQ_CHANGED
-        }
-        if (ch == GuiKey.HOME) {
-            freqNamePos = 0
-            return FILE_REQ_CHANGED
-        }
-        if (ch == GuiKey.BACKSPACE && freqNamePos > 0) {
-            var i: ubyte = freqNamePos - 1
-            while (i + 1 < freqNameLen) {
-                freqName[i] = freqName[i + 1]
-                i++
-            }
-            freqNameLen--
-            freqNamePos--
-            freqName[freqNameLen] = 0
-            return FILE_REQ_CHANGED
-        }
-        if (ch >= 0x20 && ch <= 0x7e && freqNameLen < FREQ_NAME_MAX) {
-            var i: ubyte = freqNameLen
-            while (i > freqNamePos) {
-                freqName[i] = freqName[i - 1]
-                i--
-            }
-            freqName[freqNamePos] = ch
-            freqNameLen++
-            freqNamePos++
-            freqName[freqNameLen] = 0
+        if (guiLineHandleKey(freqNameLine, freqName, keyEv)) {
             return FILE_REQ_CHANGED
         }
     }
     return FILE_REQ_NONE
+}
+
+@section(".ovl7")
+private noinline fun freqMouseEvOvl(ev: GuiEvent^): ubyte {
+    val px: uword = freqX
+    val py: ubyte = freqY
+    val pw: uword = freqW
+    if (freqPathEdit) {
+        var pstart: ubyte = 0
+        if (freqEditLine.pos > FREQ_PATH_VIS) pstart = freqEditLine.pos - FREQ_PATH_VIS
+        var pvis: ubyte = freqEditLine.len - pstart
+        if (pvis > FREQ_PATH_VIS) pvis = FREQ_PATH_VIS
+        if (guiLineHandleMouse(
+                freqEditLine, freqEditBuf, ev,
+                px + 3, px, py, pw, 13,
+                pstart, pstart + pvis
+            )
+        ) {
+            return FILE_REQ_CHANGED
+        }
+        if (ev.isMouseDown() && ev.y >= py + 17) {
+            freqPathEdit = false
+            freqEditLine.dragging = false
+            return FILE_REQ_CHANGED
+        }
+        return FILE_REQ_NONE
+    }
+    if (freqMode == FILE_REQ_SAVE && !freqDevEdit) {
+        val ny: ubyte = (py + 34 + 84 + 4).toUbyte()
+        val nx: uword = px + 36
+        val maxVis: ubyte = 26
+        val nstart: ubyte = if (freqNameLine.pos > maxVis) freqNameLine.pos - maxVis else 0
+        var nvlen: ubyte = freqNameLine.len - nstart
+        if (nvlen > maxVis) nvlen = maxVis
+        if (guiLineHandleMouse(
+                freqNameLine, freqName, ev,
+                nx + 4, nx, ny, pw - 36, 13,
+                nstart, nstart + nvlen
+            )
+        ) {
+            return FILE_REQ_CHANGED
+        }
+    }
+    if (!ev.isMouseDown()) return FILE_REQ_NONE
+    return freqMouseOvl(ev.x, ev.y)
 }
 
 @section(".ovl7")
@@ -795,7 +762,14 @@ private noinline fun freqBeginOvl(
     h: ubyte
 ) {
     freqMode = mode
-    freqDevice = freqClampDevice(device)
+    if (guiIecDevValid == 0) {
+        iecScanDevices()
+    }
+    var dev: ubyte = freqClampDevice(device)
+    if (iecDeviceCount() > 0 && !iecDevicePresent(dev)) {
+        dev = iecDeviceAt(0)
+    }
+    freqDevice = dev
     freqX = x
     freqY = y
     freqW = w
@@ -805,10 +779,18 @@ private noinline fun freqBeginOvl(
     freqDevDigits = 0
     freqDevVal = 0
     freqErr = 0
-    freqNameLen = 0
-    freqNamePos = 0
+    freqNameLine.len = 0
+    freqNameLine.pos = 0
+    freqNameLine.mark = GUI_NO_MARK
+    freqNameLine.dragging = false
+    freqNameLine.maxLen = FREQ_NAME_MAX
     freqName[0] = 0
     freqPathEdit = false
+    freqEditLine.len = 0
+    freqEditLine.pos = 0
+    freqEditLine.mark = GUI_NO_MARK
+    freqEditLine.dragging = false
+    freqEditLine.maxLen = FREQ_PATH_MAX
     freqSetRootPath(freqDevice)
     if (mode == FILE_REQ_SAVE) {
         var i: ubyte = 0
@@ -816,8 +798,8 @@ private noinline fun freqBeginOvl(
             freqName[i] = nameBuf[i]
             i++
         }
-        freqNameLen = i
-        freqNamePos = i
+        freqNameLine.len = i
+        freqNameLine.pos = i
         freqName[i] = 0
     }
     freqLoadDir(freqDevice)
@@ -886,7 +868,7 @@ noinline fun fileReqDevice(): ubyte {
 
 noinline fun fileReqCopyName(var dst: ubyte[], maxLen: ubyte): ubyte {
     var i: ubyte = 0
-    while (i < freqNameLen && i < maxLen) {
+    while (i < freqNameLine.len && i < maxLen) {
         dst[i] = freqName[i]
         i++
     }
@@ -913,6 +895,13 @@ noinline fun fileReqMouse(x: uword, y: ubyte): ubyte {
     val prev: ubyte = procOvlEnter(FREQ_UI_OVL)
     defer { procOvlLeave(prev) }
     return freqMouseOvl(x, y)
+}
+
+noinline fun fileReqMouseEvent(ev: GuiEvent^): ubyte {
+    if (!freqIsActive) return FILE_REQ_NONE
+    val prev: ubyte = procOvlEnter(FREQ_UI_OVL)
+    defer { procOvlLeave(prev) }
+    return freqMouseEvOvl(ev)
 }
 
 noinline fun fileReqEnd() {

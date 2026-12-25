@@ -3,6 +3,9 @@
 // Loaded from BASIC with `LOAD"BOOT",8` + `RUN` (or from any drive 8..30 / URL).
 // Loads only the Core OS binaries from the boot device:
 //   - SYSFONT    -> REU Bank 0:$8000 (WFN1 UTF-8 system font + desktop icons)
+//   - GUIKIT     -> REU Bank 6:$0000 (Slot 0 shared DrawBatch/fmt .wlib)
+//   - IECLIB     -> REU Bank 6:$2000 (Slot 1 shared IEC/URL .wlib)
+//   - CLIPLIB    -> REU Bank 6:$4000 (Slot 2 shared clipboard/line-edit .wlib)
 //   - GUI_SERVER -> REU Bank 5:$6000 (display server & window manager)
 //   - KERNEL     -> $6000, copied down to $0801 and entered at $0980
 //
@@ -24,6 +27,9 @@ private const val BOOT_PATH_REU_OFF: uword = 0x7F80
 private var fnFont: ubyte[8] = a"SYSFONT"
 private var fnKeymap: ubyte[10] = a"KEYMAP_US"
 private var fnMouseDrv: ubyte[6] = a"M1351"
+private var fnGuiKit: ubyte[7] = a"GUIKIT"
+private var fnIecLib: ubyte[7] = a"IECLIB"
+private var fnClipLib: ubyte[8] = a"CLIPLIB"
 private var fnServer: ubyte[11] = a"GUI_SERVER"
 private var fnKernel: ubyte[7] = a"KERNEL"
 private var cmdProbeX: ubyte[3] = a"X?"
@@ -52,7 +58,7 @@ private var vicBackgroundColor: ubyte^0xd021
 private const val COLOR_LIGHT_BLUE: ubyte = 0x0e
 private var bootDev: ubyte = 8
 private var bootStep: ubyte = 0
-private const val LOAD_STEPS: ubyte = 5
+private const val LOAD_STEPS: ubyte = 8
 
 private fun kSetlfs^0xffba(lfn: ubyte^CPU.A, dev: ubyte^CPU.X, sa: ubyte^CPU.Y)
 private fun kSetnam^0xffbd(len: ubyte^CPU.A, name: uword^CPU.XY)
@@ -359,10 +365,15 @@ fun main() {
 
     enableUtf8Mode()
 
-    // Clear stale "WP" headers in dynamic app banks 6..15 from prior runs so
-    // apps are always loaded fresh on demand from the boot device.
+    // Clear stale "WL" headers in Bank 6 shared library slots 0..7 and
+    // stale "WP" headers in dynamic app banks 7..15 from prior runs.
     fillProbe(0)
-    var clrBank: ubyte = 6
+    var clrSlot: ubyte = 0
+    while (clrSlot < 8) {
+        swapOut(PROBE_ADDR, udword(6, uword(clrSlot shl 5, 0)), 4)
+        clrSlot++
+    }
+    var clrBank: ubyte = 7
     while (clrBank <= 15) {
         swapOut(PROBE_ADDR, udword(clrBank.toUword(), LOAD_BASE), 2)
         clrBank++
@@ -376,6 +387,16 @@ fun main() {
     if (loadToReu(0, 0x9a00, addrOf(fnKeymap), 9)) loadedOk() else chrout(13)
     loading(fnMouseDrv)
     if (loadToReu(0, 0x9d00, addrOf(fnMouseDrv), 5)) loadedOk() else chrout(13)
+    // Shared libraries (.wlib) into REU Bank 6 slots 0..2 ($0000, $2000, $4000).
+    loading(fnGuiKit)
+    if (!loadToReu(6, 0x0000, addrOf(fnGuiKit), 6)) fail()
+    loadedOk()
+    loading(fnIecLib)
+    if (!loadToReu(6, 0x2000, addrOf(fnIecLib), 6)) fail()
+    loadedOk()
+    loading(fnClipLib)
+    if (!loadToReu(6, 0x4000, addrOf(fnClipLib), 7)) fail()
+    loadedOk()
     loading(msgServer)
     if (!loadToReuBank(5, addrOf(fnServer), 10)) fail()
     loadedOk()

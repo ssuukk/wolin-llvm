@@ -181,3 +181,31 @@ fun osLoadProcessFromReu(bank: ubyte, prio: ubyte): ubyte {
     osUnlock()
     return tid
 }
+
+// Probe the 8 x 8 KiB shared library slots (0..7) in REU [bank] for valid
+// `WL1` headers (`'W','L', version=1, slot==i, pages in 1..32`) and enable
+// demand-paged `.wlib` execution in `$A000-$BFFF`. Returns count of found libs.
+noinline fun osLibInit(bank: ubyte): ubyte {
+    osLock()
+    osActiveLib = OS_LIB_NONE
+    osLibBank = bank
+    var found: ubyte = 0
+    var slot: ubyte = 0
+    while (slot < OS_MAX_LIBS) {
+        val off: uword = uword(slot shl 5, 0)
+        osReuXfer(addrOf(osLoadHdr), bank, off, 8, ReuCommand.FETCH)
+        val pages: ubyte = osLoadHdr[6]
+        if (osLoadHdr[0] == 0x57 && osLoadHdr[1] == 0x4c &&
+            osLoadHdr[2] == 1 && osLoadHdr[3] == slot &&
+            pages >= 1 && pages <= 32
+        ) {
+            osLibPages[slot] = pages
+            found++
+        } else {
+            osLibPages[slot] = 0
+        }
+        slot++
+    }
+    osUnlock()
+    return found
+}

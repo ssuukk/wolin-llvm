@@ -101,8 +101,8 @@ var sb = StatusBar(x = 1, y = STATUS_Y, w = WIN_W_PX - 2, maxChars = 40)
 
 @section(".bss") var promptMode: ubyte = 0
 @section(".bss") var promptBuf: ubyte[48]
-@section(".bss") var promptLen: ubyte = 0
-@section(".bss") var promptPos: ubyte = 0
+var promptLine = GuiLineState(maxLen = FIND_MAX)
+@section(".bss") var docDragging: bool = false
 
 @section(".bss") var findBuf: ubyte[32]
 @section(".bss") var findLen: ubyte = 0
@@ -381,18 +381,14 @@ private fun drawToolbar(var b: DrawBatch^) {
 
     if (promptMode != PROMPT_NONE) {
         b.box(FNAME_BOX_X, 1, FNAME_BOX_W, 13, GuiBoxStyle.SUNKEN)
-        var p: ubyte = guiBufSetStr(runBuf, a"F:", 60)
-        var start: ubyte = if (promptPos > PROMPT_VIS_CHARS) promptPos - PROMPT_VIS_CHARS else 0
-        var visLen: ubyte = promptLen - start
+        drawStr(b, FNAME_BOX_X + 3, 4, a"F:", FontStyle.NORMAL)
+        val start: ubyte = if (promptLine.pos > PROMPT_VIS_CHARS) promptLine.pos - PROMPT_VIS_CHARS else 0
+        var visLen: ubyte = promptLine.len - start
         if (visLen > PROMPT_VIS_CHARS) visLen = PROMPT_VIS_CHARS
-        var i: ubyte = 0
-        while (i < visLen && p < 60) {
-            if (start + i == promptPos) { runBuf[p] = a'_'; p++ }
-            runBuf[p] = promptBuf[start + i]
-            p++; i++
-        }
-        if (promptPos >= start + visLen && p < 62) { runBuf[p] = a'_'; p++ }
-        b.textBytes(FNAME_BOX_X + 3, 4, runBuf, 0, p, FontStyle.NORMAL)
+        guiDrawEditableSlice(
+            b, FNAME_BOX_X + 14, 4, FNAME_BOX_X + FNAME_BOX_W - 2,
+            promptBuf, start, visLen, promptLine.pos, promptLine.mark, true
+        )
     } else {
         b.box(FNAME_BOX_X, 1, FNAME_BOX_W, 13, GuiBoxStyle.SINGLE)
         var p: ubyte = 0
@@ -545,21 +541,24 @@ private fun beginPromptOvl() {
     }
     setStatusMsg(a"Find text: Return=Go, Esc=Cancel")
     promptBuf[i] = 0
-    promptLen = i
-    promptPos = i
+    promptLine.len = i
+    promptLine.pos = i
+    promptLine.mark = GUI_NO_MARK
+    promptLine.dragging = false
+    promptLine.maxLen = FIND_MAX
     redraw()
 }
 
 @section(".ovl1")
 private fun submitPromptOvl() {
     promptMode = PROMPT_NONE
-    if (promptLen == 0) {
+    if (promptLine.len == 0) {
         clearStatusMsg()
         redraw()
         return
     }
     var i: ubyte = 0
-    while (i < promptLen && i < FIND_MAX) {
+    while (i < promptLine.len && i < FIND_MAX) {
         findBuf[i] = promptBuf[i]
         i++
     }
@@ -575,8 +574,9 @@ private fun submitPromptOvl() {
 }
 
 @section(".ovl1")
-private fun handlePromptKeyOvl(cp: uword): bool {
-    val ch: ubyte = if (cp.hi == 0) cp.lo else 0
+private fun handlePromptKeyOvl(ev: GuiEvent^): bool {
+    if (guiLineHandleKey(promptLine, promptBuf, ev)) return true
+    val ch: ubyte = ev.keyChar()
     if (ch == GuiKey.ESC) {
         promptMode = PROMPT_NONE
         clearStatusMsg()
@@ -585,42 +585,6 @@ private fun handlePromptKeyOvl(cp: uword): bool {
     if (ch == GuiKey.RETURN) {
         submitPromptOvl()
         return false
-    }
-    if (ch == GuiKey.LEFT && promptPos > 0) {
-        promptPos--
-        return true
-    }
-    if (ch == GuiKey.RIGHT && promptPos < promptLen) {
-        promptPos++
-        return true
-    }
-    if (ch == GuiKey.HOME) {
-        promptPos = 0
-        return true
-    }
-    if (ch == GuiKey.BACKSPACE && promptPos > 0) {
-        var i: ubyte = promptPos - 1
-        while (i + 1 < promptLen) {
-            promptBuf[i] = promptBuf[i + 1]
-            i++
-        }
-        promptLen--
-        promptPos--
-        promptBuf[promptLen] = 0
-        return true
-    }
-    val maxCap: ubyte = FIND_MAX
-    if (ch >= 0x20 && ch <= 0x7e && promptLen < maxCap) {
-        var i: ubyte = promptLen
-        while (i > promptPos) {
-            promptBuf[i] = promptBuf[i - 1]
-            i--
-        }
-        promptBuf[promptPos] = ch
-        promptLen++
-        promptPos++
-        promptBuf[promptLen] = 0
-        return true
     }
     return false
 }
@@ -694,6 +658,12 @@ private fun handleMenuOvl(id: ubyte) {
     if (id == 3) { actionSaveOvl(); return }
     if (id == 4) { beginFileReq(FILE_REQ_SAVE); return }
     if (id == 5) { win.close(); return }
+    if (promptMode != PROMPT_NONE) {
+        if (id == 11) { if (guiLineCut(promptLine, promptBuf)) redraw(); return }
+        if (id == 12) { guiLineCopy(promptLine, promptBuf); return }
+        if (id == 13) { if (guiLinePaste(promptLine, promptBuf)) redraw(); return }
+        if (id == 15) { if (guiLineSelectAll(promptLine)) redraw(); return }
+    }
     if (id == 11) { actionCutOvl(); return }
     if (id == 12) { actionCopyOvl(); return }
     if (id == 13) { actionPasteOvl(); return }
@@ -729,8 +699,8 @@ private noinline fun beginPrompt() {
     beginPromptOvl()
 }
 
-private noinline fun handlePromptKey(cp: uword): bool {
-    return handlePromptKeyOvl(cp)
+private noinline fun handlePromptKey(ev: GuiEvent^): bool {
+    return handlePromptKeyOvl(ev)
 }
 
 private noinline fun actionFindNext() {
@@ -742,11 +712,13 @@ private noinline fun handleMenu(id: ubyte) {
 }
 
 @section(".ovl3")
-private fun handleKey(cp: uword, mods: ubyte) {
+private fun handleKey(ev: GuiEvent^) {
     if (promptMode != PROMPT_NONE) {
-        if (handlePromptKey(cp)) redraw()
+        if (handlePromptKey(ev)) redraw()
         return
     }
+    val cp: uword = ev.param
+    val mods: ubyte = ev.mods
     val ch: ubyte = if (cp.hi == 0) cp.lo else 0
     clearStatusMsg()
 
@@ -818,7 +790,77 @@ private fun handleKey(cp: uword, mods: ubyte) {
 }
 
 @section(".ovl3")
-private fun handleMouse(mx: uword, my: ubyte, mods: ubyte) {
+private fun hitTestDocPoint(mx: uword, my: ubyte): uword {
+    var clampedY: ubyte = my
+    if (clampedY < VIEW_Y) clampedY = VIEW_Y
+    if (clampedY >= STATUS_Y) clampedY = STATUS_Y - 1
+    var visRow: ubyte = 0
+    var remY: ubyte = clampedY - VIEW_Y
+    while (remY >= LINE_H) {
+        remY = remY - LINE_H
+        visRow++
+    }
+    var targetLine: ubyte = scrollPos + visRow
+    if (targetLine >= tdocLineCount) targetLine = tdocLineCount - 1
+    val localPx: ubyte = if (mx > VIEW_X) {
+        val d: uword = mx - VIEW_X
+        if (d > 255) 255 else d.toUbyte()
+    } else {
+        0
+    }
+    return tdocHitTestLine(targetLine, localPx)
+}
+
+@section(".ovl3")
+private fun handleMouseEvent(ev: GuiEvent^) {
+    val mx: uword = ev.x
+    val my: ubyte = ev.y
+    val mods: ubyte = ev.mods
+
+    if (promptMode != PROMPT_NONE) {
+        val start: ubyte = if (promptLine.pos > PROMPT_VIS_CHARS) promptLine.pos - PROMPT_VIS_CHARS else 0
+        var visLen: ubyte = promptLine.len - start
+        if (visLen > PROMPT_VIS_CHARS) visLen = PROMPT_VIS_CHARS
+        if (guiLineHandleMouse(
+                promptLine, promptBuf, ev,
+                FNAME_BOX_X + 14, FNAME_BOX_X, 1, FNAME_BOX_W, 13,
+                start, start + visLen
+            )
+        ) {
+            redraw()
+            return
+        }
+        if (ev.isMouseDown() && (my >= 15 || mx < FNAME_BOX_X)) {
+            promptMode = PROMPT_NONE
+            promptLine.dragging = false
+            redraw()
+        }
+        return
+    }
+
+    if (ev.type == GuiEventType.MOUSE_MOVE) {
+        if (!docDragging) return
+        val hit: uword = hitTestDocPoint(mx, my)
+        if (hit != tdocCursor) {
+            tdocCursor = hit
+            tdocSyncStyleFromCursor()
+            hasDesiredPx = false
+            ensureCursorVisible()
+            redraw()
+        }
+        return
+    }
+    if (ev.isMouseUp()) {
+        if (docDragging) {
+            docDragging = false
+            if (tdocMark == tdocCursor) {
+                tdocClearMark()
+            }
+        }
+        return
+    }
+    if (!ev.isMouseDown()) return
+
     clearStatusMsg()
 
     // Top toolbar (y = 0..14)
@@ -829,13 +871,7 @@ private fun handleMouse(mx: uword, my: ubyte, mods: ubyte) {
         else if (mx >= BTN_LEFT_X && mx < BTN_LEFT_X + BTN_W) handleMenu(24)
         else if (mx >= BTN_CTR_X && mx < BTN_CTR_X + BTN_W) handleMenu(25)
         else if (mx >= BTN_RIGHT_X && mx < BTN_RIGHT_X + BTN_W) handleMenu(26)
-        else if (mx >= FNAME_BOX_X && promptMode == PROMPT_NONE) beginFileReq(FILE_REQ_SAVE)
-        return
-    }
-
-    if (promptMode != PROMPT_NONE) {
-        promptMode = PROMPT_NONE
-        redraw()
+        else if (mx >= FNAME_BOX_X) beginFileReq(FILE_REQ_SAVE)
         return
     }
 
@@ -851,28 +887,16 @@ private fun handleMouse(mx: uword, my: ubyte, mods: ubyte) {
         return
     }
 
-    // Document canvas click -> place I-beam cursor (Shift+Click extends selection!)
+    // Document canvas click -> place I-beam cursor & start drag selection (Shift+Click extends)
     if (my >= VIEW_Y && my < STATUS_Y && mx < SB_X) {
-        var visRow: ubyte = 0
-        var remY: ubyte = my - VIEW_Y
-        while (remY >= LINE_H) {
-            remY = remY - LINE_H
-            visRow++
-        }
-        var targetLine: ubyte = scrollPos + visRow
-        if (targetLine >= tdocLineCount) targetLine = tdocLineCount - 1
-        val localPx: ubyte = if (mx > VIEW_X) {
-            val d: uword = mx - VIEW_X
-            if (d > 255) 255 else d.toUbyte()
-        } else {
-            0
-        }
+        val hit: uword = hitTestDocPoint(mx, my)
         if ((mods & GuiMod.SHIFT) != 0) {
             if (tdocMark == TDOC_NONE) tdocMark = tdocCursor
-        } else if (tdocMark != TDOC_NONE) {
-            tdocClearMark()
+        } else {
+            tdocMark = hit
         }
-        tdocCursor = tdocHitTestLine(targetLine, localPx)
+        tdocCursor = hit
+        docDragging = true
         tdocSyncStyleFromCursor()
         hasDesiredPx = false
         redraw()
@@ -927,9 +951,9 @@ fun main() {
         } else if (this.type == GuiEventType.MENU_ACTION) {
             handleMenu(this.y)
         } else if (isKeyDown()) {
-            handleKey(this.param, this.mods)
-        } else if (isMouseDown()) {
-            handleMouse(this.x, this.y, this.mods)
+            handleKey(this)
+        } else if (isMouseDown() || this.type == GuiEventType.MOUSE_MOVE || isMouseUp()) {
+            handleMouseEvent(this)
         }
     }
     sysExit()

@@ -1,6 +1,6 @@
 // examples/gui_os/app_tasks.kt - Live Task & REU Memory Monitor (.wproc, REU Bank 11)
 //
-// Launched from the "Wolin -> Task Info" menu or the "Tasks" desktop icon.
+// Launched from the "Tasks" desktop icon or Launcher.
 // Refreshes every 3 seconds (150 ticks) using blocking guiWaitEvent timeout.
 
 package demo.app_tasks

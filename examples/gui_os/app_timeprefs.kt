@@ -239,12 +239,17 @@ private noinline fun redraw() {
     }
 }
 
-private const val TIMEPREFS_MENU: MenuEntry[5] = [
+private const val TIMEPREFS_MENU: MenuEntry[10] = [
     [0, a"Time"],
     [1, a"Sync Meatloaf"],
     [2, a"Set Clock"],
     [3, a"Set Zone"],
-    [4, a"Close"]
+    [4, a"Close"],
+    [0, a"Edit"],
+    [10, a"Cut"],
+    [11, a"Copy"],
+    [12, a"Paste"],
+    [13, a"Select All"]
 ]
 
 fun main() {
@@ -258,7 +263,7 @@ fun main() {
         lead = GuiColor.BLACK, bg = GuiColor.WHITE,
         chromeLead = GuiColor.BLACK, chromeBg = GuiColor.WHITE
     )
-    win.menuBarTable(TIMEPREFS_MENU, 5)
+    win.menuBarTable(TIMEPREFS_MENU, 10)
     refreshClock()
     if (iecProbeMeatloaf(bootDevice)) {
         readMeatloafTz(bootDevice)
@@ -281,12 +286,34 @@ fun main() {
             applyManualTime()
         } else if (isMenu(3)) {
             applyTimezone()
+        } else if (isMenu(10)) {
+            if (focus == 1 && timeBox.cut()) redraw()
+            else if (focus == 2 && tzBox.cut()) redraw()
+        } else if (isMenu(11)) {
+            if (focus == 1) timeBox.copy()
+            else if (focus == 2) tzBox.copy()
+        } else if (isMenu(12)) {
+            if (focus == 1 && timeBox.paste()) redraw()
+            else if (focus == 2 && tzBox.paste()) redraw()
+        } else if (isMenu(13)) {
+            if (focus == 1 && timeBox.selectAll()) redraw()
+            else if (focus == 2 && tzBox.selectAll()) redraw()
+        } else if (this.type == GuiEventType.MOUSE_MOVE || isMouseUp()) {
+            if (timeBox.onEvent(this) || tzBox.onEvent(this)) {
+                redraw()
+            }
         } else if (isMouseDown()) {
             if (hitBox(this, timeBox.x, timeBox.y, timeBox.w, timeBox.h)) {
                 focus = 1
+                timeBox.focused = true
+                tzBox.focused = false
+                timeBox.onEvent(this)
                 redraw()
             } else if (hitBox(this, tzBox.x, tzBox.y, tzBox.w, tzBox.h)) {
                 focus = 2
+                timeBox.focused = false
+                tzBox.focused = true
+                tzBox.onEvent(this)
                 redraw()
             } else if (btnSync.onEvent(this)) {
                 syncFromMeatloaf()

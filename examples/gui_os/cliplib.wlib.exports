@@ -1,0 +1,23 @@
+# Wolin OS shared library exports (CLIPLIB.WLIB)
+slot=2
+wolin.gui.clipboard.guiClipClear$ = 0xA010
+wolin.gui.clipboard.guiClipLen$ = 0xA013
+wolin.gui.clipboard.guiClipSeq$ = 0xA016
+wolin.gui.clipboard.guiUtf8TrimEnd$V_u8$u8 = 0xA019
+wolin.gui.clipboard.guiClipWriteRange$V_u8$u8$u8 = 0xA01C
+wolin.gui.clipboard.guiClipWriteChunk$u16$V_u8$u8 = 0xA01F
+wolin.gui.clipboard.guiClipCommit$u16 = 0xA022
+wolin.gui.clipboard.guiClipReadBytes$V_u8$u8$bool = 0xA025
+wolin.gui.clipboard.guiClipWriteReu$u8$u16$u16 = 0xA028
+wolin.gui.clipboard.guiClipReadReu$u8$u16$u16 = 0xA02B
+wolin.gui.clipboard.guiUtf8CharStep$u8 = 0xA02E
+wolin.gui.clipboard.guiUtf8CharAdvance$u8 = 0xA031
+wolin.gui.clipboard.guiTextRangePx$V_u8$u8$u8 = 0xA034
+wolin.gui.clipboard.guiTextHitTestSlice$V_u8$u8$u8$u16 = 0xA037
+wolin.gui.clipboard.guiLineSelectAll$view_S12_GuiLineState = 0xA03A
+wolin.gui.clipboard.guiLineDeleteSel$view_S12_GuiLineState$V_u8 = 0xA03D
+wolin.gui.clipboard.guiLineCopy$view_S12_GuiLineState$V_u8 = 0xA040
+wolin.gui.clipboard.guiLineCut$view_S12_GuiLineState$V_u8 = 0xA043
+wolin.gui.clipboard.guiLinePaste$view_S12_GuiLineState$V_u8 = 0xA046
+wolin.gui.clipboard.guiLineHandleKey$view_S12_GuiLineState$V_u8$view_S8_GuiEvent = 0xA049
+wolin.gui.clipboard.guiLineMouseDrag$view_S12_GuiLineState$V_u8$view_S8_GuiEvent$u16$u8$u8 = 0xA04C

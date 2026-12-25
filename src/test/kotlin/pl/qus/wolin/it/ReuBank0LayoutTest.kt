@@ -35,6 +35,10 @@ class ReuBank0LayoutTest {
     private val keymapBytes = 528
     private val mouseBase = 0x9D00
     private val mouseBytes = 768
+    private val clipHdrBase = 0xA000
+    private val clipHdrBytes = 16
+    private val clipDataBase = 0xA010
+    private val clipDataBytes = 4096
 
     private fun layoutConst(path: String, name: String): Int {
         val text = Path.of(path).readText()
@@ -77,7 +81,10 @@ class ReuBank0LayoutTest {
             Region("SYSFONT", fontBase, fontBase + font.size),
             Region("KEYMAP_US", keymapBase, keymapBase + keymap.size),
             Region("M1351", mouseBase, mouseBase + mouse.size),
+            Region("CLIP_HDR", clipHdrBase, clipHdrBase + clipHdrBytes),
+            Region("CLIP_DATA", clipDataBase, clipDataBase + clipDataBytes),
         ).sortedBy { it.start }
+        assertTrue(clipDataBase + clipDataBytes <= 0x10000, "OS clipboard exceeds Bank 0")
 
         for (i in 0 until regions.size - 1) {
             val a = regions[i]
@@ -99,6 +106,8 @@ class ReuBank0LayoutTest {
         assertEquals(iconsBase, layoutConst("examples/gui_os/app_launcher.kt", "ICON_REU_BASE"))
         assertEquals(keymapBase, layoutConst("stdlib/wolin/gui/syscalls.kt", "GUI_KEYMAP_REU_OFF"))
         assertEquals(mouseBase, layoutConst("stdlib/wolin/gui/syscalls.kt", "GUI_MOUSE_REU_OFF"))
+        assertEquals(clipHdrBase, layoutConst("stdlib/wolin/gui/syscalls.kt", "GUI_CLIP_HDR_REU_OFF"))
+        assertEquals(clipDataBase, layoutConst("stdlib/wolin/gui/syscalls.kt", "GUI_CLIP_DATA_REU_OFF"))
 
         val iecIo = Path.of("stdlib/wolin/gui/iec_io.kt").readText()
         val bootPathRead = Regex("""swapIn\(dst,\s*udword\(0,\s*(0x[0-9A-Fa-f]+)\),\s*(\d+)\)""")

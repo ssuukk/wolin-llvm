@@ -77,8 +77,10 @@ class IrBuilder(private val defaultFunctionAttrs: List<String> = emptyList()) {
         section: String? = null,
     ) {
         check(open == null) { "function ${open?.name} is still open" }
-        val mergedAttrs = if (defaultFunctionAttrs.isEmpty() || "alwaysinline" in attributes) {
+        val mergedAttrs = if (defaultFunctionAttrs.isEmpty()) {
             attributes
+        } else if ("alwaysinline" in attributes) {
+            (attributes + defaultFunctionAttrs.filter { '=' in it }).distinct()
         } else {
             (attributes + defaultFunctionAttrs).distinct()
         }
@@ -300,9 +302,9 @@ class IrBuilder(private val defaultFunctionAttrs: List<String> = emptyList()) {
         return out.toString()
     }
 
-    /** Standard LLVM enum attributes are bare keywords; target attributes are quoted strings. */
+    /** Standard LLVM enum attributes are bare keywords; key=value pairs stay verbatim; others are quoted. */
     private fun formatAttribute(attr: String): String =
-        if (attr in KEYWORD_ATTRIBUTES) attr else "\"$attr\""
+        if (attr in KEYWORD_ATTRIBUTES || '=' in attr) attr else "\"$attr\""
 
     companion object {
         private val KEYWORD_ATTRIBUTES = setOf("alwaysinline", "noinline", "naked")

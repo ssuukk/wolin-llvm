@@ -31,18 +31,18 @@ private const val WIN_MENU_TITLE: ubyte[3] = [0x57, 0x69, 0x6e]             // "
 
 // Built-in System Menu ("Wolin") items (placed in .ovl1 alongside dropdown code):
 //   id 1: "About"
-//   id 3: "Task Info" (opens the Task Manager app)
+//   id 3: "Launcher" (opens the Launcher app)
 //   id 2: "Close Win"
 @section(".ovl1")
-private const val SYS_ITEMS_TEXT: ubyte[23] = [
-    0x41, 0x62, 0x6f, 0x75, 0x74,                         // "About"     (0, 5)
-    0x54, 0x61, 0x73, 0x6b, 0x20, 0x49, 0x6e, 0x66, 0x6f, // "Task Info" (5, 9)
-    0x43, 0x6c, 0x6f, 0x73, 0x65, 0x20, 0x57, 0x69, 0x6e  // "Close Win" (14, 9)
+private const val SYS_ITEMS_TEXT: ubyte[22] = [
+    0x41, 0x62, 0x6f, 0x75, 0x74,                   // "About"     (0, 5)
+    0x4c, 0x61, 0x75, 0x6e, 0x63, 0x68, 0x65, 0x72, // "Launcher"  (5, 8)
+    0x43, 0x6c, 0x6f, 0x73, 0x65, 0x20, 0x57, 0x69, 0x6e // "Close Win" (13, 9)
 ]
 @section(".ovl1")
-private const val SYS_ITEM_OFF: ubyte[3] = [0, 5, 14]
+private const val SYS_ITEM_OFF: ubyte[3] = [0, 5, 13]
 @section(".ovl1")
-private const val SYS_ITEM_LEN: ubyte[3] = [5, 9, 9]
+private const val SYS_ITEM_LEN: ubyte[3] = [5, 8, 9]
 @section(".ovl1")
 private const val WIN_ACT_MARK: ubyte[1] = [0x3e] // '>' active window indicator
 
@@ -421,7 +421,7 @@ private fun guiMenuHandleDropClickOvl(x: uword, y: ubyte) {
         if (menuIdx == 0) {
             guiLastSysMenuAction = itemId
             if (itemId == 3) {
-                guiTaskManagerOpen()
+                guiLauncherOpen()
             } else if (itemId == 2 && guiActiveWin != GUI_WIN_NONE) {
                 postSimpleWinEvent(guiActiveWin, GuiEventType.CLOSE)
             }

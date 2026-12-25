@@ -53,18 +53,42 @@ object GuiSyscallRuntime {
         for (e in ENTRIES) {
             asmLines += "  jmp .Lgui_sys_${e.name}"
         }
+        // $0966: zero-spill .wlib call dispatcher (inline .byte slot; .word vecAddr)
+        asmLines += "  jmp .Lgui_sys_guiLibCall"
         asmLines += ""
         asmLines += ".section .text.__wolin_gui_syscalls,\"ax\",@progbits"
         asmLines += ".globl \"wolin.gui.syscall_impl.__osGuiSyscallTable\""
         asmLines += "\"wolin.gui.syscall_impl.__osGuiSyscallTable\":"
         asmLines += "  rts"
-        // Shared __rc0..__rc31 save/call/restore trampoline: caller pushes
-        // (helper - 1) hi then lo on stack? Even simpler: store target in
-        // $02C0/$02C1? No — use a 2-byte jump target on stack via RTS trick!
-        // Caller sets A/X/Y in $02B0..$02B2, puts target lo/hi in A/X, jumps here.
-        asmLines += ".Lgui_sys_enter:"
+        asmLines += ".Lgui_helper_tbl:"
+        for (e in ENTRIES) {
+            asmLines += "  .word \"${helperSymbol(e.helper)}\""
+        }
+        // Shared __rc0..__rc31 save/call/restore dispatchers.
+        // Caller holds SEI, has saved Y in $02B2, and passes (index * 2) in Y.
+        asmLines += ".Lgui_call_void:"
+        asmLines += "  jsr .Lgui_call_common"
+        asmLines += "  cli"
+        asmLines += "  rts"
+        asmLines += ".Lgui_call_word:"
+        asmLines += "  jsr .Lgui_call_common"
+        asmLines += "  lda \$02b3"
+        asmLines += "  ldx \$02b4"
+        asmLines += "  cli"
+        asmLines += "  rts"
+        asmLines += ".Lgui_call_bool:"
+        asmLines += "  jsr .Lgui_call_common"
+        asmLines += "  lda \$02b5"
+        asmLines += "  lsr a"
+        asmLines += "  cli"
+        asmLines += "  rts"
+        asmLines += ".Lgui_call_common:"
+        asmLines += "  sta \$02b0"
+        asmLines += "  stx \$02b1"
+        asmLines += "  lda .Lgui_helper_tbl,y"
         asmLines += "  sta \$02c0"
-        asmLines += "  stx \$02c1"
+        asmLines += "  lda .Lgui_helper_tbl+1,y"
+        asmLines += "  sta \$02c1"
         asmLines += "  ldx #\$1f"
         asmLines += ".Lgui_sys_save:"
         asmLines += "  lda \$0002,x"
@@ -82,39 +106,93 @@ object GuiSyscallRuntime {
         asmLines += "  rts"
         asmLines += ".Lgui_sys_indirect:"
         asmLines += "  jmp (\$02c0)"
-        for (e in ENTRIES) {
-            asmLines += ""
-            asmLines += ".Lgui_sys_${e.name}:"
-            // Mask IRQs (SEI preserves A/X/Y) while shared $02B0-$02B5 /
-            // $02C0-$02C1 scratch is live across __rc save/restore. Helpers
-            // re-enable IRQs before blocking and mask them again before writing
-            // return scratch; CLI below preserves A/X/Y and Carry.
-            asmLines += "  sei"
-            asmLines += "  sta \$02b0"
-            asmLines += "  stx \$02b1"
-            asmLines += "  sty \$02b2"
-            asmLines += "  lda #<(\"${helperSymbol(e.helper)}\")"
-            asmLines += "  ldx #>(\"${helperSymbol(e.helper)}\")"
-            asmLines += "  jsr .Lgui_sys_enter"
-            when (e.result) {
-                Result.VOID -> {
-                    asmLines += "  cli"
-                    asmLines += "  rts"
-                }
-                Result.UBYTE, Result.UWORD -> {
-                    asmLines += "  lda \$02b3"
-                    asmLines += "  ldx \$02b4"
-                    asmLines += "  cli"
-                    asmLines += "  rts"
-                }
-                Result.BOOL -> {
-                    asmLines += "  lda \$02b5"
-                    asmLines += "  lsr a"
-                    asmLines += "  cli"
-                    asmLines += "  rts"
-                }
+        ENTRIES.forEachIndexed { idx, e ->
+            val target = when (e.result) {
+                Result.VOID -> ".Lgui_call_void"
+                Result.UBYTE, Result.UWORD -> ".Lgui_call_word"
+                Result.BOOL -> ".Lgui_call_bool"
             }
+            asmLines += ".Lgui_sys_${e.name}:"
+            asmLines += "  sei"
+            asmLines += "  sty \$02b2"
+            asmLines += "  ldy #${idx * 2}"
+            asmLines += "  jmp $target"
         }
+
+        // Zero-spill .wlib dispatcher ($0966): called via 6-byte app stub:
+        //   jsr $0966 ; .byte slot ; .word vecAddr
+        // Preserves A, X, Y, P, and ALL __rc0..__rc31 across slot switch + return!
+        // Uses page-2 scratch $027A-$027D and ZP $fb/$fc strictly under SEI.
+        asmLines += ""
+        asmLines += ".Lgui_sys_guiLibCall:"
+        asmLines += "  php"
+        asmLines += "  sei"
+        asmLines += "  sta \$027a"
+        asmLines += "  stx \$027b"
+        asmLines += "  sty \$027c"
+        asmLines += "  pla"
+        asmLines += "  sta \$027d"
+        asmLines += "  pla"
+        asmLines += "  sta \$fb"
+        asmLines += "  pla"
+        asmLines += "  sta \$fc"
+        asmLines += "  ldy #\$01"
+        asmLines += "  lda (\$fb),y"
+        asmLines += "  ldx \"wolin.os.kernel.osCurTask\""
+        asmLines += "  ldy \$0261,x"
+        asmLines += "  sta \$0261,x"
+        asmLines += "  cmp \$0260"
+        asmLines += "  beq .Lgui_lib_call_mapped"
+        asmLines += "  tya"
+        asmLines += "  pha"
+        asmLines += "  ldy #\$01"
+        asmLines += "  lda (\$fb),y"
+        asmLines += "  jsr __wolin_wlib_fetch"
+        asmLines += "  jmp .Lgui_lib_call_go"
+        asmLines += ".Lgui_lib_call_mapped:"
+        asmLines += "  tya"
+        asmLines += "  pha"
+        asmLines += ".Lgui_lib_call_go:"
+        asmLines += "  lda #>(.Lgui_lib_call_ret - 1)"
+        asmLines += "  pha"
+        asmLines += "  lda #<(.Lgui_lib_call_ret - 1)"
+        asmLines += "  pha"
+        asmLines += "  ldy #\$03"
+        asmLines += "  lda (\$fb),y"
+        asmLines += "  pha"
+        asmLines += "  dey"
+        asmLines += "  lda (\$fb),y"
+        asmLines += "  pha"
+        asmLines += "  lda \$027d"
+        asmLines += "  pha"
+        asmLines += "  lda \$027a"
+        asmLines += "  ldx \$027b"
+        asmLines += "  ldy \$027c"
+        asmLines += "  rti"
+        asmLines += ".Lgui_lib_call_ret:"
+        asmLines += "  php"
+        asmLines += "  sei"
+        asmLines += "  sta \$027a"
+        asmLines += "  stx \$027b"
+        asmLines += "  sty \$027c"
+        asmLines += "  pla"
+        asmLines += "  sta \$027d"
+        asmLines += "  pla"
+        asmLines += "  ldx \"wolin.os.kernel.osCurTask\""
+        asmLines += "  sta \$0261,x"
+        asmLines += "  cmp #\$ff"
+        asmLines += "  beq .Lgui_lib_call_ret_done"
+        asmLines += "  cmp \$0260"
+        asmLines += "  beq .Lgui_lib_call_ret_done"
+        asmLines += "  jsr __wolin_wlib_fetch"
+        asmLines += ".Lgui_lib_call_ret_done:"
+        asmLines += "  lda \$027d"
+        asmLines += "  pha"
+        asmLines += "  lda \$027a"
+        asmLines += "  ldx \$027b"
+        asmLines += "  ldy \$027c"
+        asmLines += "  plp"
+        asmLines += "  rts"
 
         val moduleAsm = asmLines
             .filter { it.isNotEmpty() }

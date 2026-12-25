@@ -71,12 +71,19 @@ class TextDocRunTest {
                 tdocInsertChar(a' ')
                 outMeta[15] = pasteN.lo
                 outMeta[16] = tdocLen.lo
-                outMeta[17] = tdocAttrAt(0) // pasted 'W' preserves BOLD | UNDERLINE | CENTER (0x13)
+                outMeta[17] = tdocAttrAt(0) // plain UTF-8 OS clipboard paste inherits cursor style + align (0x10)
 
                 // 5. Backspace removes the inserted space, then hit-test line 0 at px 0 -> offset 0
                 tdocBackspace()
                 outMeta[18] = tdocLen.lo
                 outMeta[19] = tdocHitTestLine(0, 0).lo
+
+                // Re-apply Bold + Underline to pasted "Wolin" for the WD1 rich-text round-trip test.
+                tdocMark = 0
+                tdocCursor = 5
+                tdocToggleStyle(TDOC_BOLD)
+                tdocToggleStyle(TDOC_UNDERLINE)
+                tdocClearMark()
 
                 // 6. Stream-save WD1 rich format in 7-byte chunks and reload in 7-byte chunks
                 outMeta[20] = if (tdocHasFormatting()) 1 else 0
@@ -162,6 +169,7 @@ class TextDocRunTest {
                 stdlib.resolve("c64/reu.kt").toString(),
                 stdlib.resolve("wolin/gui/syscalls.kt").toString(),
                 stdlib.resolve("wolin/gui/client/reu_buf.kt").toString(),
+                stdlib.resolve("wolin/gui/client/clipboard.kt").toString(),
                 stdlib.resolve("wolin/gui/client/text_doc.kt").toString(),
                 src.toString(),
             ),
@@ -194,7 +202,7 @@ class TextDocRunTest {
         assertEquals(17, mem[14].toInt() and 0xff, "len after cut == 17")
         assertEquals(5, mem[15].toInt() and 0xff, "pasted 5 chars")
         assertEquals(23, mem[16].toInt() and 0xff, "len after paste + space == 23")
-        assertEquals(0x13, mem[17].toInt() and 0xff, "pasted W preserves 0x13 attr")
+        assertEquals(0x10, mem[17].toInt() and 0xff, "pasted W uses plain UTF-8 OS clipboard + current align 0x10")
         assertEquals(22, mem[18].toInt() and 0xff, "len after backspace == 22")
         assertEquals(0, mem[19].toInt() and 0xff, "hitTestLine(0, 0) == 0")
 
