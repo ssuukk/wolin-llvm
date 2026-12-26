@@ -315,7 +315,7 @@ internal fun compileToPrgFile(
         )
     }
     val llFiles = try {
-        writeIrFiles(compiled, workDir, osGuiDrv, wlibSpec)
+        writeIrFiles(compiled, workDir, osGuiDrv, wlibSpec, osGuiProc)
     } catch (e: IllegalStateException) {
         System.err.println("error: ${e.message}")
         return null
@@ -439,7 +439,7 @@ internal fun compileToPrgFile(
     try {
         linker.link(
             llFiles, output, workDir, rustArchives, map, resolvedScript,
-            zpAvail, optLevel, noStartFiles = osGuiDrv || osGuiLibSlot != null,
+            zpAvail, optLevel, noStartFiles = osGuiProc || osGuiDrv || osGuiLibSlot != null,
             extraLinkArgs = extraLinkArgs,
         )
     } catch (e: IllegalStateException) {
@@ -681,6 +681,7 @@ private fun writeIrFiles(
     dir: Path,
     osGuiDrv: Boolean = false,
     wlibSpec: WlibEmitSpec? = null,
+    osGuiProc: Boolean = false,
 ): List<Path> {
     val llFiles = mutableListOf<Path>()
     for (file in compiled) {
@@ -689,7 +690,7 @@ private fun writeIrFiles(
         llFiles.add(ll)
     }
     val driverLl = dir.resolve("driver.ll")
-    Files.writeString(driverLl, DriverModule(IrBuilder()).emit(compiled, osGuiDrv, wlibSpec))
+    Files.writeString(driverLl, DriverModule(IrBuilder()).emit(compiled, osGuiDrv, wlibSpec, osGuiProc))
     llFiles.add(driverLl)
     return llFiles
 }

@@ -35,6 +35,4 @@ fun main() {
             clock.second
         )
     }
-    sysExit()
-    while (true) {}
 }

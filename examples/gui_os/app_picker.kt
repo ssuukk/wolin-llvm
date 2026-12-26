@@ -35,8 +35,7 @@ fun main() {
     val loadErr: ubyte = filePickLoadBlock(FILE_PICK_BLOCK_REQ, block, 64)
     if (loadErr != 0 || block[0] != FILE_PICK_MAGIC_0 || block[1] != FILE_PICK_MAGIC_1) {
         filePickPublishResult(FILE_REQ_CANCEL, 8, initialName, 0)
-        sysExit()
-        while (true) {}
+        return
     }
 
     var mode: ubyte = block[2]
@@ -93,6 +92,4 @@ fun main() {
     }
     fileReqEnd()
     win.close()
-    sysExit()
-    while (true) {}
 }

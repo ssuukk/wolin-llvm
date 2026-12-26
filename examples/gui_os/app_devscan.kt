@@ -12,6 +12,4 @@ import wolin.os.*
 
 fun main() {
     iecScanDevices()
-    sysExit()
-    while (true) {}
 }

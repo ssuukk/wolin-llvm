@@ -1471,6 +1471,4 @@ fun main() {
         handleEvent(this)
     }
     closeChannel2()
-    sysExit()
-    while (true) {}
 }

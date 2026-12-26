@@ -118,6 +118,9 @@ class OsGuiLinkerTest {
         assertTrue(Regex("""\n\s*80\s+[0-9a-f]+\s+[1-9]""").containsMatchIn(map), map)
         assertTrue(map.contains("__proc_header_start = 0x6000"), map)
         assertTrue(Regex("""\n\s*6010\s+6010\s+.*\.text""").containsMatchIn(map), map)
+        assertTrue(Regex("""\n\s*6010\s+6010\s+[0-9a-f]+\s+1\s+__wproc_start""").containsMatchIn(map), map)
+        assertTrue(!map.contains("libcrt0.a"), "expected -nostartfiles without libcrt0.a:\n$map")
+        assertTrue(!map.contains("crt0.o"), "expected -nostartfiles without crt0.o:\n$map")
         assertTrue(map.contains("__proc_zp_start = 0x0080"), map)
         assertTrue(map.contains("__proc_zp_end = 0x00fa") || map.contains("__proc_zp_end = 0x00FA"), map)
     }

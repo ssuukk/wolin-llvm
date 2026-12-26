@@ -258,6 +258,4 @@ fun main() {
             redraw()
         }
     }
-    sysExit()
-    while (true) {}
 }

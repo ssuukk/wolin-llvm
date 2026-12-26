@@ -55,6 +55,7 @@ class DriverModule(private val b: IrBuilder) {
         files: List<CompiledFile>,
         osGuiDrv: Boolean = false,
         wlibSpec: WlibEmitSpec? = null,
+        osGuiProc: Boolean = false,
     ): String {
         if (osGuiDrv) {
             return emitGuiDriver(files)
@@ -62,7 +63,16 @@ class DriverModule(private val b: IrBuilder) {
         if (wlibSpec != null) {
             return emitGuiLib(wlibSpec)
         }
-        b.startFunction("main", IrType.I32)
+        if (osGuiProc) {
+            // `--os-gui-proc` links with `-nostartfiles`: osLoadProcessFromReu
+            // already initializes `.zp.data`, zeroes `.zp.bss`/`.bss`/`.noinit`,
+            // sets `__rs0 = $D000`, and pushes `osTaskExit - 1` onto the hardware
+            // stack. Placing `__wproc_start` in `.init.100` locates it at `_start`
+            // ($6010); returning via `RTS` cleanly invokes `osTaskExit()`.
+            b.startFunction("__wproc_start", IrType.Void, section = ".init.100")
+        } else {
+            b.startFunction("main", IrType.I32)
+        }
         for (file in files) {
             val init = file.initFnName ?: continue
             b.callVoid(init, emptyList())
@@ -71,7 +81,11 @@ class DriverModule(private val b: IrBuilder) {
         check(mains.size <= 1) { "main must be defined in exactly one place" }
         val userMain = mains.firstOrNull()
         userMain?.let { b.callVoid("${it.mangledPrefix}.main", emptyList()) }
-        b.ret(IrValue("0", IrType.I32))
+        if (osGuiProc) {
+            b.ret(null)
+        } else {
+            b.ret(IrValue("0", IrType.I32))
+        }
         b.endFunction()
 
         val declares = files.mapNotNull { it.initFnName }.map { "declare void ${quoted(it)}()" } +
@@ -168,6 +182,7 @@ class DriverModule(private val b: IrBuilder) {
         val hasOsSyscalls = OsSyscallRuntime.TRIGGER_SYMBOL in externals
         val hasGuiSyscalls = GuiSyscallRuntime.TRIGGER_SYMBOL in externals
         val extraUsed = buildList {
+            if (osGuiProc) add("__wproc_start")
             if (hasOsSyscalls) addAll(OsSyscallRuntime.usedSymbols())
             if (hasGuiSyscalls) addAll(GuiSyscallRuntime.usedSymbols())
         }
@@ -177,16 +192,16 @@ class DriverModule(private val b: IrBuilder) {
             ""
         }
         val osSyscallRuntime = if (hasOsSyscalls) {
-            OsSyscallRuntime.emit(includeUsed = !hasOsSwitch && !hasGuiSyscalls)
+            OsSyscallRuntime.emit(includeUsed = false)
         } else {
             ""
         }
         val guiSyscallRuntime = if (hasGuiSyscalls) {
-            GuiSyscallRuntime.emit(includeUsed = !hasOsSwitch && !hasOsSyscalls)
+            GuiSyscallRuntime.emit(includeUsed = false)
         } else {
             ""
         }
-        val combinedSyscallUsed = if (!hasOsSwitch && hasOsSyscalls && hasGuiSyscalls) {
+        val combinedSyscallUsed = if (!hasOsSwitch && extraUsed.isNotEmpty()) {
             val usedList = extraUsed.joinToString(",\n") { "  ptr @\"$it\"" }
             "@llvm.used = appending global [${extraUsed.size} x ptr] [\n$usedList\n], section \"llvm.metadata\""
         } else {

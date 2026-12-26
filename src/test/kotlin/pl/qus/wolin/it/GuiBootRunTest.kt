@@ -31,18 +31,18 @@ class GuiBootRunTest {
             import wolin.os.*
 
             @zeropage var zpInit: ubyte = 0x2A
+            @section(".bss") var bssZero: ubyte = 0
             var procLocal: ubyte = 0x10
 
             fun main() {
                 // Sleep 1 tick so 0xFFFE hardware IRQ wakes this 0x6000 process, then
-                // verify process ZP initializer survived seeding and report via mailbox 2.
+                // verify process ZP initializer and zeroed BSS survived seeding, report
+                // via mailbox 2, and return normally (RTS -> osTaskExit).
                 sysSleep(1)
-                val sum: ubyte = zpInit + procLocal
+                val sum: ubyte = zpInit + procLocal + bssZero
                 val t: uword = sysTicks()
                 val okHi: ubyte = if (t > 0) 1 else 0
                 sysSend(2, uword(okHi, sum))
-                sysExit()
-                while (true) {}
             }
             """.trimIndent(),
         )

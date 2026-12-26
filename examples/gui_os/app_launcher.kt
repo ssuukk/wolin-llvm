@@ -196,6 +196,4 @@ fun main() {
             }
         }
     }
-    sysExit()
-    while (true) {}
 }

@@ -845,6 +845,4 @@ fun main() {
     win.eventLoop {
         handleEvent(this)
     }
-    sysExit()
-    while (true) {}
 }

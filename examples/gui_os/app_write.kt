@@ -956,6 +956,4 @@ fun main() {
             handleMouseEvent(this)
         }
     }
-    sysExit()
-    while (true) {}
 }

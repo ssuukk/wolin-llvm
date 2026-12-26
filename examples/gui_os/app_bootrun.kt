@@ -143,6 +143,4 @@ fun main() {
             sysExecReu(15, 2)
         }
     }
-    sysExit()
-    while (true) {}
 }

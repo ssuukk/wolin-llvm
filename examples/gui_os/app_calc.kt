@@ -618,6 +618,4 @@ fun main() {
         }
         if (dirty && win.running) redraw()
     }
-    sysExit()
-    while (true) {}
 }

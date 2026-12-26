@@ -96,6 +96,4 @@ fun main() {
             win.close()
         }
     }
-    sysExit()
-    while (true) {}
 }
