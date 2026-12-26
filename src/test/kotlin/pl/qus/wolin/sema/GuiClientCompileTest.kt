@@ -200,6 +200,31 @@ class GuiClientCompileTest {
         assertEquals(0, rc, "app_files.wproc should compile cleanly")
         val size = outPrg.readBytes().size
         assertTrue(size in 100 until 20480, "app_files.wproc with shared libs should be < 20 KiB, got $size bytes")
+
+        val wifiPrg = dir.resolve("app_wifiprefs.prg")
+        val wifiRc = runCli(
+            listOf(
+                "--os-gui-proc",
+                "--wlib", dir.resolve("guikit.wlib.exports").toString(),
+                "--wlib", dir.resolve("ieclib.wlib.exports").toString(),
+                "--wlib", dir.resolve("cliplib.wlib.exports").toString(),
+                "-o", wifiPrg.toString(),
+                stdlib.resolve("c64/reu.kt").toString(),
+                stdlib.resolve("wolin/os/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/client/reu_buf.kt").toString(),
+                stdlib.resolve("wolin/gui/client/batch.kt").toString(),
+                stdlib.resolve("wolin/gui/client/fmt.kt").toString(),
+                stdlib.resolve("wolin/gui/client/clipboard.kt").toString(),
+                stdlib.resolve("wolin/gui/client/widget.kt").toString(),
+                stdlib.resolve("wolin/gui/client/controls.kt").toString(),
+                stdlib.resolve("wolin/gui/client/iec_client.kt").toString(),
+                Path.of("examples/gui_os/app_wifiprefs.kt").toString(),
+            ),
+        )
+        assertEquals(0, wifiRc, "app_wifiprefs.wproc should compile cleanly with shared libs")
+        val wifiSize = wifiPrg.readBytes().size
+        assertTrue(wifiSize in 100 until 16384, "app_wifiprefs.wproc should fit in 16 KiB wlib window, got $wifiSize bytes")
     }
 
     @Test fun `Write word processor app compiles cleanly within 24 KiB window`() {

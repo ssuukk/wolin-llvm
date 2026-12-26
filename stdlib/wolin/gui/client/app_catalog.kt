@@ -12,9 +12,9 @@ struct GuiAppEntry {
     var system: ubyte
 }
 
-const val GUI_APP_COUNT: ubyte = 11
+const val GUI_APP_COUNT: ubyte = 12
 
-const val GUI_APPS: GuiAppEntry[11] = [
+const val GUI_APPS: GuiAppEntry[12] = [
     [a"Files", a"FILES", 10, 0, 0],
     [a"Hello", a"HELLO", 15, 1, 0],
     [a"Clock", a"CLOCK", 0, 4, 0],
@@ -24,6 +24,7 @@ const val GUI_APPS: GuiAppEntry[11] = [
     [a"Write", a"WRITE", 13, 7, 0],
     [a"Prefs", a"PREFS", 14, 8, 1],
     [a"Time Prefs", a"TIMEPREFS", 0, 4, 1],
+    [a"WiFi Prefs", a"WIFIPREFS", 0, 6, 1],
     [a"Tasks", a"TASKS", 11, 5, 1],
     [a"Launcher", a"LAUNCHER", 9, 0, 0]
 ]

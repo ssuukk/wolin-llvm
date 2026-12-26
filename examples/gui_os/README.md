@@ -30,6 +30,7 @@ loading.
 | `app_picker.prg` (`PICKER`) | Disk (own REU bank) | Standalone modal IEC/Meatloaf file picker: receives Open/Save requests through Bank 0 `$7E00/$7E40`, full 240-entry `iec_dir.kt` list in its own 64 KiB REU bank, device 8..30 selection, Manual Path/URL bar, shared `ScrollBar`, directory navigation/UTF-8 names, publishes the chosen filename and exits; loaded from the boot device like other on-demand apps |
 | `app_prefs.prg` (`PREFS`) | Disk / REU Bank 14 | Input Preferences app: shows active `WKM1` keyboard layout and `WMD1` mouse driver, hot-swaps layouts (`US`, `PL`, `DE`) and drivers (`1351`, `JOY2`, `AMIGA`) at runtime, plus a live UTF-8 test `TextBox` |
 | `app_timeprefs.prg` (`TIMEPREFS`) | Disk | Time Preferences applet: edit the shared OS wall clock (`YYYY-MM-DD HH:MM:SS`), set Meatloaf's time zone (`T-WZ:<IANA-or-POSIX>`), read the current Meatloaf time zone (`T-RZ`), and sync the OS clock from Meatloaf `T-RI` |
+| `app_wifiprefs.prg` (`WIFIPREFS`) | Disk | WiFi Preferences applet: talks to Meatloaf's native `WIFI` command on Device `#30` ch 15 (`WIFI`, `WIFI:SCAN`, `WIFI:LIST`, `WIFI:CONNECT`, `WIFI:DISCONNECT`, `WIFI:ENABLE`/`DISABLE`, `WIFI:FORGET`) with live status/IP/RSSI, scrollable scan/saved list, and 32/63-char SSID/passphrase editing with clipboard support |
 | `app_devscan.prg` (`DEVSCAN`) | Disk (headless) | Fire-and-forget IEC bus scanner: probes devices `8..30` via `iecScanDevices()` in `IECLIB` (`TALK` + `SECOND $6F` turnaround + `UNTALK`), caches the 32-bit presence bitmask in resident `$02ED–$02F1`, and exits |
 | `app_timesync.prg` (`TIMESYNC`) | Disk (headless) | Fire-and-forget clock sync: probes Meatloaf `X?`, runs `T-RI`, writes the shared OS wall clock/date, exits and frees its REU bank |
 | `app_bootrun.prg` (`START`) | Disk (headless) | Boot-time script runner: reads `STARTUP` from the boot path, executes one filename or URL per line via IEC EXEC, then exits; falls back to `HELLO` when the script is missing/empty |
@@ -138,6 +139,7 @@ examples/gui_os/meatloaf/
   PICKER      Standalone file picker launched by Write (own REU bank)
   PREFS       Input Prefs app (hot-swap UTF-8 keymaps & mouse drivers, REU Bank 14)
   TIMEPREFS   Time Prefs app (set OS clock/time zone, sync from Meatloaf)
+  WIFIPREFS   WiFi Prefs app (Meatloaf Device #30 WIFI scan/connect/saved/radio)
 ```
 
 Copy the contents of that directory to one directory on device 8 (Meatloaf SD

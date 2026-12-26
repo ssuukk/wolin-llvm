@@ -206,6 +206,7 @@ java -cp "$CP" pl.qus.wolin.driver.MainKt \
 build_app app_tasks
 build_app app_prefs "$STD/wolin/gui/client/iec_client.kt"
 build_app app_timeprefs "$STD/wolin/gui/client/iec_client.kt"
+build_app app_wifiprefs "$STD/wolin/gui/client/iec_client.kt"
 
 build_headless() {
   NAME="$1"
@@ -357,6 +358,7 @@ if [ -n "$C1541" ]; then
     -write "$OUT_DIR/app_tasks.prg" "tasks,p" \
     -write "$OUT_DIR/app_prefs.prg" "prefs,p" \
     -write "$OUT_DIR/app_timeprefs.prg" "timeprefs,p" \
+    -write "$OUT_DIR/app_wifiprefs.prg" "wifiprefs,p" \
     -write "$OUT_DIR/app_web.prg" "web,p" \
     -write "$OUT_DIR/app_write.prg" "write,p" \
     -write "$OUT_DIR/app_picker.prg" "picker,p" \
@@ -400,6 +402,7 @@ if [ -n "$C1541" ]; then
     -write "$OUT_DIR/app_tasks.prg" "tasks,p" \
     -write "$OUT_DIR/app_prefs.prg" "prefs,p" \
     -write "$OUT_DIR/app_timeprefs.prg" "timeprefs,p" \
+    -write "$OUT_DIR/app_wifiprefs.prg" "wifiprefs,p" \
     -write "$OUT_DIR/app_web.prg" "web,p" \
     -write "$OUT_DIR/app_write.prg" "write,p" \
     -write "$OUT_DIR/app_picker.prg" "picker,p" \
@@ -437,6 +440,7 @@ cp "$OUT_DIR/app_launcher.prg" "$DEPLOY_DIR/LAUNCHER"
 cp "$OUT_DIR/app_tasks.prg" "$DEPLOY_DIR/TASKS"
 cp "$OUT_DIR/app_prefs.prg" "$DEPLOY_DIR/PREFS"
 cp "$OUT_DIR/app_timeprefs.prg" "$DEPLOY_DIR/TIMEPREFS"
+cp "$OUT_DIR/app_wifiprefs.prg" "$DEPLOY_DIR/WIFIPREFS"
 cp "$OUT_DIR/app_web.prg" "$DEPLOY_DIR/WEB"
 cp "$OUT_DIR/app_write.prg" "$DEPLOY_DIR/WRITE"
 cp "$OUT_DIR/app_picker.prg" "$DEPLOY_DIR/PICKER"
