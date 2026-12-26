@@ -272,6 +272,84 @@ class OsGuiLinkerTest {
         assertNotEquals(0, runCli(listOf("--os-gui-proc", "-o", badPrg.toString(), badSrc.toString())))
     }
 
+    @Test fun `@section propagates to string and struct-table string payloads without leaking to resident rodata`() {
+        val (dir, src) = tempSource(
+            "wolinc-gui-ovl-strings",
+            """
+            package app.ovl_str
+            import wolin.gui.*
+
+            struct Entry {
+                var label: string
+                var id: ubyte
+            }
+
+            @section(".ovl0")
+            const val OVL0_NAMES: string[2] = [a"SHARED_STR", a"ONLY_OVL0"]
+
+            @section(".ovl0")
+            const val OVL0_BYTES: ubyte[6] = a"HELLO"
+
+            @section(".ovl1")
+            const val OVL1_TABLE: Entry[2] = [
+                [a"SHARED_STR", 7],
+                [a"ONLY_OVL1", 9]
+            ]
+
+            var sink: ubyte^0x0200
+            var dynIdx: ubyte^0x0201
+
+            @section(".ovl0")
+            private fun readOvl0(i: ubyte, k: ubyte): ubyte {
+                val s: string = OVL0_NAMES[i]
+                return s[k] + OVL0_BYTES[k]
+            }
+
+            @section(".ovl1")
+            private fun readOvl1(i: ubyte, k: ubyte): ubyte {
+                val s: string = OVL1_TABLE[i].label
+                return s[k] + OVL1_TABLE[i].id
+            }
+
+            fun main() {
+                val i: ubyte = dynIdx & 1
+                val k: ubyte = dynIdx & 3
+                val p0: ubyte = procOvlEnter(0)
+                val a: ubyte = readOvl0(i, k)
+                procOvlLeave(p0)
+                val p1: ubyte = procOvlEnter(1)
+                sink = a + readOvl1(i, k)
+                procOvlLeave(p1)
+            }
+            """,
+        )
+        val prg = dir.resolve("ovl_str.prg")
+        val rc = runCli(
+            listOf(
+                "--os-gui-proc", "-o", prg.toString(),
+                "stdlib/c64/reu.kt",
+                "stdlib/wolin/gui/client/overlay.kt",
+                src.toString(),
+            ),
+        )
+        assertEquals(0, rc, "overlay string tables (including duplicate literal across .ovl0/.ovl1) must link cleanly")
+        val bytes = prg.readBytes()
+        val loadEnd = uwordAt(bytes, 8)
+        val residentLen = loadEnd - 0x6000
+        val residentText = String(bytes, 2, residentLen, Charsets.ISO_8859_1)
+        val extText = String(bytes, 2 + residentLen, bytes.size - 2 - residentLen, Charsets.ISO_8859_1)
+        // None of the overlay string payloads may leak into resident RAM (.rodata).
+        assertTrue(!residentText.contains("SHARED_STR"), "SHARED_STR leaked into resident image")
+        assertTrue(!residentText.contains("ONLY_OVL0"), "ONLY_OVL0 leaked into resident image")
+        assertTrue(!residentText.contains("HELLO"), "HELLO leaked into resident image")
+        // All payloads must be present in the REU overlay extension (SHARED_STR twice: once in .ovl0, once in .ovl1).
+        val firstShared = extText.indexOf("SHARED_STR")
+        val secondShared = extText.indexOf("SHARED_STR", firstShared + 1)
+        assertTrue(firstShared >= 0 && secondShared > firstShared, "expected separate SHARED_STR copies in .ovl0 and .ovl1")
+        assertTrue(extText.contains("ONLY_OVL0"), "ONLY_OVL0 missing from overlay extension")
+        assertTrue(extText.contains("HELLO"), "HELLO missing from overlay extension")
+    }
+
     @Test fun `GUI profiles are mutually exclusive with each other and other profiles`() {
         val (dir, src) = tempSource("wolinc-gui-cli", "fun main() { }")
         val out = dir.resolve("t.prg")

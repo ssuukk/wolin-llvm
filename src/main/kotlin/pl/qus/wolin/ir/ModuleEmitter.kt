@@ -340,15 +340,32 @@ class ModuleEmitter(
     /** The module globals: every file-scope variable without a fixed address. */
     private fun emitGlobals(program: Program, prefix: String, constants: MutableList<String>) {
         // String literals referenced by global initialisers: one private
-        // NUL-terminated array per distinct byte sequence.
-        val stringConstants = LinkedHashMap<String, String>()
-        fun stringPointer(bytes: ByteArray): String {
-            val key = bytes.contentToString()
+        // NUL-terminated array per distinct (section, byte sequence) pair.
+        // Propagating a global's explicit non-BSS/non-ZP `@section(...)`
+        // keeps overlay tables (`@section(".ovl2") const val ...: string[N]`)
+        // self-contained without leaking string payloads into resident `.rodata`
+        // or creating cross-overlay references across `NOCROSSREFS`.
+        val stringConstants = LinkedHashMap<Pair<String?, String>, String>()
+        fun stringSectionFor(g: GlobalDecl): String? {
+            val sec = g.section ?: return null
+            if (sec == ".bss" || sec.startsWith(".bss.") ||
+                sec == ".noinit" || sec.startsWith(".noinit.") ||
+                sec.startsWith(".zp.")
+            ) {
+                return null
+            }
+            return sec
+        }
+        fun stringPointer(bytes: ByteArray, section: String? = null): String {
+            val key = section to bytes.contentToString()
             return stringConstants.getOrPut(key) {
                 val name = "@str_g_${stringConstants.size}"
                 val chars = bytes.joinToString("") { llvmEscapeByte(it.toInt() and 0xFF) }
-                constants +=
+                constants += if (section != null) {
+                    "$name = private constant [${bytes.size + 1} x i8] c\"$chars\\00\", section \"$section\""
+                } else {
                     "$name = private unnamed_addr constant [${bytes.size + 1} x i8] c\"$chars\\00\""
+                }
                 name
             }
         }
@@ -374,8 +391,9 @@ class ModuleEmitter(
             // data section, even when the initialiser names an earlier
             // global: the folded value is the same pointer.
             if (g.type.kind == TypeKind.STRING) {
+                val strSec = stringSectionFor(g)
                 val init = (g.constValue as? ConstValue.StringValue)
-                    ?.let { stringPointer(it.bytes) } ?: "null"
+                    ?.let { stringPointer(it.bytes, strSec) } ?: "null"
                 constants += placedGlobal(g, isZeroInit = init == "null", "@\"$prefix.${g.name}\" = global ptr $init")
                 continue
             }
@@ -389,9 +407,10 @@ class ModuleEmitter(
                 val count = arrayCount(g.type)
                 val aggregate = g.constValue
                 if (aggregate is ConstValue.StringArrayValue) {
+                    val strSec = stringSectionFor(g)
                     val entries = (0 until count).joinToString(", ") { i ->
                         val value = aggregate.elements.getOrNull(i)
-                        if (value is ConstValue.StringValue) "ptr ${stringPointer(value.bytes)}" else "ptr null"
+                        if (value is ConstValue.StringValue) "ptr ${stringPointer(value.bytes, strSec)}" else "ptr null"
                     }
                     val linkage = if (g.isConst) "constant" else "global"
                     constants += placedGlobal(
@@ -402,7 +421,10 @@ class ModuleEmitter(
                     continue
                 }
                 if (aggregate is ConstValue.StructArrayValue) {
-                    constants += emitStructTable(prefix, g, count, aggregate, ::stringPointer)
+                    val strSec = stringSectionFor(g)
+                    constants += emitStructTable(prefix, g, count, aggregate) { bytes ->
+                        stringPointer(bytes, strSec)
+                    }
                     continue
                 }
                 if (ety.kind == TypeKind.STRUCT) {

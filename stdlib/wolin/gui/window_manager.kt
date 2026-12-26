@@ -29,41 +29,31 @@ private var guiTitleCmp: ubyte[24]^0xff98
 private const val GUI_OVL_SYSAPP: ubyte = 2
 
 @section(".ovl2")
-private const val SYS_APP_NAMES: ubyte[21] = [
-    0x46, 0x49, 0x4c, 0x45, 0x53,                   // "FILES"    (slot 0, off 0, len 5)
-    0x54, 0x41, 0x53, 0x4b, 0x53,                   // "TASKS"    (slot 1, off 5, len 5)
-    0x57, 0x45, 0x42,                               // "WEB"      (slot 2, off 10, len 3)
-    0x4c, 0x41, 0x55, 0x4e, 0x43, 0x48, 0x45, 0x52  // "LAUNCHER" (slot 3, off 13, len 8)
-]
-@section(".ovl2")
-private const val SYS_APP_OFF: ubyte[4] = [0, 5, 10, 13]
-@section(".ovl2")
-private const val SYS_APP_LEN: ubyte[4] = [5, 5, 3, 8]
+private const val SYS_APP_NAMES: string[4] = [a"FILES", a"TASKS", a"WEB", a"LAUNCHER"]
 @section(".ovl2")
 private const val SYS_APP_BANK: ubyte[4] = [
     GUI_FILES_APP_BANK, GUI_TASKS_APP_BANK, GUI_WEB_APP_BANK, GUI_LAUNCHER_APP_BANK
 ]
 // Window titles used to locate an already-running core app regardless of which
-// REU bank it was loaded into. Packed ASCII: "Volumes", "Task Manager", "Web", "Launcher".
+// REU bank it was loaded into.
 @section(".ovl2")
-private const val SYS_APP_TITLES: ubyte[30] = [
-    0x56, 0x6f, 0x6c, 0x75, 0x6d, 0x65, 0x73,                               // "Volumes" (0, 7)
-    0x54, 0x61, 0x73, 0x6b, 0x20, 0x4d, 0x61, 0x6e, 0x61, 0x67, 0x65, 0x72, // "Task Manager" (7, 12)
-    0x57, 0x65, 0x62,                                                       // "Web" (19, 3)
-    0x4c, 0x61, 0x75, 0x6e, 0x63, 0x68, 0x65, 0x72                          // "Launcher" (22, 8)
-]
-@section(".ovl2")
-private const val SYS_APP_TITLE_OFF: ubyte[4] = [0, 7, 19, 22]
-@section(".ovl2")
-private const val SYS_APP_TITLE_LEN: ubyte[4] = [7, 12, 3, 8]
+private const val SYS_APP_TITLES: string[4] = [a"Volumes", a"Task Manager", a"Web", a"Launcher"]
 
 // --- App activation helpers (used by Desktop Icons and Wolin -> Launcher; Overlay 2) --
 
-// Locate an existing window whose title matches the packed title table entry.
+@section(".ovl2")
+private fun guiStrLenOvl(s: string): ubyte {
+    var n: ubyte = 0
+    while (n < 255 && s[n] != 0) n++
+    return n
+}
+
+// Locate an existing window whose title matches [title].
 // Avoids matching process banks: dynamically loaded apps can land in the same
 // REU bank number as a pre-packed core app (e.g. prefs in bank 11).
 @section(".ovl2")
-private fun guiFindAppWindowByTitle(titleOff: ubyte, titleLen: ubyte): ubyte {
+private fun guiFindAppWindowByTitle(title: string): ubyte {
+    val titleLen: ubyte = guiStrLenOvl(title)
     var w: ubyte = 0
     while (w < GUI_MAX_WINDOWS) {
         if (guiWinUsed[w] && guiWinTitleLen[w] == titleLen) {
@@ -75,7 +65,7 @@ private fun guiFindAppWindowByTitle(titleOff: ubyte, titleLen: ubyte): ubyte {
             var i: ubyte = 0
             var match: bool = true
             while (i < titleLen) {
-                if (guiTitleCmp[i] != SYS_APP_TITLES[titleOff + i]) {
+                if (guiTitleCmp[i] != title[i]) {
                     match = false
                     break
                 }
@@ -121,7 +111,7 @@ private fun guiActivateSystemAppOvl(slot: ubyte) {
             return
         }
     }
-    val existing: ubyte = guiFindAppWindowByTitle(SYS_APP_TITLE_OFF[slot], SYS_APP_TITLE_LEN[slot])
+    val existing: ubyte = guiFindAppWindowByTitle(SYS_APP_TITLES[slot])
     if (existing != GUI_WIN_NONE) {
         guiSysAppTid[slot] = guiWinOwner[existing]
         guiFocusWindow(existing)
@@ -136,12 +126,11 @@ private fun guiActivateSystemAppOvl(slot: ubyte) {
         if (dev < 8 || dev > 30) dev = 8
         guiRowInvalidate()
         val blen: ubyte = guiIecOpBootPath(0x80)
-        val off: ubyte = SYS_APP_OFF[slot]
-        val nlen: ubyte = SYS_APP_LEN[slot]
-        var i: ubyte = 0
-        while (i < nlen) {
-            guiRowBuf[(blen + i).toUword()] = SYS_APP_NAMES[off + i]
-            i++
+        val name: string = SYS_APP_NAMES[slot]
+        var nlen: ubyte = 0
+        while (nlen < 255 && name[nlen] != 0) {
+            guiRowBuf[(blen + nlen).toUword()] = name[nlen]
+            nlen++
         }
         val res: uword = guiIecOpExec(dev, 2, (blen + nlen) | 0x80)
         spawned = res.lo
