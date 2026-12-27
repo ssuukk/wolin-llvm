@@ -68,17 +68,19 @@ build_drv drv_joy2 drv_joy2
 build_drv drv_amiga drv_amiga
 
 echo "Building shared libraries (.wlib, REU Bank 6 slots 0..2, \$A000-\$BFFF)..."
-echo "  Slot 0: guikit.wlib (DrawBatch + fmt)"
+echo "  Slot 0: guikit.wlib (DrawBatch + fmt + StrBuf)"
 java -cp "$CP" pl.qus.wolin.driver.MainKt \
   --os-gui-lib 0 \
   --wlib-export "$STD/wolin/gui/client/batch.kt" \
   --wlib-export "$STD/wolin/gui/client/fmt.kt" \
+  --wlib-export "$STD/wolin/strbuf.kt" \
   -o "$OUT_DIR/guikit.wlib" \
   "$STD/c64/reu.kt" \
   "$STD/wolin/os/syscalls.kt" \
   "$STD/wolin/gui/syscalls.kt" \
   "$STD/wolin/gui/client/batch.kt" \
-  "$STD/wolin/gui/client/fmt.kt"
+  "$STD/wolin/gui/client/fmt.kt" \
+  "$STD/wolin/strbuf.kt"
 
 echo "  Slot 1: ieclib.wlib (iec_client + web_url)"
 java -cp "$CP" pl.qus.wolin.driver.MainKt \
@@ -206,7 +208,7 @@ java -cp "$CP" pl.qus.wolin.driver.MainKt \
 build_app app_tasks
 build_app app_prefs "$STD/wolin/gui/client/iec_client.kt"
 build_app app_timeprefs "$STD/wolin/gui/client/iec_client.kt"
-build_app app_wifiprefs "$STD/wolin/gui/client/iec_client.kt"
+build_app app_wifiprefs "$STD/wolin/gui/client/iec_client.kt" "$STD/wolin/strbuf.kt"
 
 build_headless() {
   NAME="$1"

@@ -137,13 +137,7 @@ private noinline fun setStatusCount(prefix: string, n: uword, suffix: string) {
 }
 
 private noinline fun setActiveFilename(nameBuf: ubyte[], nameLen: ubyte) {
-    var k: ubyte = 0
-    while (k < nameLen && k < FNAME_MAX) {
-        fnameBuf[k] = nameBuf[k]
-        k++
-    }
-    fnameBuf[k] = 0
-    fnameLen = k
+    fnameLen = guiBufAppendBytes(fnameBuf, 0, nameBuf, nameLen, FNAME_MAX)
     hasSavedName = true
 }
 
@@ -194,13 +188,7 @@ private fun stageFilename(var dst: ubyte[], nameBuf: ubyte[], nameLen: ubyte, su
         dst[p] = if (iecUtf8Mode) c else iecAsciiToPetscii(c)
         p++; i++
     }
-    var j: ubyte = 0
-    while (suffix[j] != 0 && p < 63) {
-        dst[p] = suffix[j]
-        p++; j++
-    }
-    dst[p] = 0
-    return p
+    return guiBufAppendStr(dst, p, suffix, 63)
 }
 
 @section(".ovl0")
@@ -262,15 +250,14 @@ private fun doSaveFileOvl(nameBuf: ubyte[], nameLen: ubyte) {
     probeMeatloafUtf8()
 
     // Scratch any existing file first (`S:<name>`) — avoids 1541 `@0:` save-replace bugs.
-    ioBuf[0] = a'S'
-    ioBuf[1] = a':'
+    val prefixLen: ubyte = guiBufSetStr(ioBuf, a"S:", 63)
     var k: ubyte = 0
     while (k < nameLen && k < 60) {
         val c: ubyte = nameBuf[k]
-        ioBuf[(2 + k).toUword()] = if (iecUtf8Mode) c else iecAsciiToPetscii(c)
+        ioBuf[prefixLen + k] = if (iecUtf8Mode) c else iecAsciiToPetscii(c)
         k++
     }
-    iecWriteCh15Bytes(iecDevice, ioBuf, 2 + k)
+    iecWriteCh15Bytes(iecDevice, ioBuf, prefixLen + k)
     val (scratchErr, scratchLen) = iecReadCh15Status(iecDevice, ioBuf, 46)
 
     // Open SEQ file for writing: "<name>,S,W"
@@ -391,15 +378,10 @@ private fun drawToolbar(var b: DrawBatch^) {
         )
     } else {
         b.box(FNAME_BOX_X, 1, FNAME_BOX_W, 13, GuiBoxStyle.SINGLE)
-        var p: ubyte = 0
-        var maxName: ubyte = if (fnameLen > 20) 20 else fnameLen
-        while (p < maxName) {
-            runBuf[p] = fnameBuf[p]
-            p++
-        }
-        if (tdocModified && p < 22) {
-            runBuf[p] = a' '; p++
-            runBuf[p] = a'*'; p++
+        val maxName: ubyte = if (fnameLen > 20) 20 else fnameLen
+        var p: ubyte = guiBufAppendBytes(runBuf, 0, fnameBuf, maxName, 22)
+        if (tdocModified) {
+            p = guiBufAppendStr(runBuf, p, a" *", 22)
         }
         b.textBytes(FNAME_BOX_X + 4, 4, runBuf, 0, p, FontStyle.NORMAL)
     }
@@ -534,15 +516,10 @@ private noinline fun redraw() {
 @section(".ovl1")
 private fun beginPromptOvl() {
     promptMode = PROMPT_FIND
-    var i: ubyte = 0
-    while (i < findLen && i < FIND_MAX) {
-        promptBuf[i] = findBuf[i]
-        i++
-    }
+    val n: ubyte = guiBufAppendBytes(promptBuf, 0, findBuf, findLen, FIND_MAX)
     setStatusMsg(a"Find text: Return=Go, Esc=Cancel")
-    promptBuf[i] = 0
-    promptLine.len = i
-    promptLine.pos = i
+    promptLine.len = n
+    promptLine.pos = n
     promptLine.mark = GUI_NO_MARK
     promptLine.dragging = false
     promptLine.maxLen = FIND_MAX
@@ -557,13 +534,7 @@ private fun submitPromptOvl() {
         redraw()
         return
     }
-    var i: ubyte = 0
-    while (i < promptLine.len && i < FIND_MAX) {
-        findBuf[i] = promptBuf[i]
-        i++
-    }
-    findBuf[i] = 0
-    findLen = i
+    findLen = guiBufAppendBytes(findBuf, 0, promptBuf, promptLine.len, FIND_MAX)
     if (tdocFindNext(findBuf, findLen)) {
         ensureCursorVisible()
         setStatusMsg(a"Found (F5=Next)")

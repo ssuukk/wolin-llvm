@@ -49,6 +49,16 @@ and `util/screen_code.kt`.
   `appendByteHex` (2 digits), `truncate`, `truncateUtf8` (never splits a UTF-8
   sequence), `byteAt`, `isFull`. All mutators enforce the capacity and
   NUL-terminate when `cap > 0`.
+- `rcstr.kt` (`package wolin`; requires `heap.kt`) — `Rc<RcStr>` immutable
+  reference-counted byte string. `RcStr` payload holds `len: uword` and
+  `data: uword` (a separate `heapAlloc(len + 1)` NUL-terminated byte block);
+  `RcStr.drop` frees the byte block and the final `Rc` release frees the
+  header. API: `rcStrTryNew`/`rcStrNew(s)` (copy NUL-terminated string),
+  `rcStrTryNewBytes`/`rcStrNewBytes(src, count)`, `rcStrLen`,
+  `rcStrByteAt(s, idx)`, `rcStrCopyTo(s, var dst, dstSize)` (copies up to
+  `dstSize - 1` bytes and NUL-terminates), `rcStrEq(a, b)`;
+  `RC_STR_MAX_BYTES = 65529`. `Try` variants return `null` on OOM; non-try
+  variants return a zero handle like `rcNew`.
 - `string.kt` — safe, length-bounded operations for NUL-terminated PETSCII
   strings (`string` and `ubyte[]` views/buffers). Because `string` converts
   implicitly to read-only `ubyte[]`, each operation is a single function

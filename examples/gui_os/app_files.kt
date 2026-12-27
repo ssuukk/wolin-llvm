@@ -300,12 +300,7 @@ private noinline fun drawTopPathBar(var b: DrawBatch^) {
     b.text(4, 20, a"Dev:", FontStyle.BOLD)
     b.box(28, 17, 18, 13, GuiBoxStyle.SUNKEN)
     if (iecDevice >= GUI_IEC_DEV_MIN && iecDevice <= GUI_IEC_DEV_MAX) {
-        var t: ubyte = iecDevice
-        var tens: ubyte = 0
-        while (t >= 10) { t = t - 10; tens++ }
-        rowSubBuf[0] = a'0' + tens
-        rowSubBuf[1] = a'0' + t
-        rowSubBuf[2] = 0
+        guiBufPut2(rowSubBuf, 0, iecDevice)
         b.textBytes(32, 20, rowSubBuf, 0, 2, FontStyle.NORMAL)
     } else {
         b.text(32, 20, a"--", FontStyle.NORMAL)
@@ -423,14 +418,9 @@ private noinline fun redraw() {
 }
 
 @section(".ovl2") private noinline fun enterEditPath() {
-    var i: ubyte = 0
-    while (i < pathLen && i < PATH_MAX) {
-        editBuf[i] = pathBuf[i]
-        i++
-    }
-    editBuf[i] = 0
-    editLine.len = i
-    editLine.pos = i
+    val n: ubyte = guiBufAppendBytes(editBuf, 0, pathBuf, pathLen, PATH_MAX)
+    editLine.len = n
+    editLine.pos = n
     editLine.mark = GUI_NO_MARK
     editLine.dragging = false
     editLine.maxLen = PATH_MAX
@@ -520,13 +510,7 @@ private noinline fun redraw() {
     } else {
         iecCdAsciiPath(iecDevice, editBuf, remLen)
         iecDepth = 1
-        var p: ubyte = 0
-        while (p < remLen && p < PATH_MAX) {
-            pathBuf[p] = editBuf[p]
-            p++
-        }
-        pathBuf[p] = 0
-        pathLen = p
+        pathLen = guiBufAppendBytes(pathBuf, 0, editBuf, remLen, PATH_MAX)
     }
     reloadIecDir()
     redraw()
@@ -546,16 +530,9 @@ private noinline fun redraw() {
             val err: ubyte = iecCdEntry(iecDevice, dIdx)
             if (err == 0) {
                 if (pathLen > 0 && pathBuf[pathLen - 1] != a'/' && pathLen < PATH_MAX) {
-                    pathBuf[pathLen] = a'/'
-                    pathLen++
+                    pathLen = guiBufAppendStr(pathBuf, pathLen, a"/", PATH_MAX)
                 }
-                var k: ubyte = 0
-                while (k < dispLen && pathLen < PATH_MAX) {
-                    pathBuf[pathLen] = rowDispBuf[k]
-                    pathLen++
-                    k++
-                }
-                pathBuf[pathLen] = 0
+                pathLen = guiBufAppendBytes(pathBuf, pathLen, rowDispBuf, dispLen, PATH_MAX)
                 iecDepth++
                 reloadIecDir()
             } else {

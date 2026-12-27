@@ -423,13 +423,7 @@ private noinline fun formatFloat(value: float): ubyte {
 
 private noinline fun formatDisplay(): ubyte {
     if (divError) {
-        dispBuf[0] = a'E'
-        dispBuf[1] = a'r'
-        dispBuf[2] = a'r'
-        dispBuf[3] = a'o'
-        dispBuf[4] = a'r'
-        dispBuf[5] = 0
-        return 5
+        return guiBufSetStr(dispBuf, a"Error", 19)
     }
     if (hasInput) {
         var p: ubyte = 0

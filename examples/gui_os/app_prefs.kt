@@ -44,8 +44,7 @@ private noinline fun refreshActiveInfo() {
             }
             keymapName[8] = 0
         } else {
-            keymapName[0] = a'?'
-            keymapName[1] = 0
+            guiBufSetStr(keymapName, a"?", 8)
         }
         if (guiInputGetMouseInfo()) {
             for (i: ubyte in 0 until 6) {
@@ -53,11 +52,7 @@ private noinline fun refreshActiveInfo() {
             }
             mouseName[6] = 0
         } else {
-            mouseName[0] = a'N'
-            mouseName[1] = a'O'
-            mouseName[2] = a'N'
-            mouseName[3] = a'E'
-            mouseName[4] = 0
+            guiBufSetStr(mouseName, a"NONE", 6)
         }
     }
 }
@@ -66,12 +61,7 @@ private noinline fun refreshActiveInfo() {
 // into `loadBuf[0..775]`, returning total bytes read (0 on error).
 private noinline fun readBootFile(fileName: string): uword {
     var p: ubyte = iecReadBootPath(nameBuf, 95)
-    var j: ubyte = 0
-    while (fileName[j] != 0 && p < 108) {
-        nameBuf[p] = fileName[j]
-        p++
-        j++
-    }
+    p = guiBufAppendStr(nameBuf, p, fileName, 108)
     val openErr: ubyte = iecStageOpen(bootDevice, 2, nameBuf, p)
     if (openErr != 0) return 0
 

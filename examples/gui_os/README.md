@@ -14,7 +14,7 @@ loading.
 | `sysfont.bin` / `SYSFONT` | REU Bank 0 (`$8000`) | `WFN1` UTF-8 proportional font (ASCII + Latin-1 + Polish Extended-A + Greek + Cyrillic + UI symbols) + 9 desktop/launcher icons (`24×16`) at `$9800` |
 | `keymap_*.prg` (`KEYMAP_US/PL/DE`) | REU Bank 0 (`$9A00`, 528 B) | Pluggable `WKM1` UTF-8 keyboard layouts (4 planes × 64 × UTF-16LE BMP: Normal, Shift, `C=`, `C=+Shift`), hot-swappable via `sysGuiInputCtrl` |
 | `drv_*.prg` (`M1351`, `MJOY2`, `MAMIGA`) | Slot `$5D00–$5FFF` (REU Bank 0 `$9D00`, ≤768 B) | Pluggable GEOS-style `WMD1` resident mouse/pointer drivers built with `--os-gui-drv` (1351+Joy2, Port 2 Joy, Amiga/ST quadrature) |
-| `guikit.wlib` (`GUIKIT`) | REU Bank 6 Slot 0 (`$0000`, ≤8 KiB) | Demand-paged shared library (`--os-gui-lib 0`): `DrawBatch`, `GuiWindow`, `MenuBarBuilder`, and `fmt.kt` |
+| `guikit.wlib` (`GUIKIT`) | REU Bank 6 Slot 0 (`$0000`, ≤8 KiB) | Demand-paged shared library (`--os-gui-lib 0`): `DrawBatch`, `GuiWindow`, `MenuBarBuilder`, `fmt.kt`, and `StrBuf` |
 | `ieclib.wlib` (`IECLIB`) | REU Bank 6 Slot 1 (`$2000`, ≤8 KiB) | Demand-paged shared library (`--os-gui-lib 1`): `iec_client.kt` and `web_url.kt` |
 | `cliplib.wlib` (`CLIPLIB`) | REU Bank 6 Slot 2 (`$4000`, ≤8 KiB) | Demand-paged shared library (`--os-gui-lib 2`): OS REU clipboard and UTF-8 line editing (`clipboard.kt`) |
 | `gui_server.prg` | REU Bank 5 (`$6000–$BFFF` + `$C000+` overlays) | Display Server, 32-glyph REU UTF-8 font cache, zero-copy REU span compositor, 16px Classic Mac chrome + drop shadows, plus `.ovl0`–`.ovl3` REU code overlays for 2D draw-batch engine, 16px Top Menu Bar, desktop icons, and cell blit |
@@ -66,7 +66,7 @@ Stateless, reentrant toolkit libraries are compiled once with `--os-gui-lib <slo
 into 8 KiB `WL1` binaries linked at fixed VMA `$A000–$BFFF` and stored in REU
 Bank 6 (8 × 8 KiB slots at `$0000, $2000, …, $E000`):
 
-- **Slot 0 (`GUIKIT`, `$0000`)**: `batch.kt` + `fmt.kt` (~6.7 KiB)
+- **Slot 0 (`GUIKIT`, `$0000`)**: `batch.kt` + `fmt.kt` + `strbuf.kt`
 - **Slot 1 (`IECLIB`, `$2000`)**: `iec_client.kt` + `web_url.kt` (~6.1 KiB)
 - **Slot 2 (`CLIPLIB`, `$4000`)**: `clipboard.kt` (~5.4 KiB)
 

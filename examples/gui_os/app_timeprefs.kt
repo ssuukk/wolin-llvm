@@ -16,6 +16,24 @@ private const val WIN_H_ROWS: ubyte = 20
 private const val WIN_W_PX: uword = 224
 private const val STATUS_Y: ubyte = ((WIN_H_ROWS - 2) * 8 - 13).toUbyte()
 
+enum TimePrefsFocus : ubyte {
+    NONE = 0,
+    TIME = 1,
+    ZONE = 2
+}
+
+enum TimePrefsMenuId : ubyte {
+    HEADER = 0,
+    SYNC = 1,
+    SET_CLOCK = 2,
+    SET_ZONE = 3,
+    CLOSE = 4,
+    CUT = 10,
+    COPY = 11,
+    PASTE = 12,
+    SELECT_ALL = 13
+}
+
 private var win = GuiWindow()
 private var sb = StatusBar(x = 1, y = STATUS_Y, w = WIN_W_PX - 2, maxChars = 40)
 private var btnSync = Button(x = 10, y = 28, w = 124, h = 15, label = a"Sync Meatloaf")
@@ -25,20 +43,18 @@ private var timeBox = TextBox(x = 10, y = 60, w = 204, h = 16, maxLen = 19)
 private var tzBox = TextBox(x = 10, y = 110, w = 144, h = 16, maxLen = 27)
 
 @section(".bss") private var bootDevice: ubyte = 0
-@section(".bss") private var focus: ubyte = 0
+@section(".bss") private var focus: TimePrefsFocus = TimePrefsFocus.NONE
 @section(".bss") private var hasClock: bool = false
 @section(".bss") private var clockNow: GuiClock
 @section(".bss") private var parsedClock: GuiClock
-@section(".bss") private var osClockBuf: ubyte[19]
+@section(".bss") private var osClockBuf: ubyte[20]
 @section(".bss") private var tzValBuf: ubyte[40]
 @section(".bss") private var tzValLen: ubyte = 0
-@section(".bss") private var timeBuf: ubyte[32]
+@section(".bss") private var timeBuf: ubyte[33]
 @section(".bss") private var timeLen: ubyte = 0
 
 private noinline fun formatOsClock() {
-    guiWriteDate(osClockBuf, 0, clockNow.year, clockNow.month, clockNow.day)
-    osClockBuf[10] = a' '
-    guiWriteTime(osClockBuf, 11, clockNow.hour, clockNow.minute, clockNow.second)
+    guiWriteClockDateTime(osClockBuf, clockNow)
 }
 
 private noinline fun refreshClock() {
@@ -180,17 +196,10 @@ private noinline fun applyTimezone() {
         redraw()
         return
     }
-    timeBuf[0] = a'T'
-    timeBuf[1] = a'-'
-    timeBuf[2] = a'W'
-    timeBuf[3] = a'Z'
-    timeBuf[4] = a':'
-    var i: ubyte = 0
-    while (i < tzBox.len && i < 27) {
-        timeBuf[5 + i] = tzBox.buf[i]
-        i++
-    }
-    val werr: ubyte = iecWriteCh15Bytes(bootDevice, timeBuf, 5 + i)
+    var p: ubyte = guiBufSetStr(timeBuf, a"T-WZ:", 32)
+    val copyLen: ubyte = if (tzBox.len > 27) 27 else tzBox.len
+    p = guiBufAppendBytes(timeBuf, p, tzBox.buf, copyLen, 32)
+    val werr: ubyte = iecWriteCh15Bytes(bootDevice, timeBuf, p)
     var ok: bool = false
     if (werr == 0) {
         val (err, n) = iecReadCh15Status(bootDevice, timeBuf, 31)
@@ -208,8 +217,8 @@ private noinline fun applyTimezone() {
 }
 
 private noinline fun redraw() {
-    timeBox.focused = focus == 1
-    tzBox.focused = focus == 2
+    timeBox.focused = focus == TimePrefsFocus.TIME
+    tzBox.focused = focus == TimePrefsFocus.ZONE
     win.draw {
         clear(win.fgBg)
 
@@ -240,22 +249,22 @@ private noinline fun redraw() {
 }
 
 private const val TIMEPREFS_MENU: MenuEntry[10] = [
-    [0, a"Time"],
-    [1, a"Sync Meatloaf"],
-    [2, a"Set Clock"],
-    [3, a"Set Zone"],
-    [4, a"Close"],
-    [0, a"Edit"],
-    [10, a"Cut"],
-    [11, a"Copy"],
-    [12, a"Paste"],
-    [13, a"Select All"]
+    [TimePrefsMenuId.HEADER, a"Time"],
+    [TimePrefsMenuId.SYNC, a"Sync Meatloaf"],
+    [TimePrefsMenuId.SET_CLOCK, a"Set Clock"],
+    [TimePrefsMenuId.SET_ZONE, a"Set Zone"],
+    [TimePrefsMenuId.CLOSE, a"Close"],
+    [TimePrefsMenuId.HEADER, a"Edit"],
+    [TimePrefsMenuId.CUT, a"Cut"],
+    [TimePrefsMenuId.COPY, a"Copy"],
+    [TimePrefsMenuId.PASTE, a"Paste"],
+    [TimePrefsMenuId.SELECT_ALL, a"Select All"]
 ]
 
 fun main() {
     val bd: ubyte = guiBootDevice
     bootDevice = if (bd >= 8 && bd <= 30) bd else 8
-    focus = 1
+    focus = TimePrefsFocus.TIME
 
     win.openColors(
         col = WIN_COL, row = WIN_ROW, wCols = WIN_W_COLS, hRows = WIN_H_ROWS,
@@ -278,39 +287,39 @@ fun main() {
         if (isTimeout()) {
             refreshClock()
             if (win.running) redraw()
-        } else if (isClose() || isMenu(4)) {
+        } else if (isClose() || isMenu(TimePrefsMenuId.CLOSE)) {
             win.close()
-        } else if (isMenu(1)) {
+        } else if (isMenu(TimePrefsMenuId.SYNC)) {
             syncFromMeatloaf()
-        } else if (isMenu(2)) {
+        } else if (isMenu(TimePrefsMenuId.SET_CLOCK)) {
             applyManualTime()
-        } else if (isMenu(3)) {
+        } else if (isMenu(TimePrefsMenuId.SET_ZONE)) {
             applyTimezone()
-        } else if (isMenu(10)) {
-            if (focus == 1 && timeBox.cut()) redraw()
-            else if (focus == 2 && tzBox.cut()) redraw()
-        } else if (isMenu(11)) {
-            if (focus == 1) timeBox.copy()
-            else if (focus == 2) tzBox.copy()
-        } else if (isMenu(12)) {
-            if (focus == 1 && timeBox.paste()) redraw()
-            else if (focus == 2 && tzBox.paste()) redraw()
-        } else if (isMenu(13)) {
-            if (focus == 1 && timeBox.selectAll()) redraw()
-            else if (focus == 2 && tzBox.selectAll()) redraw()
+        } else if (isMenu(TimePrefsMenuId.CUT)) {
+            if (focus == TimePrefsFocus.TIME && timeBox.cut()) redraw()
+            else if (focus == TimePrefsFocus.ZONE && tzBox.cut()) redraw()
+        } else if (isMenu(TimePrefsMenuId.COPY)) {
+            if (focus == TimePrefsFocus.TIME) timeBox.copy()
+            else if (focus == TimePrefsFocus.ZONE) tzBox.copy()
+        } else if (isMenu(TimePrefsMenuId.PASTE)) {
+            if (focus == TimePrefsFocus.TIME && timeBox.paste()) redraw()
+            else if (focus == TimePrefsFocus.ZONE && tzBox.paste()) redraw()
+        } else if (isMenu(TimePrefsMenuId.SELECT_ALL)) {
+            if (focus == TimePrefsFocus.TIME && timeBox.selectAll()) redraw()
+            else if (focus == TimePrefsFocus.ZONE && tzBox.selectAll()) redraw()
         } else if (this.type == GuiEventType.MOUSE_MOVE || isMouseUp()) {
             if (timeBox.onEvent(this) || tzBox.onEvent(this)) {
                 redraw()
             }
         } else if (isMouseDown()) {
             if (hitBox(this, timeBox.x, timeBox.y, timeBox.w, timeBox.h)) {
-                focus = 1
+                focus = TimePrefsFocus.TIME
                 timeBox.focused = true
                 tzBox.focused = false
                 timeBox.onEvent(this)
                 redraw()
             } else if (hitBox(this, tzBox.x, tzBox.y, tzBox.w, tzBox.h)) {
-                focus = 2
+                focus = TimePrefsFocus.ZONE
                 timeBox.focused = false
                 tzBox.focused = true
                 tzBox.onEvent(this)
@@ -321,21 +330,21 @@ fun main() {
                 applyManualTime()
             } else if (btnZone.onEvent(this)) {
                 applyTimezone()
-            } else if (focus != 0) {
-                focus = 0
+            } else if (focus != TimePrefsFocus.NONE) {
+                focus = TimePrefsFocus.NONE
                 redraw()
             }
         } else if (isKeyDown()) {
             val key: ubyte = keyChar()
             when (focus) {
-                1 -> {
+                TimePrefsFocus.TIME -> {
                     if (key == GuiKey.RETURN) {
                         applyManualTime()
                     } else if (timeBox.onEvent(this)) {
                         redraw()
                     }
                 }
-                2 -> {
+                TimePrefsFocus.ZONE -> {
                     if (key == GuiKey.RETURN) {
                         applyTimezone()
                     } else if (tzBox.onEvent(this)) {

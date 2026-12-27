@@ -17,6 +17,7 @@
 
 package demo.app_wifiprefs
 
+import wolin.*
 import wolin.gui.*
 import wolin.os.*
 
@@ -120,6 +121,7 @@ private var passLine = GuiLineState(maxLen = PASS_MAX)
 @section(".bss") private var netEntries: ubyte[uword, 680] // 20 * 34 B
 
 @section(".bss") private var cmdBuf: ubyte[240]
+@section(".bss") private var cmdSb: StrBuf
 @section(".bss") private var respBuf: ubyte[128]
 @section(".bss") private var respLen: ubyte = 0
 @section(".bss") private var lineTmp: ubyte[48]
@@ -138,42 +140,26 @@ private noinline fun petsciiToAscii(b: ubyte): ubyte {
 //   A..Z -> 0xC1..0xDA (PETSCII uppercase -> toUTF8 -> A..Z)
 //   0..9, '-', '_', '.', ' ' -> verbatim
 //   everything else (',', '%', symbols, UTF-8) -> %XX (A..F -> toUTF8 -> a..f -> urlDecode -> exact byte)
-private noinline fun appendWifiArg(pos: ubyte, src: ubyte[], len: ubyte): ubyte {
-    var p: ubyte = pos
+private noinline fun appendWifiArg(var sb: StrBuf, src: ubyte[], len: ubyte) {
     var i: ubyte = 0
-    while (i < len && p < 236) {
+    while (i < len && sb.len < 236) {
         val b: ubyte = src[i]
         if (b >= a'a' && b <= a'z') {
-            cmdBuf[p] = b - 32
-            p++
+            sb.appendByte(b - 32)
         } else if (b >= a'A' && b <= a'Z') {
-            cmdBuf[p] = b | 0x80
-            p++
+            sb.appendByte(b | 0x80)
         } else if ((b >= a'0' && b <= a'9') || b == a'-' || b == a'_' || b == a'.' || b == a' ') {
-            cmdBuf[p] = b
-            p++
+            sb.appendByte(b)
         } else {
-            if (p + 3 > 238) break
-            cmdBuf[p] = a'%'; p++
-            cmdBuf[p] = HEX_UPPER[b ushr 4]; p++
-            cmdBuf[p] = HEX_UPPER[b & 0x0f]; p++
+            if (sb.len + 3 > 238) break
+            sb.appendByte(a'%')
+            sb.appendByte(HEX_UPPER[b ushr 4])
+            sb.appendByte(HEX_UPPER[b & 0x0f])
         }
         i++
     }
-    return p
 }
 
-// Append an uppercase-ASCII command word (e.g. "WIFI:CONNECT,") which
-// Meatloaf's `toUTF8()` converts cleanly to lowercase "wifi:connect,".
-private noinline fun appendCmdWord(pos: ubyte, s: string): ubyte {
-    var p: ubyte = pos
-    var i: ubyte = 0
-    while (s[i] != 0 && p < 238) {
-        cmdBuf[p] = s[i]
-        p++; i++
-    }
-    return p
-}
 
 // Send a `WIFI...` command to Device #30 ch 15 and read back the PETSCII reply
 // into `respBuf[0..respLen-1]` (decoded to ASCII/UTF-8). Retries with OS sleep
@@ -369,8 +355,8 @@ private noinline fun syncListScroll() {
 // --- Meatloaf WIFI actions ---
 
 private noinline fun refreshStatus() {
-    val clen: ubyte = appendCmdWord(0, a"WIFI")
-    if (!wifiExec(clen, 2)) {
+    cmdSb.set(a"WIFI")
+    if (!wifiExec(cmdSb.len, 2)) {
         meatloafOk = false
         wifiState = STATE_UNKNOWN
         curSsidLen = 0
@@ -403,14 +389,9 @@ private noinline fun refreshStatus() {
     curRssiLen = parseRespField(4, curRssi, 6)
     syncButtonLabels()
     if (ssidLine.len == 0 && curSsidLen > 0) {
-        var i: ubyte = 0
-        while (i < curSsidLen) {
-            ssidBuf[i] = curSsid[i]
-            i++
-        }
-        ssidBuf[curSsidLen] = 0
-        ssidLine.len = curSsidLen
-        ssidLine.pos = curSsidLen
+        val n: ubyte = guiBufAppendBytes(ssidBuf, 0, curSsid, curSsidLen, SSID_MAX)
+        ssidLine.len = n
+        ssidLine.pos = n
     }
     if (wifiState == STATE_CONNECTED) {
         sb.setText(a"Connected")
@@ -425,8 +406,8 @@ private noinline fun refreshStatus() {
 private noinline fun scanNetworks() {
     sb.setText(a"Scanning WiFi networks...")
     redraw()
-    val clen: ubyte = appendCmdWord(0, a"WIFI:SCAN")
-    if (!wifiExec(clen, 24)) {
+    cmdSb.set(a"WIFI:SCAN")
+    if (!wifiExec(cmdSb.len, 24)) {
         sb.setText(a"WiFi scan timed out")
         redraw()
         return
@@ -445,9 +426,9 @@ private noinline fun scanNetworks() {
     netSel = 0
     var idx: ubyte = 1
     while (idx <= count) {
-        var p: ubyte = appendCmdWord(0, a"WIFI:SCAN,")
-        p = guiBufAppendDec(cmdBuf, p, idx.toUword(), 238)
-        if (wifiExec(p, 2) && respCode() == 0) {
+        cmdSb.set(a"WIFI:SCAN,")
+        cmdSb.appendDec(idx.toUword())
+        if (wifiExec(cmdSb.len, 2) && respCode() == 0) {
             val rLen: ubyte = parseRespField(1, lineTmp, 8)
             val rssi: ubyte = parseSignedByte(lineTmp, rLen)
             val sLen: ubyte = parseRespTail(2, lineTmp, SSID_MAX)
@@ -469,8 +450,8 @@ private noinline fun scanNetworks() {
 private noinline fun loadSavedNetworks() {
     sb.setText(a"Loading saved networks...")
     redraw()
-    val clen: ubyte = appendCmdWord(0, a"WIFI:LIST")
-    if (!wifiExec(clen, 2)) {
+    cmdSb.set(a"WIFI:LIST")
+    if (!wifiExec(cmdSb.len, 2)) {
         sb.setText(a"Failed to list saved networks")
         redraw()
         return
@@ -489,9 +470,9 @@ private noinline fun loadSavedNetworks() {
     netSel = 0
     var idx: ubyte = 1
     while (idx <= count) {
-        var p: ubyte = appendCmdWord(0, a"WIFI:LIST,")
-        p = guiBufAppendDec(cmdBuf, p, idx.toUword(), 238)
-        if (wifiExec(p, 2) && respCode() == 0) {
+        cmdSb.set(a"WIFI:LIST,")
+        cmdSb.appendDec(idx.toUword())
+        if (wifiExec(cmdSb.len, 2) && respCode() == 0) {
             val sLen: ubyte = parseRespTail(1, lineTmp, SSID_MAX)
             if (sLen > 0) {
                 storeNetEntry(netCount, lineTmp, sLen, 0)
@@ -519,13 +500,13 @@ private noinline fun joinNetwork() {
     sb.appendText(a"...")
     redraw()
 
-    var p: ubyte = appendCmdWord(0, a"WIFI:CONNECT,")
-    p = appendWifiArg(p, ssidBuf, ssidLine.len)
+    cmdSb.set(a"WIFI:CONNECT,")
+    appendWifiArg(cmdSb, ssidBuf, ssidLine.len)
     if (passLine.len > 0) {
-        cmdBuf[p] = a','; p++
-        p = appendWifiArg(p, passBuf, passLine.len)
+        cmdSb.append(a",")
+        appendWifiArg(cmdSb, passBuf, passLine.len)
     }
-    if (!wifiExec(p, 50)) {
+    if (!wifiExec(cmdSb.len, 50)) {
         sb.setText(a"Connect timed out")
         redraw()
         return
@@ -547,8 +528,8 @@ private noinline fun toggleEnable() {
     val enabling: bool = (wifiState == STATE_DISABLED)
     sb.setText(if (enabling) a"Enabling WiFi..." else a"Disabling WiFi...")
     redraw()
-    val clen: ubyte = appendCmdWord(0, if (enabling) a"WIFI:ENABLE" else a"WIFI:DISABLE")
-    if (!wifiExec(clen, 12)) {
+    cmdSb.set(if (enabling) a"WIFI:ENABLE" else a"WIFI:DISABLE")
+    if (!wifiExec(cmdSb.len, 12)) {
         sb.setText(a"Toggle WiFi failed")
         redraw()
         return
@@ -560,14 +541,14 @@ private noinline fun disconnectOrReconnect() {
     if (wifiState == STATE_CONNECTED) {
         sb.setText(a"Disconnecting...")
         redraw()
-        val clen: ubyte = appendCmdWord(0, a"WIFI:DISCONNECT")
-        wifiExec(clen, 6)
+        cmdSb.set(a"WIFI:DISCONNECT")
+        wifiExec(cmdSb.len, 6)
         refreshStatus()
     } else {
         sb.setText(a"Reconnecting to saved WiFi...")
         redraw()
-        val clen: ubyte = appendCmdWord(0, a"WIFI:CONNECT")
-        if (!wifiExec(clen, 50)) {
+        cmdSb.set(a"WIFI:CONNECT")
+        if (!wifiExec(cmdSb.len, 50)) {
             sb.setText(a"Reconnect timed out")
             redraw()
             return
@@ -589,9 +570,9 @@ private noinline fun forgetNetwork() {
     }
     sb.setText(a"Forgetting network...")
     redraw()
-    var p: ubyte = appendCmdWord(0, a"WIFI:FORGET,")
-    p = appendWifiArg(p, ssidBuf, ssidLine.len)
-    if (!wifiExec(p, 4)) {
+    cmdSb.set(a"WIFI:FORGET,")
+    appendWifiArg(cmdSb, ssidBuf, ssidLine.len)
+    if (!wifiExec(cmdSb.len, 4)) {
         sb.setText(a"Forget command failed")
         redraw()
         return
@@ -633,7 +614,7 @@ private noinline fun drawRssiText(var dst: ubyte[], rssiByte: ubyte): ubyte {
     var p: ubyte = 0
     var mag: ubyte = rssiByte
     if ((rssiByte & 0x80) != 0) {
-        dst[p] = a'-'; p++
+        p = guiBufAppendStr(dst, p, a"-", 10)
         mag = 0 - rssiByte
     }
     p = guiBufAppendDec(dst, p, mag.toUword(), 10)
@@ -745,6 +726,7 @@ private noinline fun handleFieldMouse(
 }
 
 fun main() {
+    cmdSb.attach(cmdBuf, 239)
     win.openColors(
         col = WIN_COL, row = WIN_ROW, wCols = WIN_W_COLS, hRows = WIN_H_ROWS,
         title = a"WiFi Prefs"

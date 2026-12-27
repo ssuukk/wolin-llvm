@@ -32,6 +32,7 @@ const STDLIB_ORDER: &[&str] = &[
     "wolin/math_int.kt",
     "wolin/math_float.kt",
     "wolin/heap.kt",
+    "wolin/rcstr.kt",
     "wolin/reu_heap.kt",
     "wolin/os/kernel.kt",
     "wolin/os/sync.kt",
