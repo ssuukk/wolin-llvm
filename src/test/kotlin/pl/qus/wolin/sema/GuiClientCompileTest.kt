@@ -143,6 +143,8 @@ class GuiClientCompileTest {
             ),
             "guikit.wlib should compile cleanly",
         )
+        val guikitExports = Files.readString(dir.resolve("guikit.wlib.exports"))
+        assertTrue(guikitExports.contains("wolin.strbuf.StrBuf.set"), "guikit.wlib exports should include StrBuf.set")
         assertEquals(
             0,
             runCli(
@@ -327,6 +329,57 @@ class GuiClientCompileTest {
         assertEquals(0, rc, "app_prefs.wproc should compile cleanly")
         val size = outPrg.readBytes().size
         assertTrue(size in 100 until 24576, "app_prefs.wproc should fit in 24 KiB window, got $size bytes")
+    }
+
+    @Test fun `Time Prefs app compiles cleanly`() {
+        val dir = Files.createTempDirectory("wolinc-gui-timeprefs-test")
+        val stdlib = Path.of("stdlib")
+        val outPrg = dir.resolve("app_timeprefs.prg")
+        val rc = runCli(
+            listOf(
+                "--os-gui-proc",
+                "-o", outPrg.toString(),
+                stdlib.resolve("c64/reu.kt").toString(),
+                stdlib.resolve("wolin/os/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/client/reu_buf.kt").toString(),
+                stdlib.resolve("wolin/gui/client/batch.kt").toString(),
+                stdlib.resolve("wolin/gui/client/fmt.kt").toString(),
+                stdlib.resolve("wolin/gui/client/iec_client.kt").toString(),
+                stdlib.resolve("wolin/gui/client/widget.kt").toString(),
+                stdlib.resolve("wolin/gui/client/clipboard.kt").toString(),
+                stdlib.resolve("wolin/gui/client/controls.kt").toString(),
+                Path.of("examples/gui_os/app_timeprefs.kt").toString(),
+            ),
+        )
+        assertEquals(0, rc, "app_timeprefs.wproc should compile cleanly")
+        val size = outPrg.readBytes().size
+        assertTrue(size in 100 until 24576, "app_timeprefs.wproc should fit in 24 KiB window, got $size bytes")
+    }
+
+    @Test fun `Calc app compiles cleanly within 24 KiB window`() {
+        val dir = Files.createTempDirectory("wolinc-gui-calc-test")
+        val stdlib = Path.of("stdlib")
+        val outPrg = dir.resolve("app_calc.prg")
+        val rc = runCli(
+            listOf(
+                "--os-gui-proc",
+                "-o", outPrg.toString(),
+                stdlib.resolve("c64/reu.kt").toString(),
+                stdlib.resolve("wolin/os/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/client/reu_buf.kt").toString(),
+                stdlib.resolve("wolin/gui/client/batch.kt").toString(),
+                stdlib.resolve("wolin/gui/client/fmt.kt").toString(),
+                stdlib.resolve("wolin/gui/client/clipboard.kt").toString(),
+                stdlib.resolve("wolin/gui/client/widget.kt").toString(),
+                stdlib.resolve("wolin/gui/client/controls.kt").toString(),
+                Path.of("examples/gui_os/app_calc.kt").toString(),
+            ),
+        )
+        assertEquals(0, rc, "app_calc.wproc should compile cleanly")
+        val size = outPrg.readBytes().size
+        assertTrue(size in 100 until 24576, "app_calc.wproc should fit in 24 KiB window, got $size bytes")
     }
 
     @Test fun `StatusBar owns mutable display buffer and draws via textBytes`() {
