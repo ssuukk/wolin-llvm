@@ -6,6 +6,7 @@
 //   - GUIKIT     -> REU Bank 6:$0000 (Slot 0 shared DrawBatch/fmt .wlib)
 //   - IECLIB     -> REU Bank 6:$2000 (Slot 1 shared IEC/URL .wlib)
 //   - CLIPLIB    -> REU Bank 6:$4000 (Slot 2 shared clipboard/line-edit .wlib)
+//   - DECLIB     -> REU Bank 6:$6000 (Slot 3 shared fixed-point decimal .wlib)
 //   - GUI_SERVER -> REU Bank 5:$6000 (display server & window manager)
 //   - KERNEL     -> $6000, copied down to $0801 and entered at $0980
 //
@@ -30,6 +31,7 @@ private var fnMouseDrv: ubyte[6] = a"M1351"
 private var fnGuiKit: ubyte[7] = a"GUIKIT"
 private var fnIecLib: ubyte[7] = a"IECLIB"
 private var fnClipLib: ubyte[8] = a"CLIPLIB"
+private var fnDecLib: ubyte[7] = a"DECLIB"
 private var fnServer: ubyte[11] = a"GUI_SERVER"
 private var fnKernel: ubyte[7] = a"KERNEL"
 private var cmdProbeX: ubyte[3] = a"X?"
@@ -58,7 +60,7 @@ private var vicBackgroundColor: ubyte^0xd021
 private const val COLOR_LIGHT_BLUE: ubyte = 0x0e
 private var bootDev: ubyte = 8
 private var bootStep: ubyte = 0
-private const val LOAD_STEPS: ubyte = 8
+private const val LOAD_STEPS: ubyte = 9
 
 private fun kSetlfs^0xffba(lfn: ubyte^CPU.A, dev: ubyte^CPU.X, sa: ubyte^CPU.Y)
 private fun kSetnam^0xffbd(len: ubyte^CPU.A, name: uword^CPU.XY)
@@ -387,7 +389,7 @@ fun main() {
     if (loadToReu(0, 0x9a00, addrOf(fnKeymap), 9)) loadedOk() else chrout(13)
     loading(fnMouseDrv)
     if (loadToReu(0, 0x9d00, addrOf(fnMouseDrv), 5)) loadedOk() else chrout(13)
-    // Shared libraries (.wlib) into REU Bank 6 slots 0..2 ($0000, $2000, $4000).
+    // Shared libraries (.wlib) into REU Bank 6 slots 0..3 ($0000, $2000, $4000, $6000).
     loading(fnGuiKit)
     if (!loadToReu(6, 0x0000, addrOf(fnGuiKit), 6)) fail()
     loadedOk()
@@ -396,6 +398,9 @@ fun main() {
     loadedOk()
     loading(fnClipLib)
     if (!loadToReu(6, 0x4000, addrOf(fnClipLib), 7)) fail()
+    loadedOk()
+    loading(fnDecLib)
+    if (!loadToReu(6, 0x6000, addrOf(fnDecLib), 6)) fail()
     loadedOk()
     loading(msgServer)
     if (!loadToReuBank(5, addrOf(fnServer), 10)) fail()

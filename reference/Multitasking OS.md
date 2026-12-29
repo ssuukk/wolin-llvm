@@ -471,6 +471,11 @@ in the process's own REU bank (`+$C000..+$FF7F`, 16,256 B combined):
     calls at link time; cross-overlay calls go through resident wrappers.
   - When overlays are empty, `__reu_ext_size == 0` and the `.wproc` image is
     byte-for-byte identical to a plain process image.
+  - **Non-OS / standalone unit-test builds:** Outside `--os-gui-proc` (for
+    example plain C64 VICE unit tests), `@overlay(N)` and `@section(".ovlN")`
+    collapse cleanly into ordinary `.text`/`.rodata` symbols with direct calls
+    and no `overlay.kt` / `procOvlEnter` dependency, so annotated app modules
+    can be tested directly without splitting files.
 - **Runtime API (`stdlib/wolin/gui/client/overlay.kt`, 3 B `.bss`):**
   Link `stdlib/c64/reu.kt` and `stdlib/wolin/gui/client/overlay.kt` (driver
   intrinsics `__ovlWinBase`, `__ovlReuOff`, `__ovlSize` are emitted only when

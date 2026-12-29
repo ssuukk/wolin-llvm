@@ -208,6 +208,8 @@ class ExprEmitter(
     private val heapClosureRuntime: HeapClosureRuntime? = null,
     /** Allocate string interpolation buffers on the soft stack instead of static .bss. */
     private val stackInterp: Boolean = false,
+    /** Emit overlay body redirections when compiling `--os-gui-proc` targets. */
+    private val enableOverlays: Boolean = true,
 ) {
     private val floatConsts = LinkedHashMap<String, String>()
     private val stringConsts = LinkedHashMap<String, String>()
@@ -364,9 +366,9 @@ class ExprEmitter(
         is RealLit -> emitRealLit(e)
         is StringLit -> emitStringLit(e)
         is StringTemplate -> emitStringTemplate(e)
-        is VarRef -> emitVarRef(e)
+        is VarRef -> if (e.type.kind == TypeKind.STRUCT) structBase(e) else emitVarRef(e)
         is ThisRef -> {
-            if (e.type.kind == TypeKind.STRUCT) {
+            if (e.type.kind == TypeKind.STRUCT && !structOf(e.type).isValue) {
                 throw error("this is not a value; access a field or call a method")
             }
             stmt.thisValue ?: throw error("this outside an impl method or extension function")
@@ -376,10 +378,22 @@ class ExprEmitter(
         is IsCheck -> emitIsCheck(e)
         is AsCast -> emitAsCast(e)
         is Assign -> emitAssign(e)
-        is ArrayAccess -> emitArrayAccess(e)
-        is MemberAccess -> emitMemberAccess(e)
+        is ArrayAccess -> if (e.type.kind == TypeKind.STRUCT) structBase(e) else emitArrayAccess(e)
+        is MemberAccess -> if (e.type.kind == TypeKind.STRUCT) structBase(e) else emitMemberAccess(e)
         is ArrayLiteral -> throw error("Array literal cannot be evaluated as an expression")
-        is Call -> emitCall(e)
+        is Call -> {
+            val ctorDecl = e.resolvedStructCtor
+            if (ctorDecl != null) {
+                val temp = b.entryAlloca(IrType.Array(IrType.I8, ctorDecl.size))
+                if (structNeedsInitialisation(ctorDecl)) {
+                    emitStructDefaults(temp, ctorDecl, volatile = false)
+                }
+                emitStructCtorInit(e, temp, ctorDecl, volatile = false)
+                temp
+            } else {
+                emitCall(e)
+            }
+        }
         is IfExpr -> emitIfExpr(e)
         is WhenExpr -> emitWhenExpr(e)
         is FunctionLit -> emitFunctionLit(e)
@@ -1291,6 +1305,12 @@ class ExprEmitter(
                     }
                     return cell
                 }
+                if (a.type.kind == TypeKind.STRUCT) {
+                    check(a.op == "=") { "compound assignment is not defined for ${a.type}" }
+                    val dstPtr = structBase(target)
+                    emitValueStructInto(a.value, dstPtr, structOf(a.type))
+                    return dstPtr
+                }
                 val s = resolveVarStorage(target)
                 require(s !is VarStorage.Param) { "Cannot assign to parameter ${target.name}" }
                 if (a.type.isOwnerType) {
@@ -1362,6 +1382,12 @@ class ExprEmitter(
                     }
                     return cell
                 }
+                if (a.type.kind == TypeKind.STRUCT) {
+                    check(a.op == "=") { "compound assignment is not defined for ${a.type}" }
+                    val dstPtr = structElementPtr(target)
+                    emitValueStructInto(a.value, dstPtr, structOf(a.type))
+                    return dstPtr
+                }
                 val ety = TypeMapper.ir(a.type)
                 val p = arrayElementPtr(target.array, target.index, ety)
                 val vol = if (isVolatileStorage(target.array)) "volatile " else ""
@@ -1426,6 +1452,16 @@ class ExprEmitter(
         if (a.type.kind == TypeKind.TRAIT || a.type.kind == TypeKind.FUNCTION) {
             throw error("reuOwn T cannot contain trait or function fields")
         }
+        if (a.type.kind == TypeKind.STRUCT) {
+            check(a.op == "=") { "compound assignment is not defined for ${a.type}" }
+            val decl = structOf(a.type)
+            val srcPtr = emitValueStructPtr(a.value)
+            return withReuPin(reu.cleanup, true, reu.handle) { ptr ->
+                val p = addressWithRoot(target, reu.root, ptr)
+                emitValueStructCopy(p, srcPtr, decl.size)
+                p
+            }
+        }
         val ty = TypeMapper.ir(field.type)
         val vol = if (isVolatileStorage(target)) "volatile " else ""
         val v = fitTargetWidth(emit(a.value), a)
@@ -1446,6 +1482,16 @@ class ExprEmitter(
     private fun assignReuArrayAt(target: ArrayAccess, reu: ReuOwnerInfo, a: Assign): IrValue {
         if (a.type.kind == TypeKind.TRAIT || a.type.kind == TypeKind.FUNCTION) {
             throw error("reuOwn T cannot contain trait or function fields")
+        }
+        if (a.type.kind == TypeKind.STRUCT) {
+            check(a.op == "=") { "compound assignment is not defined for ${a.type}" }
+            val decl = structOf(a.type)
+            val srcPtr = emitValueStructPtr(a.value)
+            return withReuPin(reu.cleanup, true, reu.handle) { ptr ->
+                val p = addressWithRoot(target, reu.root, ptr)
+                emitValueStructCopy(p, srcPtr, decl.size)
+                p
+            }
         }
         val idx = promoteIndex(emit(target.index), target.index.type)
         if (a.type.kind == TypeKind.OWN) {
@@ -1508,6 +1554,11 @@ class ExprEmitter(
             } else {
                 storeTraitRef(p, a.type, a.value)
             }
+            return p
+        }
+        if (a.type.kind == TypeKind.STRUCT) {
+            check(a.op == "=") { "compound assignment is not defined for ${a.type}" }
+            emitValueStructInto(a.value, p, structOf(a.type))
             return p
         }
         val ty = TypeMapper.ir(field.type)
@@ -1653,7 +1704,42 @@ class ExprEmitter(
         }
         is ThisRef -> stmt.thisValue ?: throw error("this outside an impl method")
         is AsCast -> emitAsCast(expr)
+        is Call, is IfExpr, is WhenExpr -> emit(expr)
         else -> throw error("Unsupported struct receiver")
+    }
+
+    /** Evaluates a `value struct` expression and copies/initialises its bytes into [dstPtr]. */
+    internal fun emitValueStructInto(valueExpr: Expr, dstPtr: IrValue, decl: StructDecl) {
+        if (valueExpr is Call && valueExpr.resolvedStructCtor != null) {
+            if (structNeedsInitialisation(decl)) {
+                emitStructDefaults(dstPtr, decl, volatile = false)
+            }
+            emitStructCtorInit(valueExpr, dstPtr, decl, volatile = false)
+            return
+        }
+        val srcPtr = emitValueStructPtr(valueExpr)
+        emitValueStructCopy(dstPtr, srcPtr, decl.size)
+    }
+
+    private fun emitValueStructPtr(valueExpr: Expr): IrValue = when (valueExpr) {
+        is Call, is IfExpr, is WhenExpr -> emit(valueExpr)
+        else -> structBase(valueExpr)
+    }
+
+    /** Alias-safe fixed-size copy (`if (dst != src) llvm.memcpy(dst, src, size, false)`). */
+    private fun emitValueStructCopy(dstPtr: IrValue, srcPtr: IrValue, size: Int) {
+        helperDeclarations += "declare void @llvm.memcpy.p0.p0.i16(ptr, ptr, i16, i1)"
+        val ne = b.instr(IrType.I1, "icmp ne ptr ${dstPtr.name}, ${srcPtr.name}")
+        val cpyL = stmt.reserveLabel("vstruct.cpy")
+        val doneL = stmt.reserveLabel("vstruct.done")
+        stmt.conditionalBranch(ne, cpyL, doneL)
+        stmt.openReserved(cpyL)
+        b.instr(
+            IrType.Void,
+            "call void @llvm.memcpy.p0.p0.i16(ptr ${dstPtr.name}, ptr ${srcPtr.name}, i16 $size, i1 false)",
+        )
+        stmt.unconditionalBranch(doneL)
+        stmt.openReserved(doneL)
     }
 
     /** Loads the vtable pointer from the trait cell containing [value]. */
@@ -1854,7 +1940,7 @@ class ExprEmitter(
             val wrapperName = fnWrapperName(targetSymbol)
             val envParam = IrValue("%__env", IrType.Ptr)
             val userParams = decl.params.map { p ->
-                IrValue("%${p.name}", TypeMapper.irParam(p.type, p.isOut, p.isView))
+                IrValue("%${p.name}", TypeMapper.irParam(p.type, p.isOut, p.isView, p.isVar))
             }
             val retType = TypeMapper.irReturn(decl.retType ?: Types.unit)
             builder.startFunction(wrapperName, retType, listOf(envParam) + userParams)
@@ -2453,6 +2539,11 @@ class ExprEmitter(
             b.callVoid(target, args + temp)
             return temp
         }
+        if (e.type.kind == TypeKind.STRUCT) {
+            val temp = b.entryAlloca(IrType.Array(IrType.I8, structOf(e.type).size))
+            b.callVoid(target, args + temp)
+            return temp
+        }
         if (e.type.kind == TypeKind.TRAIT || e.type.kind == TypeKind.FUNCTION) {
             val cell = stmt.traitCellFor(e)
                 ?: error("No cell for a trait/closure-returning call")
@@ -2515,7 +2606,11 @@ class ExprEmitter(
                 return PreparedCallArg.Reu(info, structWrite, arg)
             }
         }
-        if (isOut) return PreparedCallArg.Ready(lvaluePtr(arg))
+        if (isOut) {
+            val info = reuOwnerInfo(arg)
+            if (info != null) return PreparedCallArg.Reu(info, true, arg)
+            return PreparedCallArg.Ready(lvaluePtr(arg))
+        }
         if (arg.type.kind == TypeKind.STRUCT) return PreparedCallArg.Ready(structBase(arg))
         if (arg.type.isOwnerType) return PreparedCallArg.Ready(emitMove(arg))
         if (arg.type.isRcType) return PreparedCallArg.Ready(emitRcAcquire(arg))
@@ -2543,9 +2638,13 @@ class ExprEmitter(
         prepareCallArg(call, index, arg, isOut, isBorrow, borrowWrite, structParam, structWrite)
     )
 
+    private fun isScalarRefParam(param: Param): Boolean =
+        !param.isView && !param.type.isSlice && param.type.kind != TypeKind.STRUCT &&
+            (param.isVar || param.isOut)
+
     private fun paramStorageForDefault(param: Param, value: IrValue): VarStorage = when {
         param.isView -> VarStorage.Dynamic(value)
-        param.isOut -> VarStorage.Local(value, isVolatile = false)
+        param.isOut || isScalarRefParam(param) -> VarStorage.Local(value, isVolatile = false)
         else -> VarStorage.Param(value, isVolatile = param.isVolatile)
     }
 
@@ -2566,7 +2665,7 @@ class ExprEmitter(
                 val param = params?.getOrNull(index)
                 prepareCallArg(
                     call, index, arg,
-                    isOut = param?.isOut == true,
+                    isOut = param?.let { it.isOut || isScalarRefParam(it) } == true,
                     isBorrow = param?.isView == true,
                     borrowWrite = param?.isVar == true,
                     structParam = param?.type?.kind == TypeKind.STRUCT,
@@ -2586,7 +2685,7 @@ class ExprEmitter(
                 call,
                 paramIdx,
                 arg,
-                isOut = param?.isOut == true,
+                isOut = param?.let { it.isOut || isScalarRefParam(it) } == true,
                 isBorrow = param?.isView == true,
                 borrowWrite = param?.isVar == true,
                 structParam = param?.type?.kind == TypeKind.STRUCT,
@@ -2691,7 +2790,7 @@ class ExprEmitter(
                     call,
                     paramIdx,
                     arg,
-                    isOut = param?.isOut == true,
+                    isOut = param?.let { it.isOut || isScalarRefParam(it) } == true,
                     isBorrow = param?.isView == true,
                     borrowWrite = param?.isVar == true,
                     structParam = param?.type?.kind == TypeKind.STRUCT,
@@ -2738,6 +2837,7 @@ class ExprEmitter(
     private fun functionCallTarget(symbol: Symbol.FunSymbol): String {
         val targetPrefix = symbol.prefix.ifEmpty { stmt.activeModulePrefix() }
         val base = Mangler.functionSymbol(targetPrefix, symbol.decl)
+        if (!enableOverlays) return base
         val overlay = symbol.decl.overlayId ?: return base
         val sameModule = targetPrefix == stmt.activeModulePrefix()
         return if (sameModule && stmt.currentOverlayId == overlay) "${base}__ovl_body" else base
@@ -2932,7 +3032,10 @@ class ExprEmitter(
                 e.type.kind == TypeKind.UNIT -> IrValue("", IrType.Void)
                 v1 == null -> v2 ?: IrValue("", IrType.Void)
                 v2 == null -> v1
-                else -> b.phi(TypeMapper.ir(e.type), listOf(v1 to thenBlock, v2 to elseBlock))
+                else -> b.phi(
+                    if (e.type.kind == TypeKind.STRUCT) IrType.Ptr else TypeMapper.ir(e.type),
+                    listOf(v1 to thenBlock, v2 to elseBlock),
+                )
             }
         }
         stmt.openReserved(endL)
@@ -2952,7 +3055,10 @@ class ExprEmitter(
         return when {
             e.type.kind == TypeKind.UNIT -> IrValue("", IrType.Void)
             pairs.isNullOrEmpty() -> IrValue("", IrType.Void)
-            else -> b.phi(TypeMapper.ir(e.type), pairs)
+            else -> b.phi(
+                if (e.type.kind == TypeKind.STRUCT) IrType.Ptr else TypeMapper.ir(e.type),
+                pairs,
+            )
         }
     }
 }

@@ -1,0 +1,16 @@
+# Wolin OS shared library exports (DECLIB.WLIB)
+slot=3
+wolin.fixdec.decZero$S3_Dec = 0xA010
+wolin.fixdec.decCopy$S3_Dec$S3_Dec = 0xA013
+wolin.fixdec.decIsZero$S3_Dec = 0xA016
+wolin.fixdec.decNeg$S3_Dec = 0xA019
+wolin.fixdec.decAbs$S3_Dec = 0xA01C
+wolin.fixdec.decFromU32$u32$S3_Dec = 0xA01F
+wolin.fixdec.decCmp$S3_Dec$S3_Dec = 0xA022
+wolin.fixdec.decAdd$S3_Dec$S3_Dec$S3_Dec = 0xA025
+wolin.fixdec.decSub$S3_Dec$S3_Dec$S3_Dec = 0xA028
+wolin.fixdec.decMul$S3_Dec$S3_Dec$S3_Dec = 0xA02B
+wolin.fixdec.decDiv$S3_Dec$S3_Dec$S3_Dec = 0xA02E
+wolin.fixdec.decParse$V_u8$u8$S3_Dec = 0xA031
+wolin.fixdec.decFormat$S3_Dec$V_u8$u8 = 0xA034
+wolin.fixdec.decPlain$S3_Dec$V_u8$u8 = 0xA037

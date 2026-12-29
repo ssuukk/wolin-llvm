@@ -750,6 +750,7 @@ classModifier
     | SEALED
     | ANNOTATION
     | DATA
+    | VALUE
     | INNER
     ;
 
@@ -851,6 +852,7 @@ simpleIdentifier
     | CONSTRUCTOR
     | CROSSINLINE
     | DATA
+    | VALUE
     | DYNAMIC
     | ENUM
     | EXTERNAL

@@ -39,7 +39,12 @@ return@name                   // the label form of the tail-jump idiom
 - `if` and `when` also work as **expressions**: the value is the last
   expression of the taken branch, or `unit` when the branch does not end in
   an expression. A `when` expression must have an `else` branch; without one
-  it may not match and is rejected.
+  it may not match and is rejected. When all value-producing branches of an
+  `if`/`when` expression are integer literals (or nested literal-backed
+  `if`/`when` expressions), it absorbs the expected integer type from its
+  binary peer or enclosing target (e.g., `(if (neg) 1 else 0) + wordVal`
+  evaluates as `word`); concrete non-literal branch types still never widen
+  implicitly.
 
 ```kotlin
 var sign: byte = if (n < 0) -1 else 1

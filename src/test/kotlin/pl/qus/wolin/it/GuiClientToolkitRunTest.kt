@@ -151,7 +151,7 @@ class GuiClientToolkitRunTest {
 
         assertEquals("IEC 8: not present", text(116, 18), "not-present status")
         assertEquals("IEC 8: timeout", text(141, 14), "timeout status")
-        assertEquals(11, mem[166], "catalogue count")
+        assertEquals(13, mem[166], "catalogue count")
         assertEquals(1, mem[167], "Prefs is a system app")
         assertEquals("8:/APP", text(169, 6), "path join")
         assertEquals(6, mem[168], "path join length")

@@ -55,6 +55,7 @@ class Linker(private val sdk: Sdk) {
         optLevel: String = "-O2",
         noStartFiles: Boolean = false,
         extraLinkArgs: List<String> = emptyList(),
+        disableLoopUnroll: Boolean = (optLevel == "-Oz"),
     ) {
         val map = output.resolveSibling(output.fileName.toString() + ".map")
         // The SDK linker is invoked with `-Tlink.ld`. A `link.ld` in a
@@ -67,8 +68,15 @@ class Linker(private val sdk: Sdk) {
             emptyList()
         }
         val startArgs = if (noStartFiles) listOf("-nostartfiles") else emptyList()
+        // Suppress loop unrolling in both clang's pre-LTO pipeline and ld.lld's
+        // LTO pipeline when optimizing for size (-Oz).
+        val unrollArgs = if (disableLoopUnroll) {
+            listOf("-fno-unroll-loops", "-Wl,-mllvm,-unroll-threshold=0")
+        } else {
+            emptyList()
+        }
         run(
-            listOf(optLevel) + startArgs + ltoZpArgs(zpAvail) + llFiles.map { it.toString() } +
+            listOf(optLevel) + startArgs + unrollArgs + ltoZpArgs(zpAvail) + llFiles.map { it.toString() } +
                 archives.map { it.toString() } +
                 rustMap.defsymArguments().map { "-Wl,$it" } +
                 extraLinkArgs +

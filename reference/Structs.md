@@ -43,6 +43,16 @@ fun main() {
   loads and stores. Ordinary `struct`s remain non-volatile unless placed at a
   fixed/dynamic address (`^0x...` / `^expr`) or marked `volatile` on the
   variable or individual field.
+- `value struct Name { ... }` marks a small (`size <= 8` bytes), non-volatile,
+  scalar-only struct (no `own`, `Rc`, arrays, strings, traits, or volatile
+  fields) as copyable by value: whole-struct assignment (`dst = src`,
+  `arr[i] = src`, `outer.f = src`, `var x: Name = src`), constructor
+  expressions (`dst = Name(1, 2)`), `if`/`when` selection, and by-value
+  function/method returns (`fun make(): Name`) are allowed. Assignments lower
+  to an alias-safe fixed-size `llvm.memcpy` (so `a = a` is safe), and returns
+  lower via a hidden `sret` `ptr` parameter (compatible with `--wlib` and
+  `@overlay(N)`). Ordinary `struct`s keep their zero-copy, non-first-class
+  rules.
 - Fields may be `var` or `val` and must declare their type; a field cannot
   have a fixed address (`^0x...`) or `const`. A `val` field is read-only
   through normal code (writes, compound assignments, `++`/`--`, and `out`

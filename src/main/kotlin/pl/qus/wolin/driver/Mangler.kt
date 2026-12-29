@@ -90,6 +90,7 @@ object Mangler {
             when {
                 it.isOut -> "out_$tag"
                 it.isView -> "view_$tag"
+                it.isVar && !it.type.isSlice && it.type.kind != TypeKind.STRUCT -> "var_$tag"
                 else -> tag
             }
         }

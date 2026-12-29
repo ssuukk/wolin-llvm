@@ -166,6 +166,17 @@ and `util/screen_code.kt`.
     length and always NUL-terminates; on Return the KERNAL cursor moves to
     the start of the next line.
 
+- `fixdec.kt` (`package wolin`) — integer-only 7-significant-digit decimal
+  floating-point arithmetic with zero IEEE-754 `float` or 32-bit division
+  runtime helpers:
+  `struct Dec { var mantissa: udword; var exp: byte; var neg: ubyte }` with
+  canonical zero `(0, 0, 0)` and exponent range `-99..99`. Error codes:
+  `DEC_OK`, `DEC_ERR_SYNTAX`, `DEC_ERR_OVERFLOW`, `DEC_ERR_DIV0`,
+  `DEC_ERR_RANGE`. Operations: `decZero`, `decCopy`, `decIsZero`, `decFromU32`,
+  `decNeg`, `decAbs`, `decCmp`, `decAdd`, `decSub`, `decMul`, `decDiv`,
+  `decParse`, `decFormat` (plain in `[1e-4, 1e7)`, scientific outside), and
+  `decPlain`.
+
 - `math_int.kt` — xorshift32 integer pseudo-random generator: 32-bit state,
   period 2^32 − 1, shifts and xors only. The sequence is deterministic;
   `seedRandomInt(seed: udword)` selects it and maps a zero seed to a nonzero

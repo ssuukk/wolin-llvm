@@ -103,6 +103,7 @@ class StmtEmitter(
     private val b: IrBuilder,
     private val structs: List<StructDecl> = emptyList(),
     private val heapClosureRuntime: HeapClosureRuntime? = null,
+    private val enableOverlays: Boolean = true,
 ) {
     /** The expression emitter; wired by [ModuleEmitter] before any statement is emitted. */
     lateinit var expr: ExprEmitter
@@ -112,6 +113,9 @@ class StmtEmitter(
 
     /** Overlay id of the function currently being emitted, or null. */
     internal var currentOverlayId: Int? = null
+
+    /** True when the enclosing function carries `@noUnroll`. */
+    private var currentNoUnroll: Boolean = false
 
     /** Variable storage for the function being emitted. */
     val vars = VarScope()
@@ -168,6 +172,8 @@ class StmtEmitter(
     private var currentReturnTrait: String? = null
     private var currentTupleOut: IrValue? = null
     private var currentTupleElements: List<WolinType>? = null
+    private var currentStructOut: IrValue? = null
+    private var currentStructOutDecl: StructDecl? = null
 
     /**
      * The entry-block cell each trait-returning call site unpacks into.
@@ -298,6 +304,10 @@ class StmtEmitter(
      * [VarStorage.Dynamic] over that pointer. Methods carry the hidden
      * receiver first, hence the [thisValue] offset.
      */
+    private fun isScalarRefParam(param: Param): Boolean =
+        !param.isView && !param.type.isSlice && param.type.kind != TypeKind.STRUCT &&
+            (param.isVar || param.isOut)
+
     private fun declareFunctionParams(params: List<IrValue>, fn: FunDecl, thisValue: IrValue?) {
         params.forEach { vars.declare(it.name.removePrefix("%"), VarStorage.Param(it)) }
         val offset = if (thisValue != null) 1 else 0
@@ -305,6 +315,8 @@ class StmtEmitter(
             val value = params.getOrNull(index + offset) ?: return@forEachIndexed
             if (param.isView) {
                 vars.declare(param.name, VarStorage.Dynamic(value))
+            } else if (isScalarRefParam(param)) {
+                vars.declare(param.name, VarStorage.Local(value, isVolatile = false))
             } else if (param.isVolatile) {
                 vars.declare(param.name, VarStorage.Param(value, isVolatile = true))
             } else {
@@ -391,11 +403,24 @@ class StmtEmitter(
         inlineKinds.clear()
         inlineLambdas.clear()
         currentModulePrefix = activePrefixOverride?.ifEmpty { prefix } ?: prefix
-        currentOverlayId = fn.overlayId
+        currentOverlayId = if (enableOverlays) fn.overlayId else null
+        currentNoUnroll = fn.noUnroll
         currentReturnTrait = fn.retType?.takeIf { it.kind == TypeKind.TRAIT }?.traitName
         currentTupleElements = fn.retType?.takeIf { it.kind == TypeKind.TUPLE }?.tupleTypes
         currentTupleOut = if (currentTupleElements != null) {
             params.lastOrNull() ?: error("Tuple-returning function ${fn.name} has no out parameter")
+        } else {
+            null
+        }
+        currentStructOutDecl = fn.retType?.takeIf { it.kind == TypeKind.STRUCT }?.let { structOf(it) }
+        currentStructOut = if (currentStructOutDecl != null) {
+            if (fn.isSharedTraitDefault) {
+                params.getOrNull(params.size - 2)
+                    ?: error("Value-struct-returning shared trait default ${fn.name} has no sret parameter")
+            } else {
+                params.lastOrNull()
+                    ?: error("Value-struct-returning function ${fn.name} has no sret parameter")
+            }
         } else {
             null
         }
@@ -721,6 +746,17 @@ class StmtEmitter(
                     terminated = true
                     return
                 }
+                val structOut = currentStructOut
+                if (structOut != null) {
+                    val decl = currentStructOutDecl ?: error("Missing value struct return decl")
+                    val retExpr = s.value ?: error("Value struct return missing expression")
+                    expr.emitValueStructInto(retExpr, structOut, decl)
+                    if (terminated) return
+                    emitAllDefers()
+                    b.ret(null)
+                    terminated = true
+                    return
+                }
                 val value = s.value
                 val ret = value?.let { emitReturnValue(it) }
                 // Evaluating the value may itself be a non-local `return` from
@@ -973,8 +1009,13 @@ class StmtEmitter(
                     val decl = structOf(d.type)
                     val owning = containsOwn(d.type)
                     if (owning) zeroOwnSlots(ptr, d.type, d.isVolatile)
-                    expr.emitStructDefaults(ptr, decl, volatile = d.isVolatile)
-                    d.init?.let { init -> expr.emitStructCtorInit(init, ptr, decl, volatile = d.isVolatile) }
+                    val init = d.init
+                    if (init != null && !(init is Call && init.resolvedStructCtor != null)) {
+                        expr.emitValueStructInto(init, ptr, decl)
+                    } else {
+                        expr.emitStructDefaults(ptr, decl, volatile = d.isVolatile)
+                        init?.let { expr.emitStructCtorInit(it, ptr, decl, volatile = d.isVolatile) }
+                    }
                     if (owning) pushAggregateCleanup(d, ptr, d.type)
                     return
                 }
@@ -1105,6 +1146,7 @@ class StmtEmitter(
     }
 
     private fun emitWhile(s: WhileStmt) {
+        val loopMd = if (currentNoUnroll || s.noUnroll) b.noUnrollLoopMetadata() else null
         if (!s.isDoWhile) {
             val loopL = reserveLabel("loop")
             val bodyL = reserveLabel("body")
@@ -1117,7 +1159,7 @@ class StmtEmitter(
                 conditionalBranch(expr.emit(s.cond), bodyL, endL)
                 openReserved(bodyL)
                 withDeferBlock { s.body.forEach { emit(it) } }
-                ensureTerminatedOr(loopL)
+                ensureTerminatedOr(loopL, loopMd)
                 openReserved(endL)
             } finally {
                 loops.removeLast()
@@ -1135,7 +1177,7 @@ class StmtEmitter(
                 withDeferBlock { s.body.forEach { emit(it) } }
                 ensureTerminatedOr(loopL)
                 openReserved(loopL)
-                conditionalBranch(expr.emit(s.cond), bodyL, endL)
+                conditionalBranch(expr.emit(s.cond), bodyL, endL, loopMd)
                 openReserved(endL)
             } finally {
                 loops.removeLast()
@@ -1145,6 +1187,7 @@ class StmtEmitter(
     }
 
     private fun emitFor(s: ForStmt) {
+        val loopMd = if (currentNoUnroll || s.noUnroll) b.noUnrollLoopMetadata() else null
         val ty = TypeMapper.ir(s.type)
         val tyName = ty.llvmName()
         val signed = s.type.kind == TypeKind.BYTE || s.type.kind == TypeKind.WORD || s.type.kind == TypeKind.DWORD
@@ -1213,7 +1256,7 @@ class StmtEmitter(
                     openReserved(nextL)
                     val next = b.instr(ty, "add $tyName ${cur.name}, 1")
                     b.instr(IrType.Void, "store $tyName ${next.name}, ptr ${varSlot.name}")
-                    unconditionalBranch(bodyL)
+                    unconditionalBranch(bodyL, loopMd)
                 }
                 ForKind.DOWN_INCLUSIVE -> {
                     val atEnd = b.instr(IrType.I1, "icmp eq $tyName ${cur.name}, $endOp")
@@ -1222,14 +1265,14 @@ class StmtEmitter(
                     openReserved(nextL)
                     val next = b.instr(ty, "sub $tyName ${cur.name}, 1")
                     b.instr(IrType.Void, "store $tyName ${next.name}, ptr ${varSlot.name}")
-                    unconditionalBranch(bodyL)
+                    unconditionalBranch(bodyL, loopMd)
                 }
                 ForKind.UP_EXCLUSIVE -> {
                     val next = b.instr(ty, "add $tyName ${cur.name}, 1")
                     b.instr(IrType.Void, "store $tyName ${next.name}, ptr ${varSlot.name}")
                     val ltPred = if (signed) "slt" else "ult"
                     val more = b.instr(IrType.I1, "icmp $ltPred $tyName ${next.name}, $endOp")
-                    conditionalBranch(more, bodyL, endL)
+                    conditionalBranch(more, bodyL, endL, loopMd)
                 }
             }
         } else {
@@ -1249,7 +1292,7 @@ class StmtEmitter(
             val nextOp = if (s.kind == ForKind.DOWN_INCLUSIVE) "sub" else "add"
             val next = b.instr(ty, "$nextOp $tyName ${cur.name}, $stepOp")
             b.instr(IrType.Void, "store $tyName ${next.name}, ptr ${varSlot.name}")
-            unconditionalBranch(bodyL)
+            unconditionalBranch(bodyL, loopMd)
         }
 
         openReserved(endL)
@@ -1431,19 +1474,19 @@ class StmtEmitter(
         terminated = false
     }
 
-    fun unconditionalBranch(target: String) {
-        b.branch(target)
+    fun unconditionalBranch(target: String, loopMdId: Int? = null) {
+        b.branch(target, loopMdId)
         terminated = true
     }
 
-    fun conditionalBranch(cond: IrValue, ifTrue: String, ifFalse: String) {
-        b.condBranch(cond, ifTrue, ifFalse)
+    fun conditionalBranch(cond: IrValue, ifTrue: String, ifFalse: String, loopMdId: Int? = null) {
+        b.condBranch(cond, ifTrue, ifFalse, loopMdId)
         terminated = true
     }
 
     /** Branches to [target] unless the current block is already terminated. */
-    fun ensureTerminatedOr(target: String) {
-        if (!terminated) unconditionalBranch(target)
+    fun ensureTerminatedOr(target: String, loopMdId: Int? = null) {
+        if (!terminated) unconditionalBranch(target, loopMdId)
     }
 
     // ---- entry-block slot allocation -----------------------------------------
@@ -2207,7 +2250,7 @@ class StmtEmitter(
             } else {
                 paramBindings[param.name] = when {
                     param.isView -> VarStorage.Dynamic(value)
-                    param.isOut -> VarStorage.Local(value, isVolatile = false)
+                    param.isOut || isScalarRefParam(param) -> VarStorage.Local(value, isVolatile = false)
                     else -> VarStorage.Param(value, isVolatile = param.isVolatile)
                 }
             }

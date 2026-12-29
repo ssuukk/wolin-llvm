@@ -16,25 +16,25 @@ package demo.app_write
 import wolin.gui.*
 import wolin.os.*
 
-// Window geometry: 32 x 22 cells -> 256 x 160 px client area (leaves right desktop icons visible)
-private const val WIN_COL: ubyte = 2
+// Window geometry: full desktop below the 2-row menu bar (40 x 23 cells -> 320 x 168 px client)
+private const val WIN_COL: ubyte = 0
 private const val WIN_ROW: ubyte = 2
-private const val WIN_W_COLS: ubyte = 32
-private const val WIN_H_ROWS: ubyte = 22
-private const val WIN_W_PX: uword = 256
+private const val WIN_W_COLS: ubyte = 40
+private const val WIN_H_ROWS: ubyte = 23
+private const val WIN_W_PX: uword = 320
 
 // Document viewport geometry
 private const val VIEW_X: uword = 6
-private const val VIEW_Y: ubyte = 18
-private const val VIEW_W: ubyte = 236
+private const val VIEW_Y: ubyte = 16
+private const val VIEW_W: uword = 300
 private const val LINE_H: ubyte = 10
-private const val VISIBLE_LINES: ubyte = 13
+private const val VISIBLE_LINES: ubyte = 14
 private const val STATUS_Y: ubyte = ((WIN_H_ROWS - 2) * 8 - 13).toUbyte()
 
-// Right-hand scrollbar geometry (right edge shares window's automatic 1px border at x=255)
-private const val SB_X: uword = 246
+// Right-hand scrollbar geometry (right edge shares window's automatic 1px border at x=319)
+private const val SB_X: uword = 310
 private const val SB_Y: ubyte = 15
-private const val SB_H: ubyte = 133
+private const val SB_H: ubyte = 141
 
 // Top toolbar button X positions (width = 15 px, y = 1..13)
 private const val BTN_W: uword = 15
@@ -45,8 +45,8 @@ private const val BTN_LEFT_X: uword = 58
 private const val BTN_CTR_X: uword = 74
 private const val BTN_RIGHT_X: uword = 90
 private const val FNAME_BOX_X: uword = 110
-private const val FNAME_BOX_W: uword = 142
-private const val PROMPT_VIS_CHARS: ubyte = 21
+private const val FNAME_BOX_W: uword = 206
+private const val PROMPT_VIS_CHARS: ubyte = 31
 
 // Inline top-bar prompt mode (Find only; Open/Save use the modal requester)
 private const val PROMPT_NONE: ubyte = 0
@@ -92,7 +92,7 @@ var sb = StatusBar(x = 1, y = STATUS_Y, w = WIN_W_PX - 2, maxChars = 40)
 @section(".bss") var iecUtf8Mode: bool = false
 
 @section(".bss") var scrollPos: ubyte = 0
-@section(".bss") var desiredPx: ubyte = 0
+@section(".bss") var desiredPx: uword = 0
 @section(".bss") var hasDesiredPx: bool = false
 
 @section(".bss") var fnameBuf: ubyte[48]
@@ -378,10 +378,10 @@ private fun drawToolbar(var b: DrawBatch^) {
         )
     } else {
         b.box(FNAME_BOX_X, 1, FNAME_BOX_W, 13, GuiBoxStyle.SINGLE)
-        val maxName: ubyte = if (fnameLen > 20) 20 else fnameLen
-        var p: ubyte = guiBufAppendBytes(runBuf, 0, fnameBuf, maxName, 22)
+        val maxName: ubyte = if (fnameLen > 30) 30 else fnameLen
+        var p: ubyte = guiBufAppendBytes(runBuf, 0, fnameBuf, maxName, 32)
         if (tdocModified) {
-            p = guiBufAppendStr(runBuf, p, a" *", 22)
+            p = guiBufAppendStr(runBuf, p, a" *", 32)
         }
         b.textBytes(FNAME_BOX_X + 4, 4, runBuf, 0, p, FontStyle.NORMAL)
     }
@@ -419,7 +419,7 @@ private fun drawDocLine(
     val len: ubyte = tdocLineLenAt(idx)
     val end: uword = start + len.toUword()
 
-    runX = VIEW_X + tdocLineOffsetX(idx).toUword()
+    runX = VIEW_X + tdocLineOffsetX(idx)
     runY = ry
     runW = 0
     runLen = 0
@@ -457,9 +457,9 @@ private fun drawDocLine(
 
     // Draw vertical 1px I-beam caret on the cursor's visual line.
     if (idx == curLine && promptMode == PROMPT_NONE && !hasSel) {
-        var cx: uword = VIEW_X + tdocCursorPxX(idx).toUword()
+        var cx: uword = VIEW_X + tdocCursorPxX(idx)
         if (cx >= SB_X - 1) cx = SB_X - 2
-        val cy0: ubyte = if (ry > 0) ry - 1 else 0
+        val cy0: ubyte = if (ry > VIEW_Y) ry - 1 else ry
         b.line(cx, cy0, cx, ry + 8, GuiDrawMode.INVERT)
     }
 }
@@ -732,7 +732,7 @@ private fun handleKey(ev: GuiEvent^) {
         if (ch == GuiKey.UP) tdocMoveUp(desiredPx) else tdocMoveDown(desiredPx)
         dirty = true
     } else if (ch == GuiKey.F1 || ch == GuiKey.F3) {
-        val px: ubyte = tdocCursorPxX(tdocCursorLine())
+        val px: uword = tdocCursorPxX(tdocCursorLine())
         var step: ubyte = 0
         while (step < VISIBLE_LINES - 1) {
             if (ch == GuiKey.F1) tdocMoveUp(px) else tdocMoveDown(px)
@@ -773,12 +773,7 @@ private fun hitTestDocPoint(mx: uword, my: ubyte): uword {
     }
     var targetLine: ubyte = scrollPos + visRow
     if (targetLine >= tdocLineCount) targetLine = tdocLineCount - 1
-    val localPx: ubyte = if (mx > VIEW_X) {
-        val d: uword = mx - VIEW_X
-        if (d > 255) 255 else d.toUbyte()
-    } else {
-        0
-    }
+    val localPx: uword = if (mx > VIEW_X) mx - VIEW_X else 0
     return tdocHitTestLine(targetLine, localPx)
 }
 

@@ -92,9 +92,19 @@ noinline fun heavy(x: ubyte): ubyte { return x * 3 }
   parameters** (`fun f(a: ubyte, b: ubyte = a + 1)`), plus `this` in inherent
   `impl` methods. Control-flow jumps (`return`, `return@`, `break`, `continue`)
   are not allowed in default expressions.
-- `out`, `var` struct, and borrowed view (`T^`) parameters cannot have default
+- `out`, `var`, and borrowed view (`T^`) parameters cannot have default
   values. An overriding method in `impl Struct : Trait` cannot specify defaults;
   it inherits the trait method's defaults for both static and dynamic calls.
+- Ordinary functions and methods also accept **mutable scalar `var` and `out`
+  parameters** (`fun advance(var pos: uword, step: ubyte)`,
+  `fun parseInt(s: ubyte[], out value: word): bool`) for scalar types
+  (`ubyte`, `byte`, `uword`, `word`, `udword`, `dword`, `bool`, `float`). Call
+  sites must pass a writable scalar lvalue (local `var`, global `var`, struct
+  `var` field, or mutable array element); `val`s, constants, literals, and
+  temporaries are rejected. Both lower to a 2-byte `ptr` parameter with zero
+  copy and work across `--wlib` exports and `@overlay(N)` thunks. On
+  fixed-address (`^0xADDR`) functions, `out` keeps its CPU-register convention
+  and `var` is rejected.
 - Call sites may pass **named arguments** (`f(1, c = true, b = 2)`), skipping
   middle or non-trailing defaulted parameters. Inside parentheses, positional
   arguments cannot follow a named argument; a trailing lambda outside

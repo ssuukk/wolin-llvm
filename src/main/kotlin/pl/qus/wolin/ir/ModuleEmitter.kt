@@ -78,6 +78,7 @@ class ModuleEmitter(
     private val stackInterp: Boolean = false,
     private val defaultSection: String? = null,
     private val wlibImports: Map<String, WlibImport> = emptyMap(),
+    private val enableOverlays: Boolean = true,
 ) {
 
     /** The name of the file's init function, set by [emitFile]. */
@@ -108,10 +109,11 @@ class ModuleEmitter(
     fun emitFile(program: Program, mangledPrefix: String): String {
         structs = program.structs
         val constants = mutableListOf<String>()
-        val stmt = StmtEmitter(b, structs, program.heapClosureRuntime)
+        val stmt = StmtEmitter(b, structs, program.heapClosureRuntime, enableOverlays = enableOverlays)
         stmt.expr = ExprEmitter(
             b, stmt, constants, mangledPrefix, program.resolved, program.globals, structs,
             program.vtables, program.traits, program.heapClosureRuntime, stackInterp,
+            enableOverlays = enableOverlays,
         )
 
         emitGlobals(program, mangledPrefix, constants)
@@ -120,7 +122,7 @@ class ModuleEmitter(
         emitForeignGlobals(program, mangledPrefix, constants)
 
         val allFunctions = program.functions + program.monomorphizedFunctions
-        if (allFunctions.any { it.overlayId != null }) {
+        if (enableOverlays && allFunctions.any { it.overlayId != null }) {
             val enterSym = "wolin.gui.overlay.procOvlEnter\$u8"
             val leaveSym = "wolin.gui.overlay.procOvlLeave\$u8"
             if (allFunctions.none { Mangler.functionSymbol(mangledPrefix, it) == enterSym } &&
@@ -171,7 +173,7 @@ class ModuleEmitter(
                 emitInterruptWithReturnAt(fn, params, program, mangledPrefix, constants, stmt)
                 continue
             }
-            val overlay = fn.overlayId
+            val overlay = if (enableOverlays) fn.overlayId else null
             if (overlay != null) {
                 emitOverlayFunction(fn, overlay, params, program, mangledPrefix, stmt)
                 continue
@@ -188,7 +190,7 @@ class ModuleEmitter(
                 TypeMapper.irReturn(fn.retType ?: Types.unit),
                 params,
                 attributes = attributes,
-                section = fn.section ?: defaultSection,
+                section = effectiveSection(fn.section ?: defaultSection),
             )
             val sharedSelfPair = if (fn.isSharedTraitDefault) {
                 params.first() to params.last()
@@ -210,9 +212,14 @@ class ModuleEmitter(
             for (fn in impl.methods) {
                 if (fn.isInline && fn.params.any { it.type.kind == TypeKind.FUNCTION && it.type.receiverType != null }) continue
                 val self = IrValue("%this", IrType.Ptr)
-                val params = listOf(self) + fn.params.map {
-                    IrValue("%${it.name}", TypeMapper.irParam(it.type, it.isOut, it.isView))
+                val sretParam = if (fn.retType?.kind == TypeKind.STRUCT) {
+                    listOf(IrValue("%__sret", IrType.Ptr))
+                } else {
+                    emptyList()
                 }
+                val params = listOf(self) + fn.params.map {
+                    IrValue("%${it.name}", TypeMapper.irParam(it.type, it.isOut, it.isView, it.isVar))
+                } + sretParam
                 val retTy = TypeMapper.irReturn(fn.retType ?: Types.unit)
                 val shared = fn.sharedDefaultTarget
                 if (shared != null) {
@@ -245,7 +252,7 @@ class ModuleEmitter(
                     retTy,
                     params,
                     attributes = functionAttributes(fn),
-                    section = fn.section ?: defaultSection,
+                    section = effectiveSection(fn.section ?: defaultSection),
                 )
                 stmt.startFunction(
                     mangledPrefix, params, program.globals, fn, program.visibleGlobals, self,
@@ -347,7 +354,7 @@ class ModuleEmitter(
         // or creating cross-overlay references across `NOCROSSREFS`.
         val stringConstants = LinkedHashMap<Pair<String?, String>, String>()
         fun stringSectionFor(g: GlobalDecl): String? {
-            val sec = g.section ?: return null
+            val sec = effectiveSection(g.section) ?: return null
             if (sec == ".bss" || sec.startsWith(".bss.") ||
                 sec == ".noinit" || sec.startsWith(".noinit.") ||
                 sec.startsWith(".zp.")
@@ -746,10 +753,17 @@ class ModuleEmitter(
         b.endFunction()
     }
 
+    private fun isOverlaySection(section: String): Boolean =
+        section.length == 5 && section.startsWith(".ovl") && section[4] in '0'..'7'
+
+    private fun effectiveSection(section: String?): String? =
+        if (!enableOverlays && section != null && isOverlaySection(section)) null else section
+
     /** Appends `@section`, `@zeropage`, and `@align` attributes to an LLVM global definition. */
     private fun placedGlobal(g: GlobalDecl, isZeroInit: Boolean, decl: String): String {
+        val explicitSec = effectiveSection(g.section)
         val sec = when {
-            g.section != null -> g.section
+            explicitSec != null -> explicitSec
             g.isZeroPage && g.isConst -> ".zp.rodata"
             g.isZeroPage && isZeroInit -> ".zp.bss"
             g.isZeroPage -> ".zp.data"
@@ -876,9 +890,10 @@ class ModuleEmitter(
             if (binding.prefix == prefix || binding.prefix.isEmpty()) continue
             val fn = binding.decl
             val ret = TypeMapper.irReturn(fn.retType ?: Types.unit).llvmName()
+            val sretParam = if (fn.retType?.kind == TypeKind.STRUCT) listOf("ptr %__sret") else emptyList()
             val params = (listOf("ptr %this") + fn.params.map { p ->
-                "${TypeMapper.irParam(p.type, p.isOut, p.isView).llvmName()} %${p.name}"
-            }).joinToString(", ")
+                "${TypeMapper.irParam(p.type, p.isOut, p.isView, p.isVar).llvmName()} %${p.name}"
+            } + sretParam).joinToString(", ")
             constants += "declare $ret @\"${Mangler.methodSymbol(binding.prefix, fn)}\"($params)"
         }
     }
@@ -1518,21 +1533,26 @@ class ModuleEmitter(
     private fun functionIrParams(fn: FunDecl): List<IrValue> {
         if (fn.isSharedTraitDefault) {
             val userParams = fn.params.drop(1).map {
-                IrValue("%${it.name}", TypeMapper.irParam(it.type, it.isOut, it.isView))
+                IrValue("%${it.name}", TypeMapper.irParam(it.type, it.isOut, it.isView, it.isVar))
             }
-            return listOf(IrValue("%__self_data", IrType.Ptr)) + userParams + listOf(IrValue("%__self_vt", IrType.Ptr))
+            val sretParam = if (fn.retType?.kind == TypeKind.STRUCT) {
+                listOf(IrValue("%__sret", IrType.Ptr))
+            } else {
+                emptyList()
+            }
+            return listOf(IrValue("%__self_data", IrType.Ptr)) + userParams + sretParam + listOf(IrValue("%__self_vt", IrType.Ptr))
         }
         val selfParam = fn.receiverType?.let {
             listOf(IrValue("%this", TypeMapper.irParam(it, isOut = false, isView = false)))
         }.orEmpty()
-        val tupleOut = if (fn.retType?.kind == TypeKind.TUPLE) {
-            listOf(IrValue("%__tuple_out", IrType.Ptr))
-        } else {
-            emptyList()
+        val sretOut = when (fn.retType?.kind) {
+            TypeKind.TUPLE -> listOf(IrValue("%__tuple_out", IrType.Ptr))
+            TypeKind.STRUCT -> listOf(IrValue("%__sret", IrType.Ptr))
+            else -> emptyList()
         }
         return selfParam + fn.params.map {
-            IrValue("%${it.name}", TypeMapper.irParam(it.type, it.isOut, it.isView))
-        } + tupleOut
+            IrValue("%${it.name}", TypeMapper.irParam(it.type, it.isOut, it.isView, it.isVar))
+        } + sretOut
     }
 
     /** The zero value of a type, for an uninitialised global. */

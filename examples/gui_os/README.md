@@ -17,11 +17,13 @@ loading.
 | `guikit.wlib` (`GUIKIT`) | REU Bank 6 Slot 0 (`$0000`, ≤8 KiB) | Demand-paged shared library (`--os-gui-lib 0`): `DrawBatch`, `GuiWindow`, `MenuBarBuilder`, `fmt.kt`, and `StrBuf` |
 | `ieclib.wlib` (`IECLIB`) | REU Bank 6 Slot 1 (`$2000`, ≤8 KiB) | Demand-paged shared library (`--os-gui-lib 1`): `iec_client.kt` and `web_url.kt` |
 | `cliplib.wlib` (`CLIPLIB`) | REU Bank 6 Slot 2 (`$4000`, ≤8 KiB) | Demand-paged shared library (`--os-gui-lib 2`): OS REU clipboard and UTF-8 line editing (`clipboard.kt`) |
+| `declib.wlib` (`DECLIB`) | REU Bank 6 Slot 3 (`$6000`, ≤8 KiB) | Demand-paged shared library (`--os-gui-lib 3`): integer-only 7-significant-digit decimal floating-point math (`stdlib/wolin/fixdec.kt`) |
 | `gui_server.prg` | REU Bank 5 (`$6000–$BFFF` + `$C000+` overlays) | Display Server, 32-glyph REU UTF-8 font cache, zero-copy REU span compositor, 16px Classic Mac chrome + drop shadows, plus `.ovl0`–`.ovl3` REU code overlays for 2D draw-batch engine, 16px Top Menu Bar, desktop icons, and cell blit |
 | `app_hello.prg` (`HELLO`) | Disk / REU Bank 15 | Welcome & OS info window opened on boot, with multilingual UTF-8 greetings, U64 48 MHz turbo info, and window switcher tips |
-| `app_clock.prg` (`CLOCK`) | Disk / REU Bank 7 | Live uptime clock with timeout-driven `Canvas` progress bar |
-| `app_notes.prg` (`NOTES`) | Disk / REU Bank 8 | Quick notepad with live `TextBox` keyboard input, cursor keys, and Backspace |
-| `app_calc.prg` (`CALC`) | Disk | Classic Mac desk-accessory pocket calculator |
+| `app_clock.prg` (`CLOCK`) | Disk | Live uptime clock with timeout-driven `Canvas` progress bar |
+| `app_notes.prg` (`NOTES`) | Disk | Quick notepad with live `TextBox` keyboard input, cursor keys, and Backspace |
+| `app_sheet.prg` (`SHEET`) | Disk / REU Bank 7 | REU-backed 26×100 (`A`–`Z` × `1`–`100`) spreadsheet (`reu_buf.kt` 20,800 B cell table + payload pool, `declib.wlib` integer-only 7-digit decimal math, `.ovl0`–`.ovl5` overlays, formulas/ranges `SUM`/`AVG`/`MIN`/`MAX`/`COUNT`, OS clipboard, RFC4180 CSV Open/Save via `PICKER`) |
+| `app_calc.prg` (`CALC`) | Disk | Classic Mac desk-accessory pocket calculator (static 24 KiB image; soft-float runtime exceeds the `--wlib` limit) |
 | `app_files.prg` (`FILES`) | Disk / REU Bank 10 | `"Volumes"` IEC/Meatloaf directory browser (interactive Path/URL bar, `reu_buf.kt`-backed 240-entry scrollable list with 55-byte filenames, `NFO` skipping, `CD:`/`CD←`, IEC + REU app launcher) |
 | `app_launcher.prg` (`LAUNCHER`) | Disk / REU Bank 9 | Icon-grid application launcher (launched from `Wolin -> Launcher` or `STARTUP`): 3-column 24x16 icon tiles from the shared `GUI_APPS` catalogue fetched from REU Bank 0, keyboard/mouse selection, double-click/Enter launch via IEC EXEC or REU bank, also listed under Files `/Apps` |
 | `app_tasks.prg` (`TASKS`) | Disk / REU Bank 11 | Standalone Task Manager & REU memory monitor (launched from the `Tasks` desktop icon or Launcher) |
@@ -35,7 +37,7 @@ loading.
 | `app_timesync.prg` (`TIMESYNC`) | Disk (headless) | Fire-and-forget clock sync: probes Meatloaf `X?`, runs `T-RI`, writes the shared OS wall clock/date, exits and frees its REU bank |
 | `app_bootrun.prg` (`START`) | Disk (headless) | Boot-time script runner: reads `STARTUP` from the boot path, executes one filename or URL per line via IEC EXEC, then exits; falls back to `HELLO` when the script is missing/empty |
 | `STARTUP` | Disk (SEQ) | Startup command script loaded by `START`. Blank lines and `#`/`;` comments are ignored; each remaining line is a boot-path-relative filename or a URL (`scheme://...`) |
-| `boot.prg` (`BOOT`) | Disk `meatloaf/BOOT` | BASIC V2 / KERNAL `LOAD` bootstrap: loads `SYSFONT`, `KEYMAP_US`, `M1351`, `GUIKIT`, `IECLIB`, `CLIPLIB`, `GUI_SERVER`, and `KERNEL`, then jumps to `$0980` |
+| `boot.prg` (`BOOT`) | Disk `meatloaf/BOOT` | BASIC V2 / KERNAL `LOAD` bootstrap: loads `SYSFONT`, `KEYMAP_US`, `M1351`, `GUIKIT`, `IECLIB`, `CLIPLIB`, `DECLIB`, `GUI_SERVER`, and `KERNEL`, then jumps to `$0980` |
 
 ## REU Bank 0 layout
 
@@ -69,6 +71,7 @@ Bank 6 (8 × 8 KiB slots at `$0000, $2000, …, $E000`):
 - **Slot 0 (`GUIKIT`, `$0000`)**: `batch.kt` + `fmt.kt` + `strbuf.kt`
 - **Slot 1 (`IECLIB`, `$2000`)**: `iec_client.kt` + `web_url.kt` (~6.1 KiB)
 - **Slot 2 (`CLIPLIB`, `$4000`)**: `clipboard.kt` (~5.4 KiB)
+- **Slot 3 (`DECLIB`, `$6000`)**: `stdlib/wolin/fixdec.kt` (~7.9 KiB, integer-only 7-digit decimal math)
 
 Apps built with `--os-gui-proc --wlib <file.exports>` keep their resident RAM
 within `$6000–$9FFF` (with overlays at `$9000–$9FFF` when used) and replace
@@ -77,6 +80,12 @@ The kernel's page-2 control block (`$0260–$027D`) caches the active slot, maps
 it on demand via REU DMA (~3–6 ms on miss, ~24 cycles on hit), and automatically
 restores a task's active `.wlib` slot after preemption—even when preempted by a
 full 24 KiB non-`--wlib` app (`CALC`, `WRITE`) or `GUI_SERVER`.
+
+`CALC` remains non-`--wlib`: its resident image measured `__noinit_end=$ADFD`
+(`$DFD` over the `$A000` wlib limit) because IEEE-754 soft-float and `udword`
+division helpers alone are ~12.3 KiB; an overlay split would require
+`<= $9000` and still cannot fit that runtime. A fixed-point replacement is
+proposed in [2026-12-29-calc-fixed-point-design.md](../../docs/superpowers/specs/2026-12-29-calc-fixed-point-design.md).
 
 ## Large Buffers & Code Overlays in `.wproc` Apps (`reu_buf.kt`, `overlay.kt`)
 
@@ -121,6 +130,7 @@ examples/gui_os/meatloaf/
   GUIKIT      REU Bank 6 Slot 0 ($0000) shared DrawBatch/fmt .wlib
   IECLIB      REU Bank 6 Slot 1 ($2000) shared IEC/URL .wlib
   CLIPLIB     REU Bank 6 Slot 2 ($4000) shared clipboard/line-edit .wlib
+  DECLIB      REU Bank 6 Slot 3 ($6000) shared fixed-point decimal math .wlib
   GUI_SERVER  display server / window manager (REU Bank 5)
   START       headless startup script runner (reads STARTUP)
   STARTUP     startup command script (DEVSCAN, TIMESYNC, HELLO, LAUNCHER)
@@ -136,7 +146,8 @@ examples/gui_os/meatloaf/
   TASKS       Task Manager & REU monitor (REU Bank 11)
   WEB         Meatloaf `hq` HTML5 browser with clickable links (REU Bank 12)
   WRITE       MacWrite-style word processor with UTF-8 editing & disk I/O (REU Bank 13)
-  PICKER      Standalone file picker launched by Write (own REU bank)
+  SHEET       REU-backed 26x100 spreadsheet with fixed-point formulas & CSV I/O (REU Bank 7)
+  PICKER      Standalone file picker launched by Write/Sheet (own REU bank)
   PREFS       Input Prefs app (hot-swap UTF-8 keymaps & mouse drivers, REU Bank 14)
   TIMEPREFS   Time Prefs app (set OS clock/time zone, sync from Meatloaf)
   WIFIPREFS   WiFi Prefs app (Meatloaf Device #30 WIFI scan/connect/saved/radio)

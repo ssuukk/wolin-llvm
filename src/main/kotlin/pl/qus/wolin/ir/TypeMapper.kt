@@ -47,16 +47,16 @@ object TypeMapper {
      */
     fun irReturn(t: WolinType): IrType = when (t.kind) {
         TypeKind.TRAIT, TypeKind.FUNCTION -> IrType.I32
-        TypeKind.TUPLE -> IrType.Void
+        TypeKind.TUPLE, TypeKind.STRUCT -> IrType.Void
         else -> ir(t)
     }
 
     /**
-     * The IR type of a parameter: `out` parameters, pass-by-reference struct
-     * parameters, and borrowed view parameters arrive as a 16-bit pointer to
-     * the caller's storage.
+     * The IR type of a parameter: `out` parameters, mutable scalar `var`
+     * parameters, pass-by-reference struct parameters, and borrowed view
+     * parameters arrive as a 16-bit pointer to the caller's storage.
      */
-    fun irParam(t: WolinType, isOut: Boolean = false, isView: Boolean = false): IrType =
+    fun irParam(t: WolinType, isOut: Boolean = false, isView: Boolean = false, isVar: Boolean = false): IrType =
         if (t.kind == TypeKind.TUPLE) throw IllegalArgumentException("Tuple parameters are not supported")
-        else if (isOut || isView || t.kind == TypeKind.STRUCT) IrType.Ptr else ir(t)
+        else if (isOut || isView || isVar || t.kind == TypeKind.STRUCT) IrType.Ptr else ir(t)
 }

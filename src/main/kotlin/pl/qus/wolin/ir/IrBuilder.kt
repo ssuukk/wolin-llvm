@@ -60,7 +60,23 @@ class IrBuilder(private val defaultFunctionAttrs: List<String> = emptyList()) {
     }
 
     private val functions = mutableListOf<Function>()
+    private val metadata = mutableListOf<String>()
+    private var noUnrollFlagId: Int? = null
     private var open: Function? = null
+
+    /**
+     * Allocates a distinct LLVM loop ID metadata node carrying
+     * `llvm.loop.unroll.disable`, returning its numeric ID for `!llvm.loop !N`.
+     */
+    fun noUnrollLoopMetadata(): Int {
+        val flagId = noUnrollFlagId ?: metadata.size.also {
+            metadata += "!$it = !{!\"llvm.loop.unroll.disable\"}"
+            noUnrollFlagId = it
+        }
+        val loopId = metadata.size
+        metadata += "!$loopId = distinct !{!$loopId, !$flagId}"
+        return loopId
+    }
 
     /**
      * Opens a function and its `entry` block.
@@ -198,17 +214,19 @@ class IrBuilder(private val defaultFunctionAttrs: List<String> = emptyList()) {
     }
 
     /** Terminates the current block with an unconditional branch. */
-    fun branch(target: String) {
-        terminate("br label %${target.trimStart('%')}")
+    fun branch(target: String, loopMdId: Int? = null) {
+        val md = if (loopMdId != null) ", !llvm.loop !$loopMdId" else ""
+        terminate("br label %${target.trimStart('%')}$md")
     }
 
     /** Terminates the current block with a conditional branch. */
-    fun condBranch(cond: IrValue, ifTrue: String, ifFalse: String) {
+    fun condBranch(cond: IrValue, ifTrue: String, ifFalse: String, loopMdId: Int? = null) {
         check(cond.type == IrType.I1) {
             "condBranch needs an i1 condition, not ${cond.type.llvmName()}"
         }
+        val md = if (loopMdId != null) ", !llvm.loop !$loopMdId" else ""
         terminate(
-            "br i1 ${cond.name}, label %${ifTrue.trimStart('%')}, label %${ifFalse.trimStart('%')}"
+            "br i1 ${cond.name}, label %${ifTrue.trimStart('%')}, label %${ifFalse.trimStart('%')}$md"
         )
     }
 
@@ -298,6 +316,10 @@ class IrBuilder(private val defaultFunctionAttrs: List<String> = emptyList()) {
                 out.append(fn.attributes.joinToString(" ") { formatAttribute(it) })
                 out.append(" }\n")
             }
+        }
+        if (metadata.isNotEmpty()) {
+            out.append('\n')
+            for (line in metadata) out.append(line).append('\n')
         }
         return out.toString()
     }

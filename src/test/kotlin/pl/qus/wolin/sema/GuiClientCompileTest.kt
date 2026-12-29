@@ -378,8 +378,18 @@ class GuiClientCompileTest {
             ),
         )
         assertEquals(0, rc, "app_calc.wproc should compile cleanly")
-        val size = outPrg.readBytes().size
-        assertTrue(size in 100 until 24576, "app_calc.wproc should fit in 24 KiB window, got $size bytes")
+        // --wlib attempt measured __noinit_end=$ADFD (over $A000) because of the
+        // soft-float/udword-division runtime, so CALC stays on the static 24 KiB image.
+        val bytes = outPrg.readBytes()
+        val flags = bytes[5].toInt() and 0xff
+        val loadEnd = (bytes[8].toInt() and 0xff) or ((bytes[9].toInt() and 0xff) shl 8)
+        val memEnd = (bytes[10].toInt() and 0xff) or ((bytes[11].toInt() and 0xff) shl 8)
+        val extLen = (bytes[16].toInt() and 0xff) or ((bytes[17].toInt() and 0xff) shl 8)
+        assertEquals(0x08, flags, "app_calc.wproc should set GUI flag only")
+        assertEquals(0, extLen, "app_calc.wproc should have no REU extension")
+        assertTrue(loadEnd in 0x6010..0xC000, "app_calc resident loadEnd=$loadEnd should fit the static 24 KiB window")
+        assertTrue(memEnd <= 0xC000, "app_calc memEnd=$memEnd should fit the static 24 KiB window")
+        assertEquals(2 + (loadEnd - 0x6000) + extLen, bytes.size, "app_calc PRG length mismatch")
     }
 
     @Test fun `StatusBar owns mutable display buffer and draws via textBytes`() {
@@ -529,5 +539,135 @@ class GuiClientCompileTest {
         assertTrue(loadEnd in 0x6010..0xC000, "picker resident loadEnd=$loadEnd should fit in .wproc window")
         assertTrue(extSize in 1..0x3F80, "picker REU extSize=$extSize should fit in Region B")
         assertEquals(2 + (loadEnd - 0x6000) + extSize, bytes.size, "picker PRG length mismatch")
+    }
+
+    @Test fun `Sheet spreadsheet app compiles cleanly with wlibs and overlays without float or heap`() {
+        val dir = Files.createTempDirectory("wolinc-sheet-app-test")
+        val stdlib = Path.of("stdlib")
+        val guikitOut = dir.resolve("guikit.wlib")
+        val ieclibOut = dir.resolve("ieclib.wlib")
+        val cliplibOut = dir.resolve("cliplib.wlib")
+        val declibOut = dir.resolve("declib.wlib")
+
+        assertEquals(
+            0,
+            runCli(
+                listOf(
+                    "--os-gui-lib", "0",
+                    "--wlib-export", stdlib.resolve("wolin/gui/client/batch.kt").toString(),
+                    "--wlib-export", stdlib.resolve("wolin/gui/client/fmt.kt").toString(),
+                    "--wlib-export", stdlib.resolve("wolin/strbuf.kt").toString(),
+                    "-o", guikitOut.toString(),
+                    stdlib.resolve("c64/reu.kt").toString(),
+                    stdlib.resolve("wolin/os/syscalls.kt").toString(),
+                    stdlib.resolve("wolin/gui/syscalls.kt").toString(),
+                    stdlib.resolve("wolin/gui/client/batch.kt").toString(),
+                    stdlib.resolve("wolin/gui/client/fmt.kt").toString(),
+                    stdlib.resolve("wolin/strbuf.kt").toString(),
+                ),
+            ),
+            "guikit.wlib should compile cleanly",
+        )
+        assertEquals(
+            0,
+            runCli(
+                listOf(
+                    "--os-gui-lib", "1",
+                    "--wlib-export", stdlib.resolve("wolin/gui/client/iec_client.kt").toString(),
+                    "--wlib-export", stdlib.resolve("wolin/gui/client/web_url.kt").toString(),
+                    "-o", ieclibOut.toString(),
+                    stdlib.resolve("wolin/os/syscalls.kt").toString(),
+                    stdlib.resolve("wolin/gui/syscalls.kt").toString(),
+                    stdlib.resolve("wolin/gui/client/fmt.kt").toString(),
+                    stdlib.resolve("wolin/gui/client/iec_client.kt").toString(),
+                    stdlib.resolve("wolin/gui/client/web_url.kt").toString(),
+                ),
+            ),
+            "ieclib.wlib should compile cleanly",
+        )
+        assertEquals(
+            0,
+            runCli(
+                listOf(
+                    "--os-gui-lib", "2",
+                    "--wlib-export", stdlib.resolve("wolin/gui/client/clipboard.kt").toString(),
+                    "-o", cliplibOut.toString(),
+                    stdlib.resolve("c64/reu.kt").toString(),
+                    stdlib.resolve("wolin/os/syscalls.kt").toString(),
+                    stdlib.resolve("wolin/gui/syscalls.kt").toString(),
+                    stdlib.resolve("wolin/gui/client/clipboard.kt").toString(),
+                ),
+            ),
+            "cliplib.wlib should compile cleanly",
+        )
+        assertEquals(
+            0,
+            runCli(
+                listOf(
+                    "--os-gui-lib", "3",
+                    "--wlib-export", stdlib.resolve("wolin/fixdec.kt").toString(),
+                    "-o", declibOut.toString(),
+                    stdlib.resolve("wolin/fixdec.kt").toString(),
+                ),
+            ),
+            "declib.wlib should compile cleanly",
+        )
+        assertTrue(declibOut.readBytes().size <= 8194, "declib.wlib must fit within 8 KiB slot")
+        val declibExports = Files.readString(dir.resolve("declib.wlib.exports"))
+        assertTrue(declibExports.contains("wolin.fixdec.decAdd"), "declib.wlib should export decAdd")
+
+        val outPrg = dir.resolve("app_sheet.prg")
+        val rc = runCli(
+            listOf(
+                "--os-gui-proc",
+                "--wlib", dir.resolve("guikit.wlib.exports").toString(),
+                "--wlib", dir.resolve("ieclib.wlib.exports").toString(),
+                "--wlib", dir.resolve("cliplib.wlib.exports").toString(),
+                "--wlib", dir.resolve("declib.wlib.exports").toString(),
+                "--file-section", "${Path.of("examples/gui_os/sheet_formula.kt")}=.ovl1",
+                "--file-section", "${Path.of("examples/gui_os/sheet_io.kt")}=.ovl2",
+                "--file-section", "${Path.of("examples/gui_os/sheet_parse.kt")}=.ovl4",
+                "-o", outPrg.toString(),
+                stdlib.resolve("c64/reu.kt").toString(),
+                stdlib.resolve("wolin/os/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/syscalls.kt").toString(),
+                stdlib.resolve("wolin/gui/client/reu_buf.kt").toString(),
+                stdlib.resolve("wolin/gui/client/overlay.kt").toString(),
+                stdlib.resolve("wolin/gui/client/batch.kt").toString(),
+                stdlib.resolve("wolin/gui/client/fmt.kt").toString(),
+                stdlib.resolve("wolin/gui/client/clipboard.kt").toString(),
+                stdlib.resolve("wolin/gui/client/iec_client.kt").toString(),
+                stdlib.resolve("wolin/gui/client/widget.kt").toString(),
+                stdlib.resolve("wolin/gui/client/controls.kt").toString(),
+                stdlib.resolve("wolin/gui/client/file_pick.kt").toString(),
+                stdlib.resolve("wolin/fixdec.kt").toString(),
+                Path.of("examples/gui_os/sheet_model.kt").toString(),
+                Path.of("examples/gui_os/sheet_parse.kt").toString(),
+                Path.of("examples/gui_os/sheet_formula.kt").toString(),
+                Path.of("examples/gui_os/sheet_io.kt").toString(),
+                Path.of("examples/gui_os/app_sheet.kt").toString(),
+            ),
+        )
+        assertEquals(0, rc, "app_sheet.wproc should compile cleanly")
+        val bytes = outPrg.readBytes()
+        val flags = bytes[5].toInt() and 0xff
+        val loadEnd = (bytes[8].toInt() and 0xff) or ((bytes[9].toInt() and 0xff) shl 8)
+        val memEnd = (bytes[10].toInt() and 0xff) or ((bytes[11].toInt() and 0xff) shl 8)
+        val extSize = (bytes[16].toInt() and 0xff) or ((bytes[17].toInt() and 0xff) shl 8)
+        assertEquals(0x18, flags, "app_sheet.wproc should set GUI | REU_EXT flags")
+        assertTrue(loadEnd in 0x6010..0x9000, "app_sheet resident loadEnd=$loadEnd should sit <= 0x9000")
+        assertTrue(memEnd <= 0xA000, "app_sheet memEnd=$memEnd should sit <= 0xA000")
+        assertTrue(extSize in 1..0x3F80, "app_sheet REU extSize=$extSize should fit in Region B")
+        assertEquals(2 + (loadEnd - 0x6000) + extSize, bytes.size, "app_sheet PRG length mismatch")
+
+        val forbidden = listOf("sf3", "sfsi", "__fixsfsi", "__floatsisf", "heapAlloc", "heapFree", "RcStr")
+        for (mapPath in listOf(Path.of("$outPrg.map"), Path.of("$declibOut.map"))) {
+            if (Files.exists(mapPath)) {
+                val mapText = Files.readString(mapPath)
+                for (sym in forbidden) {
+                    assertTrue(!mapText.contains(sym), "$mapPath must not contain forbidden symbol '$sym'")
+                }
+            }
+        }
     }
 }

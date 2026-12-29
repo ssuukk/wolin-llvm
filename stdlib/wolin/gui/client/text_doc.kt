@@ -7,7 +7,7 @@ package wolin.gui
 // REU allocation inside the calling `.wproc`'s 64 KiB REU bank (~21.5 KiB total):
 //   - tdocBuf       : 10,240 B (10 KiB UTF-8/ASCII text)
 //   - tdocAttr      : 10,240 B (10 KiB per-char style + paragraph alignment)
-//   - tdocLineTable :  1,000 B (200 x 5 B wrapped-line index)
+//   - tdocLineTable :  1,200 B (200 x 6 B wrapped-line index)
 // Clipboard text lives in the shared OS clipboard (REU Bank 0:$A000-$B00F).
 //
 // C64 `.bss` holds only small scalars + a 5-byte staging record, keeping the
@@ -40,11 +40,11 @@ const val TDOC_ALIGN_MASK: ubyte = 0x30
 @section(".bss") var tdocCurStyle: ubyte = 0
 @section(".bss") var tdocCurAlign: ubyte = 0
 @section(".bss") var tdocModified: bool = false
-@section(".bss") var tdocViewW: ubyte = 0
+@section(".bss") var tdocViewW: uword = 0
 
-// Wrapped-line index in process REU: 200 x 5 B ([startLo, startHi, len, pxW, align]) = 1,000 B REU, 5 B .bss!
+// Wrapped-line index in process REU: 200 x 6 B ([startLo, startHi, len, pxWLo, pxWHi, align]) = 1,200 B REU, 6 B .bss!
 @section(".bss") var tdocLineTable: ReuSlotTable
-@section(".bss") private var tdocLineRec: ubyte[5]
+@section(".bss") private var tdocLineRec: ubyte[6]
 @section(".bss") var tdocLineCount: ubyte = 0
 
 @section(".bss") private var clipRangeS: uword = 0
@@ -68,20 +68,21 @@ const val TDOC_ALIGN_MASK: ubyte = 0x30
 private noinline fun tdocEnsureBuffers() {
     tdocBuf.ensureAlloc(TDOC_CAP)
     tdocAttr.ensureAlloc(TDOC_CAP)
-    tdocLineTable.ensureAlloc(TDOC_MAX_LINES, 5)
+    tdocLineTable.ensureAlloc(TDOC_MAX_LINES, 6)
 }
 
-private noinline fun tdocStoreLine(idx: ubyte, start: uword, len: ubyte, pxW: ubyte, align: ubyte) {
+private noinline fun tdocStoreLine(idx: ubyte, start: uword, len: ubyte, pxW: uword, align: ubyte) {
     tdocLineRec[0] = start.lo
     tdocLineRec[1] = start.hi
     tdocLineRec[2] = len
-    tdocLineRec[3] = pxW
-    tdocLineRec[4] = align
-    tdocLineTable.writeSlot(idx, tdocLineRec, 5)
+    tdocLineRec[3] = pxW.lo
+    tdocLineRec[4] = pxW.hi
+    tdocLineRec[5] = align
+    tdocLineTable.writeSlot(idx, tdocLineRec, 6)
 }
 
 private noinline fun tdocLoadLine(idx: ubyte) {
-    tdocLineTable.readSlot(idx, tdocLineRec, 5)
+    tdocLineTable.readSlot(idx, tdocLineRec, 6)
 }
 
 noinline fun tdocLineStartAt(idx: ubyte): uword {
@@ -94,14 +95,14 @@ noinline fun tdocLineLenAt(idx: ubyte): ubyte {
     return tdocLineRec[2]
 }
 
-noinline fun tdocLinePxWAt(idx: ubyte): ubyte {
+noinline fun tdocLinePxWAt(idx: ubyte): uword {
     tdocLoadLine(idx)
-    return tdocLineRec[3]
+    return uword(tdocLineRec[4], tdocLineRec[3])
 }
 
 noinline fun tdocLineAlignAt(idx: ubyte): ubyte {
     tdocLoadLine(idx)
-    return tdocLineRec[4]
+    return tdocLineRec[5]
 }
 
 noinline fun tdocCharAt(pos: uword): ubyte {
@@ -212,7 +213,7 @@ noinline fun tdocSyncStyleFromCursor() {
 }
 
 noinline fun tdocRelayout() {
-    tdocLineTable.ensureAlloc(TDOC_MAX_LINES, 5)
+    tdocLineTable.ensureAlloc(TDOC_MAX_LINES, 6)
     if (tdocViewW == 0) tdocViewW = 236
     tdocLineCount = 0
     if (tdocLen == 0) {
@@ -278,7 +279,7 @@ noinline fun tdocRelayout() {
             li,
             startPos,
             (endPos - startPos).toUbyte(),
-            if (linePx > 255) 255 else linePx.toUbyte(),
+            linePx,
             align
         )
         tdocLineCount++
@@ -296,7 +297,7 @@ noinline fun tdocRelayout() {
     }
 }
 
-noinline fun tdocClear(viewW: ubyte = 236) {
+noinline fun tdocClear(viewW: uword = 236) {
     tdocEnsureBuffers()
     tdocBuf.clear()
     tdocAttr.clear()
@@ -312,11 +313,11 @@ noinline fun tdocClear(viewW: ubyte = 236) {
 
 // --- Line geometry & cursor hit-testing ---
 
-noinline fun tdocLineOffsetX(lineIdx: ubyte): ubyte {
+noinline fun tdocLineOffsetX(lineIdx: ubyte): uword {
     if (lineIdx >= tdocLineCount) return 0
     tdocLoadLine(lineIdx)
-    val align: ubyte = tdocLineRec[4]
-    val w: ubyte = tdocLineRec[3]
+    val align: ubyte = tdocLineRec[5]
+    val w: uword = uword(tdocLineRec[4], tdocLineRec[3])
     if (w >= tdocViewW) return 0
     if (align == TDOC_ALIGN_CENTER) return (tdocViewW - w) ushr 1
     if (align == TDOC_ALIGN_RIGHT) return tdocViewW - w
@@ -332,9 +333,9 @@ noinline fun tdocCursorLine(): ubyte {
     return if (tdocLineCount > 0) tdocLineCount - 1 else 0
 }
 
-noinline fun tdocCursorPxX(lineIdx: ubyte): ubyte {
+noinline fun tdocCursorPxX(lineIdx: ubyte): uword {
     if (lineIdx >= tdocLineCount) return 0
-    var x: uword = tdocLineOffsetX(lineIdx).toUword()
+    var x: uword = tdocLineOffsetX(lineIdx)
     var p: uword = uword(tdocLineRec[1], tdocLineRec[0])
     val end: uword = p + tdocLineRec[2].toUword()
     val stop: uword = if (tdocCursor < end) tdocCursor else end
@@ -344,15 +345,15 @@ noinline fun tdocCursorPxX(lineIdx: ubyte): ubyte {
         x = x + tdocCharAdvance(b, tdocAttrAt(p)).toUword()
         p = if (p + step.toUword() <= stop) p + step.toUword() else stop
     }
-    return if (x > 255) 255 else x.toUbyte()
+    return x
 }
 
-noinline fun tdocHitTestLine(lineIdx: ubyte, localPx: ubyte): uword {
+noinline fun tdocHitTestLine(lineIdx: ubyte, localPx: uword): uword {
     if (lineIdx >= tdocLineCount) return tdocLen
-    var x: uword = tdocLineOffsetX(lineIdx).toUword()
+    var x: uword = tdocLineOffsetX(lineIdx)
     val start: uword = uword(tdocLineRec[1], tdocLineRec[0])
     val end: uword = start + tdocLineRec[2].toUword()
-    if (localPx.toUword() <= x) return start
+    if (localPx <= x) return start
 
     var p: uword = start
     while (p < end) {
@@ -360,7 +361,7 @@ noinline fun tdocHitTestLine(lineIdx: ubyte, localPx: ubyte): uword {
         val step: ubyte = tdocUtf8Step(b)
         val cw: ubyte = tdocCharAdvance(b, tdocAttrAt(p))
         val mid: uword = x + (cw ushr 1).toUword()
-        if (localPx.toUword() < mid) return p
+        if (localPx < mid) return p
         x = x + cw.toUword()
         p = if (p + step.toUword() <= end) p + step.toUword() else end
     }
@@ -548,13 +549,13 @@ noinline fun tdocMoveRight() {
     tdocSyncStyleFromCursor()
 }
 
-noinline fun tdocMoveUp(desiredPx: ubyte) {
+noinline fun tdocMoveUp(desiredPx: uword) {
     val line: ubyte = tdocCursorLine()
     tdocCursor = if (line == 0) 0 else tdocHitTestLine(line - 1, desiredPx)
     tdocSyncStyleFromCursor()
 }
 
-noinline fun tdocMoveDown(desiredPx: ubyte) {
+noinline fun tdocMoveDown(desiredPx: uword) {
     val line: ubyte = tdocCursorLine()
     tdocCursor = if (line + 1 >= tdocLineCount) tdocLen else tdocHitTestLine(line + 1, desiredPx)
     tdocSyncStyleFromCursor()

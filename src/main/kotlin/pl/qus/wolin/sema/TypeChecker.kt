@@ -811,6 +811,30 @@ class TypeChecker {
                 throw SemaException("Struct ${decl.name} does not fit in the 64 KiB address space")
             }
             decl.size = offset
+            if (decl.isValue) {
+                if (decl.isVolatile) {
+                    throw SemaException("value struct ${decl.name} cannot be volatile")
+                }
+                for (field in decl.fields) {
+                    if (field.isVolatile) {
+                        throw SemaException(
+                            "value struct ${decl.name} cannot have volatile field ${field.name}",
+                            field.line,
+                        )
+                    }
+                    if (!isScalarConstType(field.type)) {
+                        throw SemaException(
+                            "value struct ${decl.name} field ${field.name} must have a scalar type, not ${field.type}",
+                            field.line,
+                        )
+                    }
+                }
+                if (decl.size > 8) {
+                    throw SemaException(
+                        "value struct ${decl.name} exceeds maximum size of 8 bytes (${decl.size} bytes)",
+                    )
+                }
+            }
             preparedStructs.add(decl)
         } finally {
             structTypes = savedStructs
@@ -1525,7 +1549,7 @@ class TypeChecker {
             if (method.retLocation is DynamicAddress) {
                 throw SemaException("Dynamic address is only allowed on local declarations")
             }
-            if (ret.kind == TypeKind.STRUCT) {
+            if (ret.kind == TypeKind.STRUCT && !isValueStruct(ret)) {
                 throw SemaException("A struct value is not first class: return type")
             }
         }
@@ -1661,14 +1685,23 @@ class TypeChecker {
             }
             return
         }
-        if (param.isVar && param.type.kind != TypeKind.STRUCT && !param.type.isSlice) {
-            throw SemaException("var parameter is only supported for struct and unsized array types")
+        if (allowOutNonStruct) {
+            if (param.isVar) {
+                throw SemaException("var parameter is not supported on fixed-address functions")
+            }
+        } else {
+            if (param.isVar && param.isOut) {
+                throw SemaException("A parameter cannot be both var and out")
+            }
+            if (param.isVar && param.type.kind != TypeKind.STRUCT && !param.type.isSlice && !isScalarConstType(param.type)) {
+                throw SemaException("var parameter is only supported for scalar, struct, and unsized array types")
+            }
+            if (param.isOut && param.type.kind != TypeKind.STRUCT && !isScalarConstType(param.type)) {
+                throw SemaException("out parameter is only supported for scalar and struct types")
+            }
         }
         if (param.isVolatile && !param.type.isSlice) {
             throw SemaException("volatile parameter is only supported for unsized array types")
-        }
-        if (param.isOut && !allowOutNonStruct && param.type.kind != TypeKind.STRUCT) {
-            throw SemaException("out parameters are only supported on fixed-address functions")
         }
         if (param.defaultValue != null) {
             if (param.isOut) {
@@ -2714,8 +2747,9 @@ class TypeChecker {
             global.constValue = ConstEvaluator.evaluateArray(global.init as FunctionLit, type, constSoFar)
         } else if (global.init != null && type.kind != TypeKind.TRAIT) {
             global.constValue = ConstFolder.fold(global.init!!, constSoFar, functionNames)
-                ?: throw SemaException("global initialiser must be a constant expression")
+                ?: throw SemaException("global initialiser must be a constant expression", global.line)
         }
+        validateBssSectionInit(global, constSoFar, functionNames)
         scope.declare(
             global.name,
             Symbol.DataSymbol(
@@ -2728,6 +2762,63 @@ class TypeChecker {
         )
         val constValue = global.constValue
         if (constValue != null) constSoFar[global.name] = constValue
+    }
+
+    private fun isBssSection(section: String?): Boolean {
+        if (section == null) return false
+        return section == ".bss" || section.startsWith(".bss.") ||
+            section == ".zp.bss" || section.startsWith(".zp.bss.") ||
+            section == ".noinit" || section.startsWith(".noinit.")
+    }
+
+    private fun isZeroConstValue(value: ConstValue): Boolean = when (value) {
+        is ConstValue.IntValue -> value.spelling == "0"
+        is ConstValue.BoolValue -> !value.value
+        is ConstValue.FloatValue -> value.value.toFloat().toRawBits() == 0
+        is ConstValue.NullValue -> true
+        is ConstValue.ArrayValue -> value.elements.all { isZeroConstValue(it) }
+        is ConstValue.StringArrayValue -> value.elements.all { isZeroConstValue(it) }
+        is ConstValue.StructValue -> value.fields.all { isZeroConstValue(it) }
+        is ConstValue.StructArrayValue -> value.elements.all { isZeroConstValue(it) }
+        is ConstValue.StringValue, is ConstValue.FunctionValue -> false
+    }
+
+    private fun isZeroExpr(
+        expr: Expr,
+        constSoFar: Map<String, ConstValue>,
+        functionNames: Map<String, List<Symbol.FunSymbol>>,
+    ): Boolean {
+        if (expr is Call && expr.resolvedStructCtor != null) {
+            return expr.args.all { isZeroExpr(it, constSoFar, functionNames) }
+        }
+        if (expr is Ast.ArrayLiteral) {
+            if (expr.isIncbin) return false
+            return expr.elements.all { isZeroExpr(it, constSoFar, functionNames) }
+        }
+        val folded = ConstFolder.fold(expr, constSoFar, functionNames) ?: return false
+        return isZeroConstValue(folded)
+    }
+
+    private fun validateBssSectionInit(
+        global: GlobalDecl,
+        constSoFar: Map<String, ConstValue>,
+        functionNames: Map<String, List<Symbol.FunSymbol>>,
+    ) {
+        val sec = global.section ?: return
+        if (!isBssSection(sec)) return
+        val ini = global.init ?: return
+        val cv = global.constValue
+        val isZero = if (cv != null) {
+            isZeroConstValue(cv)
+        } else {
+            global.type.kind != TypeKind.TRAIT && isZeroExpr(ini, constSoFar, functionNames)
+        }
+        if (!isZero) {
+            throw SemaException(
+                "Global '${global.name}' in section '$sec' cannot have a non-zero initialiser",
+                global.line,
+            )
+        }
     }
 
     /** Every variable reference in [expr], in source order, excluding [shadowed] local names. */
@@ -2999,6 +3090,7 @@ class TypeChecker {
             val isView = param.isView
             val isSlice = !isView && param.type.isSlice
             val isReadOnly = !param.isVar
+            val isScalarMutRef = !isView && !isSlice && param.type.kind != TypeKind.STRUCT && (param.isVar || param.isOut)
             val symbol = Symbol.DataSymbol(
                 param.type,
                 location = if (isView) {
@@ -3008,7 +3100,7 @@ class TypeChecker {
                 isVal = if (isView) {
                     isReadOnly
                 } else {
-                    !(param.type.kind == TypeKind.STRUCT && (param.isVar || param.isOut))
+                    !((param.type.kind == TypeKind.STRUCT && (param.isVar || param.isOut)) || isScalarMutRef)
                 },
                 isParam = !isView,
                 isVolatile = isView || param.isVolatile,
@@ -3119,7 +3211,14 @@ class TypeChecker {
                 throw SemaException("Dynamic address is only allowed on local declarations")
             }
             if (ret.kind == TypeKind.STRUCT) {
-                throw SemaException("A struct value is not first class: return type")
+                if (!isValueStruct(ret)) {
+                    throw SemaException("A struct value is not first class: return type")
+                }
+                if (fn.isExternal || fn.isInterrupt || fn.fixedAddress != null || fn.retLocation != null) {
+                    throw SemaException(
+                        "value struct return is not supported on external, interrupt, or fixed-address functions",
+                    )
+                }
             }
         }
         if (fn.fixedAddress != null) checkFixedAddressFunction(fn)
@@ -3242,7 +3341,7 @@ class TypeChecker {
             rejectOwningArraySignature(ret)
             validateOwnFunctionType(ret, allow = false)
             if (ret.isManagedType) ownCleanupFor(ret, null)
-            if (ret.kind == TypeKind.STRUCT) {
+            if (ret.kind == TypeKind.STRUCT && !isValueStruct(ret)) {
                 throw SemaException("A struct value is not first class: return type")
             }
         }
@@ -4575,7 +4674,7 @@ class TypeChecker {
         is VarRef -> checkVarRef(expr, expected)
         is ThisRef -> checkThis(expr)
         is UnaryOp -> checkUnary(expr, expected)
-        is BinaryOp -> checkBinary(expr)
+        is BinaryOp -> checkBinary(expr, expected)
         is IsCheck -> checkIsCheck(expr)
         is AsCast -> checkAsCast(expr)
         is Assign -> checkAssign(expr)
@@ -4600,7 +4699,7 @@ class TypeChecker {
         )
         is TupleLit -> checkTupleLit(expr, expected)
         }
-        if (type.kind == TypeKind.STRUCT && !allowStruct) {
+        if (type.kind == TypeKind.STRUCT && !allowStruct && !isValueStruct(type)) {
             throw SemaException("A struct value is not first class")
         }
         if (type.kind == TypeKind.TUPLE && tupleValueRoot !== expr &&
@@ -4898,7 +4997,32 @@ class TypeChecker {
         return expr.type
     }
 
-    private fun checkBinary(expr: BinaryOp): WolinType {
+    private fun isContextualBranchBody(stmts: List<Stmt>): Boolean {
+        if (stmts.isEmpty()) return false
+        if (branchTerminates(stmts)) return true
+        val exprStmt = stmts.last() as? ExprStmt ?: return false
+        return isContextualExpr(exprStmt.expr)
+    }
+
+    /**
+     * Whether [expr] has no concrete non-literal type of its own and should
+     * absorb an expected integer type from its binary peer or enclosing target:
+     * an integer literal (optionally signed), or an `if`/`when` expression whose
+     * value-producing branches are all contextual.
+     */
+    private fun isContextualExpr(expr: Expr): Boolean = when {
+        isContextualIntLiteral(expr) -> true
+        expr is IfExpr -> expr.otherwise.isNotEmpty() &&
+            isContextualBranchBody(expr.then) &&
+            isContextualBranchBody(expr.otherwise) &&
+            !(branchTerminates(expr.then) && branchTerminates(expr.otherwise))
+        expr is WhenExpr -> expr.entries.isNotEmpty() &&
+            expr.entries.all { isContextualBranchBody(it.body) } &&
+            expr.entries.any { !branchTerminates(it.body) }
+        else -> false
+    }
+
+    private fun checkBinary(expr: BinaryOp, expected: WolinType?): WolinType {
         val left = expr.left
         val right = expr.right
 
@@ -4918,28 +5042,32 @@ class TypeChecker {
             return expr.type
         }
 
-        // A literal takes the type of the operand it is combined with, so
-        // `uwordValue + 1` is a `uword` operation and not a type mismatch.
-        // A bitmask is a bit pattern, so it may use the operand's full
-        // width: `wordValue & 0xFF00` keeps the high byte.
+        // A literal (or a literal-backed if/when expression) takes the type of
+        // the operand it is combined with, so `uwordValue + 1` and
+        // `(if (flag) 1 else 0) + wordValue` use the peer's type instead of
+        // defaulting to `ubyte`. A bitmask is a bit pattern, so it may use the
+        // operand's full width: `wordValue & 0xFF00` keeps the high byte.
         val bitwise = expr.op == "&" || expr.op == "|" || expr.op == "xor"
         val isShift = expr.op == "shl" || expr.op == "shr" || expr.op == "ushr"
+        val isComparison = expr.op == "==" || expr.op == "!=" || expr.op == "<" ||
+            expr.op == "<=" || expr.op == ">" || expr.op == ">="
+        val operandExpected = if (!isComparison && expected != null && expected.isInteger) expected else null
         val leftType: WolinType
         val rightType: WolinType
         when {
-            left is IntLit && right !is IntLit && right !is RealLit -> {
+            left is IntLit && !isContextualExpr(right) && right !is RealLit -> {
                 rightType = checkExpr(right, null)
                 leftType = checkContextualIntLiteral(left, rightType, bitwise)
             }
-            right is IntLit && left !is IntLit && left !is RealLit -> {
+            right is IntLit && !isContextualExpr(left) && left !is RealLit -> {
                 leftType = checkExpr(left, null)
                 rightType = checkContextualIntLiteral(right, leftType, bitwise)
             }
-            isContextualIntLiteral(right) && !isContextualIntLiteral(left) && left !is RealLit -> {
+            isContextualIntLiteral(right) && !isContextualExpr(left) && left !is RealLit -> {
                 leftType = checkExpr(left, null)
                 rightType = if (leftType.isInteger) checkExpr(right, leftType) else checkExpr(right, null)
             }
-            isContextualIntLiteral(left) && !isContextualIntLiteral(right) && right !is RealLit -> {
+            isContextualIntLiteral(left) && !isContextualExpr(right) && right !is RealLit -> {
                 rightType = checkExpr(right, null)
                 leftType = if (rightType.isInteger) checkExpr(left, rightType) else checkExpr(left, null)
             }
@@ -4980,6 +5108,23 @@ class TypeChecker {
                     rightType = rt
                 }
             }
+            isContextualExpr(left) && !isContextualExpr(right) && right !is RealLit -> {
+                rightType = checkExpr(right, null)
+                leftType = if (rightType.isInteger) checkExpr(left, rightType) else checkExpr(left, null)
+            }
+            isContextualExpr(right) && !isContextualExpr(left) && left !is RealLit -> {
+                leftType = checkExpr(left, null)
+                rightType = if (leftType.isInteger) checkExpr(right, leftType) else checkExpr(right, null)
+            }
+            isContextualExpr(left) && isContextualExpr(right) -> {
+                if (isShift) {
+                    leftType = checkExpr(left, operandExpected)
+                    rightType = if (leftType.isInteger) checkExpr(right, leftType) else checkExpr(right, null)
+                } else {
+                    leftType = checkExpr(left, operandExpected)
+                    rightType = checkExpr(right, operandExpected ?: leftType.takeIf { it.isInteger })
+                }
+            }
             else -> {
                 leftType = checkExpr(left, null)
                 rightType = checkExpr(right, null)
@@ -4988,6 +5133,9 @@ class TypeChecker {
 
         if (leftType.kind == TypeKind.TRAIT || rightType.kind == TypeKind.TRAIT) {
             throw SemaException("Operator ${expr.op} is not defined for trait values")
+        }
+        if (leftType.kind == TypeKind.STRUCT || rightType.kind == TypeKind.STRUCT) {
+            throw SemaException("Operator ${expr.op} is not defined for struct values")
         }
         when (expr.op) {
             "&&", "||" -> {
@@ -5157,7 +5305,7 @@ class TypeChecker {
                     throw SemaException("Array index must be an integer, not $indexType")
                 }
                 target.type = arrayType.elementType ?: Types.unit
-                if (target.type.kind == TypeKind.STRUCT) {
+                if (target.type.kind == TypeKind.STRUCT && !isValueStruct(target.type)) {
                     throw SemaException("Cannot assign a struct value; assign a field instead")
                 }
 
@@ -5467,6 +5615,19 @@ class TypeChecker {
                 throw SemaException("Operator ${expr.op} is not defined for $targetType")
             }
             checkTraitValue(expr.value, targetType)
+            return
+        }
+        if (targetType.kind == TypeKind.STRUCT) {
+            if (!isValueStruct(targetType)) {
+                throw SemaException("A struct value is not first class")
+            }
+            if (expr.op != "=") {
+                throw SemaException("Operator ${expr.op} is not defined for $targetType")
+            }
+            val valueType = checkExpr(expr.value, targetType)
+            if (!sameType(valueType, targetType)) {
+                throw SemaException("Attempt reassign $targetType $valueType")
+            }
             return
         }
         when (expr.op) {
@@ -5864,8 +6025,12 @@ class TypeChecker {
             throw SemaException("Unknown function ${callee.name}")
         }
         when (symbol) {
-            is Symbol.StructSymbol ->
+            is Symbol.StructSymbol -> {
+                if (symbol.decl.isValue) {
+                    return checkStructConstructorInit(expr, isGlobal = false)
+                }
                 throw SemaException("Struct ${symbol.decl.name} is a type, not a function")
+            }
             is Symbol.EnumSymbol ->
                 throw SemaException("Enum ${symbol.decl.name} is a type, not a function")
             is Symbol.FunSymbol -> {
@@ -6293,6 +6458,7 @@ class TypeChecker {
                 val isView = param.isView
                 val isSlice = !isView && param.type.isSlice
                 val isReadOnly = !param.isVar
+                val isScalarMutRef = !isView && !isSlice && param.type.kind != TypeKind.STRUCT && (param.isVar || param.isOut)
                 val sym = Symbol.DataSymbol(
                     param.type,
                     location = if (isView) {
@@ -6302,7 +6468,7 @@ class TypeChecker {
                     isVal = if (isView) {
                         isReadOnly
                     } else {
-                        !(param.type.kind == TypeKind.STRUCT && (param.isVar || param.isOut))
+                        !((param.type.kind == TypeKind.STRUCT && (param.isVar || param.isOut)) || isScalarMutRef)
                     },
                     isParam = !isView,
                     isVolatile = isView || param.isVolatile,
@@ -6650,8 +6816,8 @@ class TypeChecker {
         }
         if (param.type.kind == TypeKind.STRUCT) {
             checkStructParamArg(arg, arg.type, param)
-        } else if (param.isOut) {
-            checkOutArgument(arg, param.type)
+        } else if (param.isOut || (param.isVar && !param.type.isSlice)) {
+            checkOutArgument(arg, param.type, if (param.isOut) "out" else "var")
         }
         if (param.type.isSlice) {
             checkSliceArg(arg, param)
@@ -6876,7 +7042,8 @@ class TypeChecker {
                     checkTraitAssignable(argumentType, param.type)
                     explicitTargets[index] = coercedTraitTarget(argumentType, param.type)
                 }
-                param.isOut -> checkOutArgument(argument, param.type)
+                param.isOut || (param.isVar && !param.type.isSlice) ->
+                    checkOutArgument(argument, param.type, if (param.isOut) "out" else "var")
                 argument is FunctionLit && inlineLambdas && param.type.kind == TypeKind.FUNCTION -> {
                     val argumentType = checkFunctionLiteral(argument, param.type, isInlined = true)
                     if (!isAssignable(argumentType, param.type)) {
@@ -7047,20 +7214,20 @@ class TypeChecker {
         }
     }
 
-    private fun checkOutArgument(argument: Expr, paramType: WolinType) {
+    private fun checkOutArgument(argument: Expr, paramType: WolinType, label: String = "out") {
         when (argument) {
             is VarRef -> {
                 val argType = checkExpr(argument, null)
                 val sym = resolved[argument] as? Symbol.DataSymbol
-                    ?: throw SemaException("Argument to out parameter must be a mutable variable, not ${argument.name}")
+                    ?: throw SemaException("Argument to $label parameter must be a mutable variable, not ${argument.name}")
                 if (sym.constValue != null || sym.enumValue != null) {
-                    throw SemaException("Cannot pass constant ${argument.name} to out parameter")
+                    throw SemaException("Cannot pass constant ${argument.name} to $label parameter")
                 }
                 if (sym.isVal) {
-                    throw SemaException("Cannot pass val ${argument.name} to out parameter")
+                    throw SemaException("Cannot pass val ${argument.name} to $label parameter")
                 }
                 if (sym.location is CpuRegister) {
-                    throw SemaException("Cannot pass CPU flag variable ${argument.name} to out parameter")
+                    throw SemaException("Cannot pass CPU flag variable ${argument.name} to $label parameter")
                 }
                 if (!sameType(argType, paramType)) {
                     throw SemaException("Attempt reassign $paramType $argType")
@@ -7068,11 +7235,14 @@ class TypeChecker {
             }
             is ArrayAccess -> {
                 val argType = checkExpr(argument, null)
+                if (argument.array.type.kind == TypeKind.STRING) {
+                    throw SemaException("Cannot pass string element to $label parameter")
+                }
                 if (valRootOf(argument) != null || valFieldOf(argument) != null) {
-                    throw SemaException("Cannot pass val element to out parameter")
+                    throw SemaException("Cannot pass val element to $label parameter")
                 }
                 if (argType.kind == TypeKind.STRUCT) {
-                    throw SemaException("Cannot pass struct element to out parameter")
+                    throw SemaException("Cannot pass struct element to $label parameter")
                 }
                 if (!sameType(argType, paramType)) {
                     throw SemaException("Attempt reassign $paramType $argType")
@@ -7081,24 +7251,27 @@ class TypeChecker {
             is MemberAccess -> {
                 val argType = checkExpr(argument, null)
                 if (argument.enumValue != null) {
-                    throw SemaException("Cannot pass enum entry to out parameter")
+                    throw SemaException("Cannot pass enum entry to $label parameter")
                 }
                 if (valRootOf(argument) != null || valFieldOf(argument) != null) {
-                    throw SemaException("Cannot pass val field to out parameter")
+                    throw SemaException("Cannot pass val field to $label parameter")
                 }
                 if (argType.kind == TypeKind.ARRAY || argType.kind == TypeKind.STRUCT) {
-                    throw SemaException("Cannot pass ${argument.name} to out parameter")
+                    throw SemaException("Cannot pass ${argument.name} to $label parameter")
                 }
                 if (!sameType(argType, paramType)) {
                     throw SemaException("Attempt reassign $paramType $argType")
                 }
             }
-            else -> throw SemaException("Argument to out parameter must be a mutable variable, array element, or field")
+            else -> throw SemaException("Argument to $label parameter must be a mutable variable, array element, or field")
         }
     }
 
     private fun enumBaseType(t: WolinType): WolinType =
         if (t.enumName != null) t.copy(enumName = null) else t
+
+    private fun isValueStruct(type: WolinType): Boolean =
+        type.kind == TypeKind.STRUCT && structTypes[type.structName]?.isValue == true
 
     private fun isScalarConstType(t: WolinType): Boolean = when (t.kind) {
         TypeKind.UBYTE, TypeKind.BYTE, TypeKind.UWORD, TypeKind.WORD,

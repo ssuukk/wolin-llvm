@@ -67,7 +67,7 @@ build_drv drv_1351 drv_1351
 build_drv drv_joy2 drv_joy2
 build_drv drv_amiga drv_amiga
 
-echo "Building shared libraries (.wlib, REU Bank 6 slots 0..2, \$A000-\$BFFF)..."
+echo "Building shared libraries (.wlib, REU Bank 6 slots 0..3, \$A000-\$BFFF)..."
 echo "  Slot 0: guikit.wlib (DrawBatch + fmt + StrBuf)"
 java -cp "$CP" pl.qus.wolin.driver.MainKt \
   --os-gui-lib 0 \
@@ -103,6 +103,13 @@ java -cp "$CP" pl.qus.wolin.driver.MainKt \
   "$STD/wolin/os/syscalls.kt" \
   "$STD/wolin/gui/syscalls.kt" \
   "$STD/wolin/gui/client/clipboard.kt"
+
+echo "  Slot 3: declib.wlib (7-digit fixed-point decimal math)"
+java -cp "$CP" pl.qus.wolin.driver.MainKt \
+  --os-gui-lib 3 \
+  --wlib-export "$STD/wolin/fixdec.kt" \
+  -o "$OUT_DIR/declib.wlib" \
+  "$STD/wolin/fixdec.kt"
 
 echo "Building gui_server.prg (--os-gui-proc, REU Bank 5, with overlays)..."
 java -cp "$CP" pl.qus.wolin.driver.MainKt \
@@ -151,6 +158,10 @@ build_app() {
 build_app app_hello
 build_app app_clock
 build_app app_notes
+# app_calc stays on the static 24 KiB image: with --wlib its resident image ends at
+# __noinit_end=$ADFD, $DFD over the $A000 wlib RAM limit. Overlays would tighten the
+# resident limit to $9000 while the soft-float/udword-division runtime alone is ~12.3 KiB.
+# Fixed-point migration proposal: docs/superpowers/specs/2026-12-29-calc-fixed-point-design.md
 echo "Building app_calc.prg (--os-gui-proc, full 24 KiB window for soft-float math)..."
 java -cp "$CP" pl.qus.wolin.driver.MainKt \
   --os-gui-proc \
@@ -293,13 +304,43 @@ java -cp "$CP" pl.qus.wolin.driver.MainKt \
   "$STD/wolin/gui/client/file_req.kt" \
   "$OUT_DIR/app_picker.kt"
 
+echo "Building app_sheet.prg (--os-gui-proc + wlib GUIKIT/IECLIB/CLIPLIB/DECLIB + overlays)..."
+java -cp "$CP" pl.qus.wolin.driver.MainKt \
+  --os-gui-proc \
+  --wlib "$OUT_DIR/guikit.wlib.exports" \
+  --wlib "$OUT_DIR/ieclib.wlib.exports" \
+  --wlib "$OUT_DIR/cliplib.wlib.exports" \
+  --wlib "$OUT_DIR/declib.wlib.exports" \
+  --file-section "$OUT_DIR/sheet_formula.kt=.ovl1" \
+  --file-section "$OUT_DIR/sheet_io.kt=.ovl2" \
+  --file-section "$OUT_DIR/sheet_parse.kt=.ovl4" \
+  -o "$OUT_DIR/app_sheet.prg" \
+  "$STD/c64/reu.kt" \
+  "$STD/wolin/os/syscalls.kt" \
+  "$STD/wolin/gui/syscalls.kt" \
+  "$STD/wolin/gui/client/reu_buf.kt" \
+  "$STD/wolin/gui/client/overlay.kt" \
+  "$STD/wolin/gui/client/batch.kt" \
+  "$STD/wolin/gui/client/fmt.kt" \
+  "$STD/wolin/gui/client/clipboard.kt" \
+  "$STD/wolin/gui/client/iec_client.kt" \
+  "$STD/wolin/gui/client/widget.kt" \
+  "$STD/wolin/gui/client/controls.kt" \
+  "$STD/wolin/gui/client/file_pick.kt" \
+  "$STD/wolin/fixdec.kt" \
+  "$OUT_DIR/sheet_model.kt" \
+  "$OUT_DIR/sheet_parse.kt" \
+  "$OUT_DIR/sheet_formula.kt" \
+  "$OUT_DIR/sheet_io.kt" \
+  "$OUT_DIR/app_sheet.kt"
+
 echo "Building boot.prg (BASIC/KERNAL LOAD REU bootstrap)..."
 java -cp "$CP" pl.qus.wolin.driver.MainKt \
   -o "$OUT_DIR/boot.prg" \
   "$STD/c64/reu.kt" \
   "$OUT_DIR/boot.kt"
 
-echo "Packing 1 MiB REU image gui_os.reu (Bank 0:\$8000=sysfont, \$9A00=KEYMAP_US, \$9D00=M1351, Bank 5=server, Bank 6=wlibs, Bank 9=Launcher, Banks 10..14=Files/Tasks/Web/Write/Prefs, Bank 15=Hello)..."
+echo "Packing 1 MiB REU image gui_os.reu (Bank 0:\$8000=sysfont, \$9A00=KEYMAP_US, \$9D00=M1351, Bank 5=server, Bank 6=wlibs, Bank 7=Sheet, Bank 9=Launcher, Banks 10..14=Files/Tasks/Web/Write/Prefs, Bank 15=Hello)..."
 python3 - "$OUT_DIR" <<'PY'
 import sys, pathlib
 out = pathlib.Path(sys.argv[1])
@@ -314,12 +355,14 @@ for slot, name in [
     (0, "guikit.wlib"),
     (1, "ieclib.wlib"),
     (2, "cliplib.wlib"),
+    (3, "declib.wlib"),
 ]:
     wlib = (out / name).read_bytes()[2:]  # strip 2-byte $A000 PRG load header
     off = (6 << 16) + (slot << 13)
     reu[off:off + len(wlib)] = wlib
 for bank, name in [
     (5, "gui_server.prg"),
+    (7, "app_sheet.prg"),
     (9, "app_launcher.prg"),
     (10, "app_files.prg"),
     (11, "app_tasks.prg"),
@@ -347,7 +390,7 @@ if [ -z "$C1541" ] && [ -x "$HOME/.local/bin/c1541" ]; then
   C1541="$HOME/.local/bin/c1541"
 fi
 if [ -n "$C1541" ]; then
-  echo "Building D64 disk image disk.d64 (all 14 GUI apps + keymaps + mouse drivers; core OS & wlibs live in gui_os.reu)..."
+  echo "Building D64 disk image disk.d64 (14 apps incl. SHEET + keymaps + mouse drivers; WEB/core OS/wlibs live in gui_os.reu, all apps on meatloaf.d81)..."
   rm -f "$OUT_DIR/disk.d64"
   "$C1541" -format "wolin gui,01" d64 "$OUT_DIR/disk.d64" \
     -attach "$OUT_DIR/disk.d64" \
@@ -361,8 +404,8 @@ if [ -n "$C1541" ]; then
     -write "$OUT_DIR/app_prefs.prg" "prefs,p" \
     -write "$OUT_DIR/app_timeprefs.prg" "timeprefs,p" \
     -write "$OUT_DIR/app_wifiprefs.prg" "wifiprefs,p" \
-    -write "$OUT_DIR/app_web.prg" "web,p" \
     -write "$OUT_DIR/app_write.prg" "write,p" \
+    -write "$OUT_DIR/app_sheet.prg" "sheet,p" \
     -write "$OUT_DIR/app_picker.prg" "picker,p" \
     -write "$OUT_DIR/app_bootrun.prg" "start,p" \
     -write "$OUT_DIR/app_devscan.prg" "devscan,p" \
@@ -388,6 +431,7 @@ if [ -n "$C1541" ]; then
     -write "$OUT_DIR/guikit.wlib" "guikit,p" \
     -write "$OUT_DIR/ieclib.wlib" "ieclib,p" \
     -write "$OUT_DIR/cliplib.wlib" "cliplib,p" \
+    -write "$OUT_DIR/declib.wlib" "declib,p" \
     -write "$OUT_DIR/gui_server.prg" "gui_server,p" \
     -write "$OUT_DIR/keymap_us.prg" "keymap_us,p" \
     -write "$OUT_DIR/keymap_pl.prg" "keymap_pl,p" \
@@ -407,6 +451,7 @@ if [ -n "$C1541" ]; then
     -write "$OUT_DIR/app_wifiprefs.prg" "wifiprefs,p" \
     -write "$OUT_DIR/app_web.prg" "web,p" \
     -write "$OUT_DIR/app_write.prg" "write,p" \
+    -write "$OUT_DIR/app_sheet.prg" "sheet,p" \
     -write "$OUT_DIR/app_picker.prg" "picker,p" \
     -write "$OUT_DIR/app_bootrun.prg" "start,p" \
     -write "$OUT_DIR/app_devscan.prg" "devscan,p" \
@@ -426,6 +471,7 @@ cp "$OUT_DIR/sysfont.prg" "$DEPLOY_DIR/SYSFONT"
 cp "$OUT_DIR/guikit.wlib" "$DEPLOY_DIR/GUIKIT"
 cp "$OUT_DIR/ieclib.wlib" "$DEPLOY_DIR/IECLIB"
 cp "$OUT_DIR/cliplib.wlib" "$DEPLOY_DIR/CLIPLIB"
+cp "$OUT_DIR/declib.wlib" "$DEPLOY_DIR/DECLIB"
 cp "$OUT_DIR/gui_server.prg" "$DEPLOY_DIR/GUI_SERVER"
 cp "$OUT_DIR/keymap_us.prg" "$DEPLOY_DIR/KEYMAP_US"
 cp "$OUT_DIR/keymap_pl.prg" "$DEPLOY_DIR/KEYMAP_PL"
@@ -445,12 +491,13 @@ cp "$OUT_DIR/app_timeprefs.prg" "$DEPLOY_DIR/TIMEPREFS"
 cp "$OUT_DIR/app_wifiprefs.prg" "$DEPLOY_DIR/WIFIPREFS"
 cp "$OUT_DIR/app_web.prg" "$DEPLOY_DIR/WEB"
 cp "$OUT_DIR/app_write.prg" "$DEPLOY_DIR/WRITE"
+cp "$OUT_DIR/app_sheet.prg" "$DEPLOY_DIR/SHEET"
 cp "$OUT_DIR/app_picker.prg" "$DEPLOY_DIR/PICKER"
 cp "$OUT_DIR/app_bootrun.prg" "$DEPLOY_DIR/START"
 cp "$OUT_DIR/app_devscan.prg" "$DEPLOY_DIR/DEVSCAN"
 cp "$OUT_DIR/app_timesync.prg" "$DEPLOY_DIR/TIMESYNC"
 cp "$OUT_DIR/STARTUP" "$DEPLOY_DIR/STARTUP"
-echo "Wrote $DEPLOY_DIR (BOOT, KERNEL, SYSFONT, GUIKIT, IECLIB, CLIPLIB, GUI_SERVER, KEYMAP_*, M1351/MJOY2/MAMIGA, apps, START, DEVSCAN, TIMESYNC, STARTUP)"
+echo "Wrote $DEPLOY_DIR (BOOT, KERNEL, SYSFONT, GUIKIT, IECLIB, CLIPLIB, DECLIB, GUI_SERVER, KEYMAP_*, M1351/MJOY2/MAMIGA, apps, START, DEVSCAN, TIMESYNC, STARTUP)"
 
 echo ""
 echo "Standalone from device 8 (Meatloaf / 1541): copy meatloaf/* to one directory and from BASIC run:"

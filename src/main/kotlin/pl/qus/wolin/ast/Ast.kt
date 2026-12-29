@@ -133,6 +133,8 @@ sealed interface Ast {
         val fieldOffsets: MutableMap<String, Int> = mutableMapOf(),
         /** A `volatile struct`: all field accesses (including through `this`) emit LLVM `volatile`. */
         val isVolatile: Boolean = false,
+        /** A `value struct`: small (`<= 8 B`) scalar-only struct supporting by-value assignment and return. */
+        val isValue: Boolean = false,
         val members: List<StructMember> = fields.map { StructMember.Field(it) },
         val visibility: Visibility = Visibility.PUBLIC,
     ) : Ast {
@@ -300,6 +302,8 @@ sealed interface Ast {
         val receiverType: WolinType? = null,
         /** Explicit linker section name (`@section("...")`), or null for default `.text`. */
         val section: String? = null,
+        /** `@noUnroll`: attach `!llvm.loop.unroll.disable` to loops inside this function. */
+        val noUnroll: Boolean = false,
     ) : Ast {
         /** REU code overlay id (0..7) when this function lives in `.ovlN`; null otherwise. */
         var overlayId: Int? = null
@@ -551,7 +555,12 @@ sealed interface Ast {
 
     data class ExprStmt(val expr: Expr) : Stmt
     data class IfStmt(val cond: Expr, val then: List<Stmt>, val otherwise: List<Stmt>) : Stmt
-    data class WhileStmt(val cond: Expr, val body: List<Stmt>, val isDoWhile: Boolean) : Stmt
+    data class WhileStmt(
+        val cond: Expr,
+        val body: List<Stmt>,
+        val isDoWhile: Boolean,
+        val noUnroll: Boolean = false,
+    ) : Stmt
     enum class ForKind { UP_INCLUSIVE, UP_EXCLUSIVE, DOWN_INCLUSIVE }
     data class ForStmt(
         val varName: String,
@@ -563,6 +572,7 @@ sealed interface Ast {
         val body: List<Stmt>,
         val line: Int? = null,
         val varLocation: Location? = null,
+        val noUnroll: Boolean = false,
     ) : Stmt {
         var type: WolinType = Types.unit
         var stepConst: Long? = null

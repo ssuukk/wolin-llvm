@@ -51,48 +51,26 @@ impl StrBuf {
     }
 
     fun setBytes(src: ubyte[], count: ubyte): ubyte {
-        var limit: ubyte = this.cap
-        if (limit > 0) limit--
-        var n: ubyte = 0
-        while (n < count && n < limit) {
-            var p: ubyte^(this.addr + n.toUword())
-            p = src[n]
-            n++
-        }
-        this.len = n
-        this.terminate()
-        return this.len
+        this.len = 0
+        return this.appendBytes(src, count)
     }
 
     fun set(s: string): ubyte {
-        var limit: ubyte = this.cap
-        if (limit > 0) limit--
-        var n: ubyte = 0
-        while (n < limit && s[n] != 0) {
-            var p: ubyte^(this.addr + n.toUword())
-            p = s[n]
-            n++
-        }
-        this.len = n
-        this.terminate()
-        return this.len
+        this.len = 0
+        return this.append(s)
     }
 
-    fun append(s: string): ubyte {
-        if (this.cap == 0) return 0
-        val limit: ubyte = this.cap - 1
+    noinline fun append(s: string): ubyte {
         var i: ubyte = 0
-        while (this.len < limit && s[i] != 0) {
-            var p: ubyte^(this.addr + this.len.toUword())
-            p = s[i]
-            this.len++
+        while (s[i] != 0) {
+            if (!this.appendByte(s[i])) break
             i++
         }
         this.terminate()
         return this.len
     }
 
-    fun appendByte(b: ubyte): bool {
+    noinline fun appendByte(b: ubyte): bool {
         if (this.cap == 0 || this.len >= this.cap - 1) return false
         var p: ubyte^(this.addr + this.len.toUword())
         p = b
@@ -101,14 +79,10 @@ impl StrBuf {
         return true
     }
 
-    fun appendBytes(src: ubyte[], count: ubyte): ubyte {
-        if (this.cap == 0) return 0
-        val limit: ubyte = this.cap - 1
+    noinline fun appendBytes(src: ubyte[], count: ubyte): ubyte {
         var i: ubyte = 0
-        while (this.len < limit && i < count) {
-            var p: ubyte^(this.addr + this.len.toUword())
-            p = src[i]
-            this.len++
+        while (i < count) {
+            if (!this.appendByte(src[i])) break
             i++
         }
         this.terminate()
@@ -116,9 +90,8 @@ impl StrBuf {
     }
 
     // Decimal formatting by POW10 subtraction (avoids 16-bit hardware division).
-    fun appendDec(value: uword): ubyte {
+    noinline fun appendDec(value: uword): ubyte {
         if (this.cap == 0) return 0
-        val limit: ubyte = this.cap - 1
         var v: uword = value
         var started: bool = false
         var i: ubyte = 0
@@ -130,55 +103,29 @@ impl StrBuf {
                 digit++
             }
             if (digit != 0 || started || i == 4) {
-                if (this.len < limit) {
-                    var p: ubyte^(this.addr + this.len.toUword())
-                    p = a'0' + digit
-                    this.len++
-                }
+                this.appendByte(a'0' + digit)
                 started = true
             }
             i++
         }
-        this.terminate()
         return this.len
     }
 
     // Uppercase 4-digit hex for a uword.
     fun appendHex(value: uword): ubyte {
-        if (this.cap == 0) return 0
-        val limit: ubyte = this.cap - 1
-        var shift: uword = 12
-        var count: ubyte = 0
-        while (count < 4) {
-            val nibble: ubyte = (value shr shift).toUbyte() & 0x0f
-            val ch: ubyte = if (nibble < 10) a'0' + nibble else a'A' + (nibble - 10)
-            if (this.len < limit) {
-                var p: ubyte^(this.addr + this.len.toUword())
-                p = ch
-                this.len++
-            }
-            shift = shift - 4
-            count++
-        }
-        this.terminate()
-        return this.len
+        this.appendByteHex(value.hi)
+        return this.appendByteHex(value.lo)
     }
 
-    fun appendByteHex(b: ubyte): ubyte {
+    noinline fun appendByteHex(b: ubyte): ubyte {
         if (this.cap == 0) return 0
-        val limit: ubyte = this.cap - 1
         var count: ubyte = 0
         while (count < 2) {
             val nibble: ubyte = if (count == 0) (b ushr 4) else (b & 0x0f)
             val ch: ubyte = if (nibble < 10) a'0' + nibble else a'A' + (nibble - 10)
-            if (this.len < limit) {
-                var p: ubyte^(this.addr + this.len.toUword())
-                p = ch
-                this.len++
-            }
+            this.appendByte(ch)
             count++
         }
-        this.terminate()
         return this.len
     }
 

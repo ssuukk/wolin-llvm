@@ -40,6 +40,7 @@ wolinc [options] <file.kt>...
       --stack-interp      allocate string interpolation buffers on the soft stack
       --file-section <file>=<section>
                           place functions from <file> in <section> unless annotated
+      --size-report       print section sizes, headroom, and top symbols after linking
   -T, --linker-script <f> use a custom linker script
       --rust-archive <f>  link a Rust archive into the program (repeatable)
       --rust-map <file>   symbol map: '<wolin symbol> = <rust symbol>' per line
@@ -81,6 +82,8 @@ private data class Options(
     val linkerScript: Path? = null,
     /** Default linker section for functions from a given source file. */
     val fileSections: Map<String, String> = emptyMap(),
+    /** Print section/symbol size report to stdout after linking. */
+    val sizeReport: Boolean = false,
 )
 
 /**
@@ -129,6 +132,7 @@ private fun parseArgs(args: List<String>): Options? {
     var linkerScript: Path? = null
     var rustMap: Path? = null
     val fileSections = mutableMapOf<String, String>()
+    var sizeReport = false
     var i = 0
     while (i < args.size) {
         val arg = args[i]
@@ -178,6 +182,7 @@ private fun parseArgs(args: List<String>): Options? {
                 if (eq <= 0 || eq == spec.length - 1) return null
                 fileSections[spec.substring(0, eq)] = spec.substring(eq + 1)
             }
+            "--size-report" -> sizeReport = true
             else -> {
                 if (arg.startsWith("-")) return null
                 inputs.add(Path.of(arg))
@@ -192,6 +197,7 @@ private fun parseArgs(args: List<String>): Options? {
         stackInterp || os || osGuiKernel || osGuiProc || osGuiDrv || osGuiLibSlot != null,
         linkerScript,
         fileSections,
+        sizeReport,
     )
 }
 
@@ -219,7 +225,7 @@ private fun run(opts: Options): Int {
     output.parent?.let { Files.createDirectories(it) }
     val outDir = output.parent ?: Path.of(".")
     if (opts.emitIr) {
-        val compiled = compileFiles(opts.inputs, opts.stackInterp) ?: return 1
+        val compiled = compileFiles(opts.inputs, opts.stackInterp, enableOverlays = opts.osGuiProc) ?: return 1
         writeIrFiles(compiled, outDir)
         return 0
     }
@@ -246,6 +252,7 @@ private fun run(opts: Options): Int {
         opts.osGuiKernel, opts.osGuiProc, opts.osGuiDrv,
         opts.fileSections,
         opts.osGuiLibSlot, opts.wlibExportFiles, opts.wlibFiles,
+        opts.sizeReport,
     )
     if (llFiles == null) {
         workDir.deleteRecursively()
@@ -289,6 +296,7 @@ internal fun compileToPrgFile(
     osGuiLibSlot: Int? = null,
     wlibExportFiles: List<String> = emptyList(),
     wlibFiles: List<Path> = emptyList(),
+    sizeReport: Boolean = false,
 ): List<Path>? {
     val wlibImports = try {
         loadWlibImports(wlibFiles)
@@ -305,6 +313,7 @@ internal fun compileToPrgFile(
         collectWlibExports = osGuiLibSlot != null,
         wlibExportFiles = wlibExportFiles,
         wlibImports = wlibImports,
+        enableOverlays = osGuiProc,
     ) ?: return null
     val (compiled, exportedSymbols) = compiledResult
     val wlibSpec = osGuiLibSlot?.let { slot ->
@@ -436,18 +445,43 @@ internal fun compileToPrgFile(
             add("-freentrant")
         }
     }
+    val buildMode = when {
+        osGuiLibSlot != null -> BuildMode.OS_GUI_LIB
+        osGuiDrv -> BuildMode.OS_GUI_DRV
+        osGuiKernel -> BuildMode.OS_GUI_KERNEL
+        osGuiProc && wlibImports.isNotEmpty() -> BuildMode.OS_GUI_PROC_WLIB
+        osGuiProc -> BuildMode.OS_GUI_PROC
+        os -> BuildMode.OS
+        hires -> BuildMode.HIRES
+        allRam -> BuildMode.ALL_RAM
+        linkerScript != null -> BuildMode.CUSTOM
+        else -> BuildMode.STANDARD
+    }
+    val mapPath = output.resolveSibling(output.fileName.toString() + ".map")
+    Files.deleteIfExists(mapPath)
     try {
         linker.link(
             llFiles, output, workDir, rustArchives, map, resolvedScript,
             zpAvail, optLevel, noStartFiles = osGuiProc || osGuiDrv || osGuiLibSlot != null,
             extraLinkArgs = extraLinkArgs,
+            disableLoopUnroll = (optLevel == "-Oz"),
         )
     } catch (e: IllegalStateException) {
         System.err.println(e.message)
+        if (Files.isRegularFile(mapPath)) {
+            runCatching {
+                val summary = MapSizeReport.parse(mapPath.readText())
+                System.err.print(MapSizeReport.format(summary, buildMode))
+            }
+        }
         return null
     } catch (e: IOException) {
         System.err.println("error: cannot run ${sdk.clang}: ${e.message}")
         return null
+    }
+    if (sizeReport && Files.isRegularFile(mapPath)) {
+        val summary = MapSizeReport.parse(mapPath.readText())
+        print(MapSizeReport.format(summary, buildMode))
     }
     if (wlibSpec != null) {
         val exportsPath = output.resolveSibling(output.fileName.toString() + ".exports")
@@ -468,8 +502,9 @@ private fun compileFiles(
     stackInterp: Boolean = false,
     optSize: Boolean = false,
     fileSections: Map<String, String> = emptyMap(),
+    enableOverlays: Boolean = false,
 ): List<CompiledFile>? =
-    compileFilesWithExports(inputs, stackInterp, optSize, fileSections)?.first
+    compileFilesWithExports(inputs, stackInterp, optSize, fileSections, enableOverlays = enableOverlays)?.first
 
 private fun compileFilesWithExports(
     inputs: List<Path>,
@@ -479,6 +514,7 @@ private fun compileFilesWithExports(
     collectWlibExports: Boolean = false,
     wlibExportFiles: List<String> = emptyList(),
     wlibImports: Map<String, WlibImport> = emptyMap(),
+    enableOverlays: Boolean = false,
 ): Pair<List<CompiledFile>, List<String>>? {
     val sources = mutableListOf<SourceFile>()
     for (input in inputs) {
@@ -497,18 +533,24 @@ private fun compileFilesWithExports(
         System.err.println("error: $msg")
         return null
     }
-    applyFileOverlayIds(program, fileSections)
-    if (hasOverlayFunctions(program) &&
-        (program.functions.none { it.name == "procOvlEnter" } ||
-            program.functions.none { it.name == "procOvlLeave" })
-    ) {
-        System.err.println(
-            "error: overlay functions require procOvlEnter/procOvlLeave (link stdlib/wolin/gui/client/overlay.kt)"
-        )
-        return null
+    if (enableOverlays) {
+        applyFileOverlayIds(program, fileSections)
+        if (hasOverlayFunctions(program) &&
+            (program.functions.none { it.name == "procOvlEnter" } ||
+                program.functions.none { it.name == "procOvlLeave" })
+        ) {
+            System.err.println(
+                "error: overlay functions require procOvlEnter/procOvlLeave (link stdlib/wolin/gui/client/overlay.kt)"
+            )
+            return null
+        }
     }
     val exports = if (collectWlibExports) collectWlibExportSymbols(program, wlibExportFiles) else emptyList()
-    val compiled = emitFiles(program, stackInterp, optSize, fileSections, wlibImports, reentrant = collectWlibExports) ?: return null
+    val compiled = emitFiles(
+        program, stackInterp, optSize, fileSections, wlibImports,
+        reentrant = collectWlibExports,
+        enableOverlays = enableOverlays,
+    ) ?: return null
     return compiled to exports
 }
 
@@ -618,8 +660,9 @@ private fun emitFiles(
     fileSections: Map<String, String> = emptyMap(),
     wlibImports: Map<String, WlibImport> = emptyMap(),
     reentrant: Boolean = false,
+    enableOverlays: Boolean = false,
 ): List<CompiledFile>? {
-    applyFileOverlayIds(program, fileSections)
+    if (enableOverlays) applyFileOverlayIds(program, fileSections)
     val compiled = mutableListOf<CompiledFile>()
     val fnAttrs = buildList {
         if (optSize) {
@@ -640,6 +683,7 @@ private fun emitFiles(
             stackInterp = stackInterp,
             defaultSection = defaultSection,
             wlibImports = wlibImports,
+            enableOverlays = enableOverlays,
         )
         val moduleIr = moduleEmitter.emitFile(
             Ast.Program(

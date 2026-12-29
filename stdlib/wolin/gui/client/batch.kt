@@ -213,26 +213,7 @@ impl DrawBatch {
         pos: ubyte,
         style: ubyte = FontStyle.NORMAL
     ) {
-        val total: ubyte = len + 1
-        if (!this.ensureSpace(6 + total.toUword())) return
-        var p: uword = this.pos
-        guiSysBatchBuf[p] = GuiDrawOp.DRAW_TEXT; p++
-        guiSysBatchBuf[p] = x.lo; p++; guiSysBatchBuf[p] = x.hi; p++
-        guiSysBatchBuf[p] = y; p++
-        guiSysBatchBuf[p] = style; p++
-        guiSysBatchBuf[p] = total; p++
-        var i: ubyte = 0
-        while (i < len) {
-            if (i == pos) {
-                guiSysBatchBuf[p] = a'_'; p++
-            }
-            guiSysBatchBuf[p] = buf[i]; p++
-            i++
-        }
-        if (pos >= len) {
-            guiSysBatchBuf[p] = a'_'; p++
-        }
-        this.pos = p
+        this.textWithCursorSlice(x, y, buf, 0, len, pos, style)
     }
 
     // Blit a grid of raw 8x8 bitmap cells from [bufAddr]+[startOff] using the

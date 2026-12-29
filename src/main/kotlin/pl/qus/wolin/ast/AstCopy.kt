@@ -62,6 +62,7 @@ internal fun substituteFunDecl(
     visibility = decl.visibility,
     receiverType = decl.receiverType?.let { substituteType(it, typeMap) },
     section = decl.section,
+    noUnroll = decl.noUnroll,
 ).apply {
     overlayId = decl.overlayId
     monomorphizedTypeArgs = concreteTypeArgs
@@ -128,7 +129,7 @@ private fun copyStmt(s: Stmt, typeMap: Map<String, WolinType>, replaceThis: Stri
     )
     is ExprStmt -> ExprStmt(copyExpr(s.expr, typeMap, replaceThis))
     is IfStmt -> IfStmt(copyExpr(s.cond, typeMap, replaceThis), s.then.map { copyStmt(it, typeMap, replaceThis) }, s.otherwise.map { copyStmt(it, typeMap, replaceThis) })
-    is WhileStmt -> WhileStmt(copyExpr(s.cond, typeMap, replaceThis), s.body.map { copyStmt(it, typeMap, replaceThis) }, s.isDoWhile)
+    is WhileStmt -> WhileStmt(copyExpr(s.cond, typeMap, replaceThis), s.body.map { copyStmt(it, typeMap, replaceThis) }, s.isDoWhile, s.noUnroll)
     is ForStmt -> ForStmt(
         varName = s.varName,
         declaredType = s.declaredType?.let { substituteType(it, typeMap) },
@@ -139,6 +140,7 @@ private fun copyStmt(s: Stmt, typeMap: Map<String, WolinType>, replaceThis: Stri
         body = s.body.map { copyStmt(it, typeMap, replaceThis) },
         line = s.line,
         varLocation = s.varLocation,
+        noUnroll = s.noUnroll,
     )
     is BreakStmt -> s
     is ContinueStmt -> s

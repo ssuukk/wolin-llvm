@@ -172,6 +172,7 @@ class AstBuilder(private val baseDir: Path? = null) {
 
     private fun buildStruct(ctx: KotlinParser.StructDeclarationContext): StructDecl {
         var isVolatile = false
+        var isValue = false
         var visibility = Visibility.PUBLIC
         var seenVisibility: Visibility? = null
         ctx.modifierList()?.let { mods ->
@@ -182,6 +183,8 @@ class AstBuilder(private val baseDir: Path? = null) {
                     seenVisibility = visibility
                 } else if (modifier.propertyModifier()?.VOLATILE() != null) {
                     isVolatile = true
+                } else if (modifier.classModifier()?.VALUE() != null) {
+                    isValue = true
                 } else {
                     val kw = modifier.children?.firstOrNull()?.text ?: "struct modifier"
                     unsupported("struct modifier '$kw'")
@@ -225,6 +228,7 @@ class AstBuilder(private val baseDir: Path? = null) {
             name = ctx.simpleIdentifier().text,
             fields = members.filterIsInstance<Ast.StructMember.Field>().map { it.decl },
             isVolatile = isVolatile,
+            isValue = isValue,
             members = members,
             visibility = visibility,
         )
@@ -407,6 +411,7 @@ class AstBuilder(private val baseDir: Path? = null) {
         val modifiers = ctx.modifierList()?.modifier().orEmpty()
         var fnSection: String? = null
         var fnOverlay: Int? = null
+        var fnNoUnroll = false
         for (annGroup in ctx.modifierList()?.annotations().orEmpty()) {
             val ann = annGroup.annotation() ?: unsupported("annotation")
             val labelRef = ann.LabelReference() ?: unsupported("annotation")
@@ -440,6 +445,12 @@ class AstBuilder(private val baseDir: Path? = null) {
                     }
                     fnSection = sec
                     fnOverlay = value.toInt()
+                }
+                "noUnroll" -> {
+                    if (ann.typeArguments() != null || valueArgs.isNotEmpty()) {
+                        throw SemaException("@noUnroll takes no arguments", annLine)
+                    }
+                    fnNoUnroll = true
                 }
                 else -> unsupported("annotation '@$annName' on function")
             }
@@ -566,6 +577,7 @@ class AstBuilder(private val baseDir: Path? = null) {
                 visibility = visibility,
                 receiverType = receiverInfo?.type,
                 section = fnSection,
+                noUnroll = fnNoUnroll,
             ).apply {
                 overlayId = derivedOverlay
             }
@@ -819,14 +831,15 @@ class AstBuilder(private val baseDir: Path? = null) {
             declaration.classDeclaration()?.let { unsupported("class declaration") }
             declaration.typeAlias()?.let { unsupported("type alias") }
         }
+        val blockLevel = ctx.blockLevelExpression()
         val label = ctx.labelDefinition()?.LabelDefinition()?.text
         if (label != null) {
-            val expression = ctx.blockLevelExpression()?.expression()
+            val expression = blockLevel?.expression()
             if (expression != null) {
                 if (label == "return@") {
                     // The address form only when the operand is an integer
                     // literal; otherwise `return@` is the label named `return`.
-                    val stmt = buildStatementExpr(expression)
+                    val stmt = buildStatementExpr(expression, blockLevel.annotations().orEmpty())
                     val address = ((stmt as? ExprStmt)?.expr as? IntLit)?.value
                     if (address != null) {
                         returnAtSink?.add(ReturnAt(address.toInt()))
@@ -834,20 +847,47 @@ class AstBuilder(private val baseDir: Path? = null) {
                     }
                     return listOf(LabelStmt("return"), stmt)
                 }
-                return listOf(LabelStmt(label.removeSuffix("@")), buildStatementExpr(expression))
+                return listOf(LabelStmt(label.removeSuffix("@")), buildStatementExpr(expression, blockLevel.annotations().orEmpty()))
             }
             return listOf(LabelStmt(label.removeSuffix("@")))
         }
-        val expression = ctx.blockLevelExpression()?.expression() ?: unsupported("statement")
-        return listOf(buildStatementExpr(expression))
+        val expression = blockLevel?.expression() ?: unsupported("statement")
+        return listOf(buildStatementExpr(expression, blockLevel.annotations().orEmpty()))
     }
 
-    private fun buildStatementExpr(expression: KotlinParser.ExpressionContext): Stmt {
-        bareWhen(expression)?.let { return buildWhen(it) }
-        return try {
+    private fun buildStatementExpr(
+        expression: KotlinParser.ExpressionContext,
+        annotations: List<KotlinParser.AnnotationsContext> = emptyList(),
+    ): Stmt {
+        var noUnroll = false
+        var noUnrollLine: Int? = null
+        for (annGroup in annotations) {
+            val ann = annGroup.annotation() ?: unsupported("annotation")
+            val labelRef = ann.LabelReference() ?: unsupported("annotation")
+            val annName = labelRef.text.removePrefix("@")
+            val valueArgs = ann.valueArguments()?.valueArgument().orEmpty()
+            val annLine = ann.start.line
+            when (annName) {
+                "noUnroll" -> {
+                    if (ann.typeArguments() != null || valueArgs.isNotEmpty()) {
+                        throw SemaException("@noUnroll takes no arguments", annLine)
+                    }
+                    noUnroll = true
+                    noUnrollLine = annLine
+                }
+                else -> unsupported("annotation '@$annName' on statement")
+            }
+        }
+        val stmt = bareWhen(expression)?.let { buildWhen(it) } ?: try {
             expressionToStatement(buildExpression(expression))
         } catch (signal: StmtSignal) {
             signal.stmt
+        }
+        if (!noUnroll) return stmt
+        return when (stmt) {
+            is WhileStmt -> stmt.copy(noUnroll = true)
+            is ForStmt -> stmt.copy(noUnroll = true)
+            else -> throw SemaException("@noUnroll on a statement only applies to while, do-while, or for loops", noUnrollLine)
         }
     }
 

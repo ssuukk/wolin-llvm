@@ -96,8 +96,17 @@ noinline fun guiBufPut2(var dst: ubyte[], off: ubyte, value: ubyte) {
 
 // Write "YYYY-MM-DD" at dst[off..off+9]; returns the next offset.
 noinline fun guiWriteDate(var dst: ubyte[], off: ubyte, year: uword, month: ubyte, day: ubyte): ubyte {
-    val hi: ubyte = (year / 100).toUbyte()
-    val lo: ubyte = (year % 100).toUbyte()
+    var rem: uword = year
+    var hi: ubyte = 0
+    while (rem >= 1000) {
+        rem = rem - 1000
+        hi = hi + 10
+    }
+    while (rem >= 100) {
+        rem = rem - 100
+        hi++
+    }
+    val lo: ubyte = rem.toUbyte()
     guiBufPut2(dst, off, hi)
     guiBufPut2(dst, off + 2, lo)
     dst[off + 4] = a'-'

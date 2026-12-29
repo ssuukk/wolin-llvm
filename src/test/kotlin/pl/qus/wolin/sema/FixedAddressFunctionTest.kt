@@ -100,9 +100,9 @@ class FixedAddressFunctionTest {
         typeChecker("fun f^0xff00(a: ubyte^CPU.A, out b: ubyte^CPU.A, out z: bool^CPU.Z, out n: bool^CPU.N, out v: bool^CPU.V)")
     }
 
-    @Test fun `out parameter on regular function is rejected`() {
+    @Test fun `var parameter on fixed-address function is rejected`() {
         assertThrows<SemaException> {
-            typeChecker("fun f(out x: ubyte) { }")
+            typeChecker("fun f^0xff00(var x: ubyte^CPU.A)")
         }
     }
 

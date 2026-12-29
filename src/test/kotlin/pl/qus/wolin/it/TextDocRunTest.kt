@@ -60,7 +60,7 @@ class TextDocRunTest {
                 tdocSetAlign(TDOC_ALIGN_CENTER)
                 outMeta[10] = tdocAttrAt(17) // 'W' in "Wolin" -> BOLD | UNDERLINE | CENTER (0x13)
                 outMeta[11] = tdocAttrAt(0)  // 'H' in "Hello" -> CENTER only (0x10)
-                outMeta[12] = tdocLineOffsetX(0) // centered offset > 0
+                outMeta[12] = tdocLineOffsetX(0).lo // centered offset > 0
 
                 // 4. Cut selected "Wolin", move to start, Paste + space -> "Wolin Hello world from "
                 val cutN: uword = tdocCut()
