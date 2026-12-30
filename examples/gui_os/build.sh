@@ -340,6 +340,27 @@ java -cp "$CP" pl.qus.wolin.driver.MainKt \
   "$STD/c64/reu.kt" \
   "$OUT_DIR/boot.kt"
 
+python3 - "$OUT_DIR/boot.prg.map" "$OUT_DIR/gui_server.prg" "$OUT_DIR/kernel.prg" <<'PY'
+import re, sys, pathlib
+map_text = pathlib.Path(sys.argv[1]).read_text()
+m = re.search(r"^\s*([0-9a-fA-F]+)\s+[0-9a-fA-F]+\s+0\s+1\s+__bss_end\s*=", map_text, re.M)
+assert m, "could not find __bss_end in boot.prg.map"
+boot_end = int(m.group(1), 16)
+stage_base = 0x3000
+load_base = 0x6000
+trampoline_base = 0xC000
+kernel_copy_max = 0x5800
+server_len = len(pathlib.Path(sys.argv[2]).read_bytes()) - 2
+kernel_len = len(pathlib.Path(sys.argv[3]).read_bytes()) - 2
+if boot_end > stage_base:
+    raise SystemExit(f"ERROR: boot.prg __bss_end=${boot_end:04X} overlaps WPROC_STAGE_BASE=${stage_base:04X}")
+if stage_base + server_len > trampoline_base:
+    raise SystemExit(f"ERROR: gui_server.prg (${server_len:04X} B at ${stage_base:04X}..${stage_base+server_len:04X}) exceeds ${trampoline_base:04X}")
+if kernel_len > kernel_copy_max or load_base + kernel_len > trampoline_base:
+    raise SystemExit(f"ERROR: kernel.prg (${kernel_len:04X} B) exceeds trampoline copy limit ${kernel_copy_max:04X}")
+print(f"Verified boot layout: boot.prg end=${boot_end:04X} < stage=${stage_base:04X}, gui_server -> ${stage_base:04X}..${stage_base+server_len:04X} < $C000, kernel -> ${load_base:04X}..${load_base+kernel_len:04X}")
+PY
+
 echo "Packing 1 MiB REU image gui_os.reu (Bank 0:\$8000=sysfont, \$9A00=KEYMAP_US, \$9D00=M1351, Bank 5=server, Bank 6=wlibs, Bank 7=Sheet, Bank 9=Launcher, Banks 10..14=Files/Tasks/Web/Write/Prefs, Bank 15=Hello)..."
 python3 - "$OUT_DIR" <<'PY'
 import sys, pathlib

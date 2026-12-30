@@ -99,24 +99,14 @@ private noinline fun readMeatloafTz(dev: ubyte): bool {
 
 // --- Actions ---
 
-private noinline fun syncFromMeatloaf() {
-    sb.setText(a"Syncing from Meatloaf...")
-    redraw()
-    if (!iecProbeMeatloaf(bootDevice)) {
-        tzValLen = 0
-        sb.setText(a"Meatloaf not found")
-        redraw()
-        return
-    }
+private noinline fun syncClockFromMeatloafIso(): bool {
     if (!readMeatloafIso(bootDevice)) {
         sb.setText(a"Meatloaf time read failed")
-        redraw()
-        return
+        return false
     }
     if (!guiClockParseIso(timeBuf, timeLen, parsedClock)) {
         sb.setText(a"Invalid Meatloaf time")
-        redraw()
-        return
+        return false
     }
     if (!guiClockWrite(
             parsedClock.year,
@@ -128,12 +118,25 @@ private noinline fun syncFromMeatloaf() {
         )
     ) {
         sb.setText(a"Invalid Meatloaf date/time")
+        return false
+    }
+    refreshClock()
+    return true
+}
+
+private noinline fun syncFromMeatloaf() {
+    sb.setText(a"Syncing from Meatloaf...")
+    redraw()
+    if (!iecProbeMeatloaf(bootDevice)) {
+        tzValLen = 0
+        sb.setText(a"Meatloaf not found")
         redraw()
         return
     }
-    readMeatloafTz(bootDevice)
-    refreshClock()
-    sb.setText(a"Clock synced from Meatloaf")
+    if (syncClockFromMeatloafIso()) {
+        readMeatloafTz(bootDevice)
+        sb.setText(a"Clock synced from Meatloaf")
+    }
     redraw()
 }
 
@@ -209,7 +212,9 @@ private noinline fun applyTimezone() {
     }
     readMeatloafTz(bootDevice)
     if (ok) {
-        sb.setText(a"Time zone set; sync to update clock")
+        if (syncClockFromMeatloafIso()) {
+            sb.setText(a"Time zone set & clock synced")
+        }
     } else {
         sb.setText(a"Time zone set failed")
     }

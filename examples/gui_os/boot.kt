@@ -284,12 +284,13 @@ private fun loadToReu(bank: ubyte, dstOff: uword, nameAddr: uword, nameLen: ubyt
     return true
 }
 
-private const val WPROC_STAGE_BASE: uword = 0x2000
-private var wprocStageHdr: ubyte[16]^0x2000
+private const val WPROC_STAGE_BASE: uword = 0x3000
+private var wprocStageHdr: ubyte[16]^0x3000
 
 // Load a `.wproc` binary (resident image + optional REU ext at bank:$C000)
-// via KERNAL LOAD into free RAM starting at $2000 ($2000-$CFFF = 44 KiB max,
-// safely below $D000 I/O) and DMA both regions into REU [bank].
+// via KERNAL LOAD into free RAM starting at $3000 ($3000-$BFFF = 36 KiB max,
+// safely above boot.prg's image/BSS and below $C000 trampoline / $D000 I/O)
+// and DMA both regions into REU [bank].
 private fun loadToReuBank(bank: ubyte, nameAddr: uword, nameLen: ubyte): bool {
     kSetlfs(1, bootDev, 0)
     kSetnam(nameLen, nameAddr)

@@ -10,24 +10,26 @@ import c64.reu.*
 import wolin.gui.*
 import wolin.os.*
 
-private const val WIN_COL: ubyte = 6
-private const val WIN_ROW: ubyte = 4
-private const val WIN_W_COLS: ubyte = 26
-private const val WIN_H_ROWS: ubyte = 20
-private const val WIN_W_PX: uword = 208
+private const val WIN_COL: ubyte = 3
+private const val WIN_ROW: ubyte = 3
+private const val WIN_W_COLS: ubyte = 34
+private const val WIN_H_ROWS: ubyte = 21
+private const val WIN_W_PX: uword = 272
+private const val GRID_COLS: ubyte = 4
+private const val MAX_ICONS: ubyte = 16
 private const val STATUS_Y: ubyte = ((WIN_H_ROWS - 2) * 8 - 13).toUbyte()
 private const val ICON_REU_BASE: uword = 0x9800
 private const val ICON_BYTES: uword = 48
 private const val DBLCLICK_TICKS: uword = 32
 
 private var win = GuiWindow()
-private var sb = StatusBar(x = 1, y = STATUS_Y, w = WIN_W_PX - 2, maxChars = 32)
+private var sb = StatusBar(x = 1, y = STATUS_Y, w = WIN_W_PX - 2, maxChars = 42)
 @section(".bss") private var bootDevice: ubyte
 @section(".bss") private var selected: ubyte
 @section(".bss") private var lastClickTick: uword
 @section(".bss") private var lastClickIdx: ubyte
-@section(".bss") private var labelX: uword[12]
-@section(".bss") private var iconCache: ubyte[uword, 576]
+@section(".bss") private var labelX: uword[16]
+@section(".bss") private var iconCache: ubyte[uword, 768]
 
 private fun strLenB(s: string): ubyte {
     var n: ubyte = 0
@@ -65,7 +67,7 @@ private noinline fun measureLabels() {
                 len++
             }
             val w: uword = sysGuiMeasureText(len, FontStyle.NORMAL)
-            val col: ubyte = i % 3
+            val col: ubyte = i % GRID_COLS
             val tileX: uword = 8 + col.toUword() * 64
             labelX[i] = if (w < 64) tileX + ((64 - w) ushr 1) else tileX
         }
@@ -76,8 +78,8 @@ private noinline fun redraw() {
     win.draw {
         clear(win.fgBg)
         for (i: ubyte in 0 until GUI_APP_COUNT) {
-            val col: ubyte = i % 3
-            val row: ubyte = i / 3
+            val col: ubyte = i % GRID_COLS
+            val row: ubyte = i / GRID_COLS
             val tileX: uword = 8 + col.toUword() * 64
             val tileY: ubyte = (8 + row * 32).toUbyte()
             if (i == selected) {
@@ -117,11 +119,11 @@ private noinline fun launchSelected() {
 private noinline fun tileAt(x: uword, y: ubyte): ubyte {
     if (y >= STATUS_Y) return 0xff
     for (i: ubyte in 0 until GUI_APP_COUNT) {
-        val col: ubyte = i % 3
-        val row: ubyte = i / 3
+        val col: ubyte = i % GRID_COLS
+        val row: ubyte = i / GRID_COLS
         val tx: uword = 8 + col.toUword() * 64
         val ty: ubyte = (8 + row * 32).toUbyte()
-        if (x >= tx && x < tx + 64 && y >= ty && y < ty + 24) {
+        if (x >= tx && x < tx + 64 && y >= ty && y < ty + 26) {
             return i
         }
     }
@@ -158,20 +160,20 @@ fun main() {
             launchSelected()
         } else if (isKeyDown()) {
             val ch: ubyte = keyChar()
-            if (ch == GuiKey.LEFT && (selected % 3) > 0) {
+            if (ch == GuiKey.LEFT && (selected % GRID_COLS) > 0) {
                 selected--
                 showSelected()
                 redraw()
-            } else if (ch == GuiKey.RIGHT && (selected % 3) < 2 && selected + 1 < GUI_APP_COUNT) {
+            } else if (ch == GuiKey.RIGHT && (selected % GRID_COLS) < GRID_COLS - 1 && selected + 1 < GUI_APP_COUNT) {
                 selected++
                 showSelected()
                 redraw()
-            } else if (ch == GuiKey.UP && selected >= 3) {
-                selected = selected - 3
+            } else if (ch == GuiKey.UP && selected >= GRID_COLS) {
+                selected = selected - GRID_COLS
                 showSelected()
                 redraw()
-            } else if (ch == GuiKey.DOWN && selected + 3 < GUI_APP_COUNT) {
-                selected = selected + 3
+            } else if (ch == GuiKey.DOWN && selected + GRID_COLS < GUI_APP_COUNT) {
+                selected = selected + GRID_COLS
                 showSelected()
                 redraw()
             } else if (ch == GuiKey.RETURN) {
